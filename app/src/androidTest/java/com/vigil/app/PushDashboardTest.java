@@ -1344,10 +1344,228 @@ public class PushDashboardTest {
     assertTrue(settingsBtn.getParent() instanceof ActionRowLayout);
     assertSame(settingsBtn.getParent(), detailRoot.findViewById(R.id.detailOpenNotificationsBtn).getParent());
     assertSame(settingsBtn.getParent(), detailRoot.findViewById(R.id.detailOpenBatteryBtn).getParent());
+    assertSame(settingsBtn.getParent(), detailRoot.findViewById(R.id.detailOpenDozeBtn).getParent());
     assertSame(settingsBtn.getParent(), detailRoot.findViewById(R.id.detailLockHelpBtn).getParent());
     activity.activeAppSheet.dismiss();
    } catch (Exception e) { throw new AssertionError(e); }
   });
+ }
+ @Test public void systemPolicyCardReflectsGmsListDozeSyncAndDisabledState() {
+  in.runOnMainSync(() -> {
+   activity.selectTab(R.id.nav_connection);
+   View card = activity.ui(R.id.systemPolicyCard);
+   assertNotNull(card);
+   assertTrue(card.isShown());
+   int errorColor = com.google.android.material.color.MaterialColors.getColor(
+       card, androidx.appcompat.R.attr.colorError);
+   int bodyColor = com.google.android.material.color.MaterialColors.getColor(
+       card, com.google.android.material.R.attr.colorOnSurfaceVariant);
+   TextView gmsList = activity.ui(R.id.gmsListText);
+   TextView gmsDoze = activity.ui(R.id.gmsDozeText);
+   TextView autoSync = activity.ui(R.id.autoSyncText);
+   View gmsBatteryBtn = activity.ui(R.id.gmsBatteryBtn);
+   View syncSettingsBtn = activity.ui(R.id.syncSettingsBtn);
+   assertTrue(gmsBatteryBtn.getParent() instanceof ActionRowLayout);
+   assertSame(gmsBatteryBtn.getParent(), syncSettingsBtn.getParent());
+
+   activity.renderSystemPolicy(SystemPushPolicy.evaluate(
+       Boolean.TRUE, "com.example.other, " + SystemPushPolicy.GMS_PACKAGE, Boolean.TRUE, Boolean.TRUE));
+   assertEquals(c.getString(R.string.gms_list_label, c.getString(R.string.listed)), gmsList.getText().toString());
+   assertEquals(bodyColor, gmsList.getCurrentTextColor());
+   assertEquals(c.getString(R.string.gms_doze_label, c.getString(R.string.enabled_state)), gmsDoze.getText().toString());
+   assertEquals(bodyColor, gmsDoze.getCurrentTextColor());
+   assertEquals(c.getString(R.string.auto_sync_label, c.getString(R.string.enabled_state)), autoSync.getText().toString());
+   assertEquals(bodyColor, autoSync.getCurrentTextColor());
+   assertTrue(gmsBatteryBtn.isEnabled());
+
+   activity.renderSystemPolicy(SystemPushPolicy.evaluate(
+       Boolean.TRUE, "com.example.other", Boolean.FALSE, Boolean.FALSE));
+   assertEquals(c.getString(R.string.gms_list_label, c.getString(R.string.not_listed)), gmsList.getText().toString());
+   assertEquals(errorColor, gmsList.getCurrentTextColor());
+   assertEquals(c.getString(R.string.gms_doze_label, c.getString(R.string.disabled_state)), gmsDoze.getText().toString());
+   assertEquals(errorColor, gmsDoze.getCurrentTextColor());
+   assertEquals(c.getString(R.string.auto_sync_label, c.getString(R.string.disabled_state)), autoSync.getText().toString());
+   assertEquals(errorColor, autoSync.getCurrentTextColor());
+   assertTrue(gmsBatteryBtn.isEnabled());
+
+   activity.renderSystemPolicy(SystemPushPolicy.evaluate(
+       Boolean.TRUE, null, null, Boolean.TRUE));
+   assertEquals(c.getString(R.string.gms_list_label, c.getString(R.string.unknown_state)), gmsList.getText().toString());
+   assertEquals(bodyColor, gmsList.getCurrentTextColor());
+   assertEquals(c.getString(R.string.gms_doze_label, c.getString(R.string.unknown_state)), gmsDoze.getText().toString());
+   assertEquals(bodyColor, gmsDoze.getCurrentTextColor());
+   assertEquals(c.getString(R.string.auto_sync_label, c.getString(R.string.enabled_state)), autoSync.getText().toString());
+   assertEquals(bodyColor, autoSync.getCurrentTextColor());
+   assertTrue(gmsBatteryBtn.isEnabled());
+
+   activity.renderSystemPolicy(SystemPushPolicy.evaluate(
+       Boolean.FALSE, SystemPushPolicy.GMS_PACKAGE, Boolean.FALSE, Boolean.FALSE));
+   assertEquals(c.getString(R.string.gms_missing), gmsList.getText().toString());
+   assertEquals(bodyColor, gmsList.getCurrentTextColor());
+   assertEquals(View.GONE, gmsDoze.getVisibility());
+   assertEquals(c.getString(R.string.auto_sync_label, c.getString(R.string.disabled_state)), autoSync.getText().toString());
+   assertEquals(errorColor, autoSync.getCurrentTextColor());
+   assertFalse(gmsBatteryBtn.isEnabled());
+
+   activity.renderSystemPolicy(SystemPushPolicy.evaluate(
+       Boolean.TRUE, SystemPushPolicy.GMS_PACKAGE, Boolean.TRUE, Boolean.TRUE));
+   assertEquals(View.VISIBLE, gmsDoze.getVisibility());
+   assertTrue(gmsBatteryBtn.isEnabled());
+   activity.renderConnection();
+  });
+ }
+ @Test public void replacedSyncListenersCannotTriggerRefresh() throws Exception {
+  awaitApps(activity);
+  in.waitForIdleSync();
+  AtomicReference<SyncStatusObserver> old = new AtomicReference<>();
+  AtomicReference<Integer> revAfterDisable = new AtomicReference<>();
+  in.runOnMainSync(() -> {
+   PushRuntime.setMonitoringEnabledForTest(c, true);
+   try {
+    Field f = PushRuntime.class.getDeclaredField("syncCallback");
+    f.setAccessible(true);
+    old.set((SyncStatusObserver) f.get(null));
+   } catch (Exception e) {
+    throw new AssertionError(e);
+   }
+   assertNotNull("Expected SyncStatusObserver registration", old.get());
+   // Queue a main-thread refresh from the active observer, then immediately disable monitoring
+   // before the queued Runnable executes.
+   old.get().onStatusChanged(ContentResolver.SYNC_OBSERVER_TYPE_SETTINGS);
+   PushRuntime.setMonitoringEnabledForTest(c, false);
+   revAfterDisable.set(PushRuntime.requestedPolicyRevisionForTest());
+  });
+  in.waitForIdleSync();
+  in.runOnMainSync(() -> old.get().onStatusChanged(ContentResolver.SYNC_OBSERVER_TYPE_SETTINGS));
+  in.waitForIdleSync();
+  int expectedRev = revAfterDisable.get();
+  assertEquals("Unregistered SyncStatusObserver must not schedule policy refreshes",
+      expectedRev, PushRuntime.requestedPolicyRevisionForTest());
+  long deadline = android.os.SystemClock.elapsedRealtime() + 5000L;
+  while (PushRuntime.policySnapshot.revision() < expectedRev
+      && android.os.SystemClock.elapsedRealtime() < deadline) {
+   android.os.SystemClock.sleep(20L);
+  }
+  awaitApps(activity);
+  in.waitForIdleSync();
+ }
+ @Test public void resumingActivityRescansAppsEvenWhenSystemListsStayUnchanged() throws Exception {
+  awaitApps(activity);
+  in.waitForIdleSync();
+  final String stalePkg = "com.example.stale.only";
+  Field rowsField = MainActivity.class.getDeclaredField("rows");
+  rowsField.setAccessible(true);
+  in.runOnMainSync(() -> {
+   try {
+    FcmAppScanner.AppEntry staleApp = new FcmAppScanner.AppEntry(stalePkg, "Stale App", true);
+    rowsField.set(activity, Collections.singletonList(new AppDiagnostics(c, staleApp, null)));
+    in.callActivityOnPause(activity);
+    in.callActivityOnResume(activity);
+    // Simulate an intermediate signal arriving before the refreshed policy revision completes.
+    PushRuntime.signal();
+   } catch (Exception e) {
+    throw new AssertionError(e);
+   }
+  });
+  awaitApps(activity);
+  in.waitForIdleSync();
+  in.runOnMainSync(() -> {
+   try {
+    @SuppressWarnings("unchecked")
+    List<AppDiagnostics> refreshed = (List<AppDiagnostics>) rowsField.get(activity);
+    for (AppDiagnostics row : refreshed) {
+     assertNotEquals("Expected onResume to rescan apps even when system lists did not change",
+         stalePkg, row.app.packageName);
+    }
+   } catch (Exception e) {
+    throw new AssertionError(e);
+   }
+  });
+ }
+ @Test public void appDetailsSheetDisplaysDozeHintAndRoutesToBatteryOptimization() {
+  List<Intent> launched = new ArrayList<>();
+  Instrumentation.ActivityMonitor monitor = new Instrumentation.ActivityMonitor() {
+   @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+    if (android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS.equals(intent.getAction())
+        || android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS.equals(intent.getAction())) {
+     launched.add(new Intent(intent));
+     return new Instrumentation.ActivityResult(0, null);
+    }
+    return null;
+   }
+  };
+  in.addMonitor(monitor);
+  try {
+   in.runOnMainSync(() -> {
+    try {
+     activity.selectTab(R.id.nav_apps);
+     FcmAppScanner.AppEntry app = new FcmAppScanner.AppEntry("com.example.mail", "Mail", true);
+     Set<String> whitelist = Collections.singleton(app.packageName);
+     Field appsField = MainActivity.class.getDeclaredField("apps");
+     appsField.setAccessible(true);
+     Field rowsField = MainActivity.class.getDeclaredField("rows");
+     rowsField.setAccessible(true);
+     Field dozeField = AppDiagnostics.class.getDeclaredField("ignoresDoze");
+     dozeField.setAccessible(true);
+
+     AppDiagnostics notExempt = healthyRow(activity, app, whitelist, Collections.emptySet());
+     dozeField.set(notExempt, Boolean.FALSE);
+     assertFalse("Doze exemption alone must not trigger needsAttention", notExempt.needsAttention());
+     DiagnosticPreferences.selected(c, whitelist);
+     appsField.set(activity, Collections.singletonList(app));
+     rowsField.set(activity, Collections.singletonList(notExempt));
+     activity.renderApps();
+
+     activity.showApp(activity.appAdapter.row(0));
+     assertNotNull(activity.activeAppSheet);
+     assertTrue(activity.activeAppSheet.isShowing());
+     TextView detailDoze = activity.activeAppSheet.findViewById(R.id.detailDoze);
+     TextView detailDozeHint = activity.activeAppSheet.findViewById(R.id.detailDozeHint);
+     TextView detailStopped = activity.activeAppSheet.findViewById(R.id.detailStopped);
+     android.view.ViewGroup bgGroup = (android.view.ViewGroup) detailDoze.getParent();
+     assertEquals("Doze hint must appear immediately below Doze row",
+         bgGroup.indexOfChild(detailDoze) + 1, bgGroup.indexOfChild(detailDozeHint));
+     assertTrue("Force-stopped row must follow Doze hint",
+         bgGroup.indexOfChild(detailDozeHint) < bgGroup.indexOfChild(detailStopped));
+     int titleColor = com.google.android.material.color.MaterialColors.getColor(
+         detailDoze, com.google.android.material.R.attr.colorOnSurface);
+     assertEquals(c.getString(R.string.doze_label, c.getString(R.string.disabled_state)), detailDoze.getText().toString());
+     assertEquals(titleColor, detailDoze.getCurrentTextColor());
+     assertEquals(View.VISIBLE, detailDozeHint.getVisibility());
+     assertEquals(c.getString(R.string.doze_normal_priority_hint), detailDozeHint.getText().toString());
+
+     AppDiagnostics exempt = healthyRow(activity, app, whitelist, Collections.emptySet());
+     dozeField.set(exempt, Boolean.TRUE);
+     rowsField.set(activity, Collections.singletonList(exempt));
+     activity.renderApps();
+     assertEquals(c.getString(R.string.doze_label, c.getString(R.string.enabled_state)), detailDoze.getText().toString());
+     assertEquals(titleColor, detailDoze.getCurrentTextColor());
+     assertEquals(View.GONE, detailDozeHint.getVisibility());
+
+     AppDiagnostics unknown = healthyRow(activity, app, whitelist, Collections.emptySet());
+     dozeField.set(unknown, null);
+     rowsField.set(activity, Collections.singletonList(unknown));
+     activity.renderApps();
+     assertEquals(c.getString(R.string.doze_label, c.getString(R.string.unknown_state)), detailDoze.getText().toString());
+     assertEquals(titleColor, detailDoze.getCurrentTextColor());
+     assertEquals(View.GONE, detailDozeHint.getVisibility());
+
+     activity.activeAppSheet.findViewById(R.id.detailOpenDozeBtn).performClick();
+     activity.activeAppSheet.dismiss();
+    } catch (Exception e) { throw new AssertionError(e); }
+   });
+   in.waitForIdleSync();
+   assertEquals(1, launched.size());
+   assertEquals(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, launched.get(0).getAction());
+   assertTrue(launched.get(0).hasCategory(Intent.CATEGORY_DEFAULT));
+  } finally {
+   in.removeMonitor(monitor);
+   in.runOnMainSync(() -> {
+    if (activity.activeAppSheet != null && activity.activeAppSheet.isShowing()) {
+     activity.activeAppSheet.dismiss();
+    }
+   });
+  }
  }
  @Test public void prunesUninstalledWatchedPackagesDuringScanAndSyncsHomeSummary() {
   List<FcmAppScanner.AppEntry> installed = FcmAppScanner.scanAll(c);

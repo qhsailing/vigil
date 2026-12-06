@@ -59,22 +59,21 @@ public class MainActivity extends AppCompatActivity {
     private long ownedGrantSessionId;
     private boolean resumed;
     private final Runnable stalePermissionCheck = ShizukuBridge::clearStalePermissionRequest;
-    private PushRuntime.AppPolicy observedAppPolicy = PushRuntime.appPolicy;
+    private PushRuntime.AppPolicy observedAppPolicy = PushRuntime.policySnapshot.appPolicy();
     private volatile boolean awaitingAppPolicy;
     private volatile int targetPolicyRevision;
     private final Object connectionSurface = new Object();
     private final Handler connectionHandler = new Handler(Looper.getMainLooper());
     private final Runnable stateListener = () -> {
         if (isDestroyed()) return;
-        renderConnection();
-        PushRuntime.AppPolicy policy = PushRuntime.appPolicy;
-        if (policy != observedAppPolicy) {
-            boolean reachedTarget = PushRuntime.completedPolicyRevision >= targetPolicyRevision;
-            boolean rescan = (awaitingAppPolicy && reachedTarget) || !policy.equals(observedAppPolicy);
-            observedAppPolicy = policy;
-            if (reachedTarget) awaitingAppPolicy = false;
-            if (rescan) refreshApps();
-        }
+        PushRuntime.PolicySnapshot snapshot = PushRuntime.policySnapshot;
+        renderConnection(snapshot);
+        PushRuntime.AppPolicy policy = snapshot.appPolicy();
+        boolean reachedTarget = snapshot.revision() >= targetPolicyRevision;
+        boolean rescan = (awaitingAppPolicy && reachedTarget) || !policy.equals(observedAppPolicy);
+        observedAppPolicy = policy;
+        if (reachedTarget) awaitingAppPolicy = false;
+        if (rescan) refreshApps();
     };
 
     private final SharedPreferences.OnSharedPreferenceChangeListener tileSettingsListener = (preferences, key) -> {
@@ -232,6 +231,16 @@ public class MainActivity extends AppCompatActivity {
         });
         ui(R.id.checkBtn).setOnClickListener(v -> check(false));
         ui(R.id.reconnectBtn).setOnClickListener(v -> check(true));
+        ui(R.id.gmsBatteryBtn).setOnClickListener(v -> {
+            if (!HyperOsSettings.openBatterySettings(this, SystemPushPolicy.GMS_PACKAGE)) {
+                message(getString(R.string.page_missing));
+            }
+        });
+        ui(R.id.syncSettingsBtn).setOnClickListener(v -> {
+            if (!HyperOsSettings.openSyncSettings(this)) {
+                message(getString(R.string.page_missing));
+            }
+        });
         ui(R.id.chooseAppsBtn).setOnClickListener(v -> chooseApps());
         ui(R.id.scanFcmAppsBtn).setOnClickListener(v -> {
             FcmAppScanner.invalidate();
@@ -393,6 +402,11 @@ public class MainActivity extends AppCompatActivity {
     private String time(long date) { return date <= 0 ? getString(R.string.network_none) : DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(date)); }
     private void set(int id, String value) { ((TextView) ui(id)).setText(value); }
     void renderConnection() {
+        renderConnection(PushRuntime.policySnapshot);
+    }
+    void renderConnection(PushRuntime.PolicySnapshot snapshot) {
+        SystemPushPolicy systemPolicy = snapshot.systemPolicy();
+        Boolean gmsAvailable = systemPolicy.gmsAvailable();
         int network = PushRuntime.network == NetworkProbe.State.REACHABLE ? R.string.network_reachable :
                 PushRuntime.network == NetworkProbe.State.OFFLINE ? R.string.network_offline :
                 PushRuntime.network == NetworkProbe.State.UNREACHABLE ? R.string.network_failed :
@@ -400,16 +414,45 @@ public class MainActivity extends AppCompatActivity {
         List<String> networkLines = new ArrayList<>();
         if (PushRuntime.busy()) networkLines.add(getString(R.string.checking));
         networkLines.add(getString(network));
-        if (PushRuntime.gmsAvailable != null) {
-            networkLines.add(getString(PushRuntime.gmsAvailable ? R.string.gms_present : R.string.gms_missing));
+        if (gmsAvailable != null) {
+            networkLines.add(getString(gmsAvailable ? R.string.gms_present : R.string.gms_missing));
         }
         long checked = PushRuntime.checkedAt;
         if (checked > 0) networkLines.add(getString(R.string.last_check, time(checked)));
         long request = DiagnosticPreferences.prefs(this).getLong("request_time", 0);
         if (request > 0) networkLines.add(getString(R.string.request_time, time(request)));
         set(R.id.networkText, TextUtils.join("\n", networkLines));
+        renderSystemPolicy(systemPolicy);
         renderEnhanced(EnhancedRuntime.snapshot(this));
         continuePendingShizukuGrant();
+    }
+    void renderSystemPolicy(SystemPushPolicy policy) {
+        View card = ui(R.id.systemPolicyCard);
+        int errorColor = MaterialColors.getColor(card, androidx.appcompat.R.attr.colorError);
+        int bodyColor = MaterialColors.getColor(card, com.google.android.material.R.attr.colorOnSurfaceVariant);
+
+        TextView gmsList = ui(R.id.gmsListText);
+        TextView gmsDoze = ui(R.id.gmsDozeText);
+        if (Boolean.FALSE.equals(policy.gmsAvailable())) {
+            gmsList.setText(R.string.gms_missing);
+            gmsList.setTextColor(bodyColor);
+            gmsDoze.setVisibility(View.GONE);
+        } else {
+            gmsList.setText(getString(R.string.gms_list_label,
+                    flag(policy.gmsInSystemList(), R.string.listed, R.string.not_listed)));
+            gmsList.setTextColor(policy.gmsListNeedsAttention() ? errorColor : bodyColor);
+            gmsDoze.setVisibility(View.VISIBLE);
+            gmsDoze.setText(getString(R.string.gms_doze_label,
+                    flag(policy.gmsIgnoresDoze(), R.string.enabled_state, R.string.disabled_state)));
+            gmsDoze.setTextColor(policy.gmsDozeNeedsAttention() ? errorColor : bodyColor);
+        }
+
+        TextView autoSync = ui(R.id.autoSyncText);
+        autoSync.setText(getString(R.string.auto_sync_label,
+                flag(policy.autoSyncEnabled(), R.string.enabled_state, R.string.disabled_state)));
+        autoSync.setTextColor(policy.autoSyncNeedsAttention() ? errorColor : bodyColor);
+
+        ui(R.id.gmsBatteryBtn).setEnabled(!Boolean.FALSE.equals(policy.gmsAvailable()));
     }
     void renderEnhanced(EnhancedStatus.Snapshot status) {
         EnhancedStatus.Result current = status.currentResult(SystemClock.elapsedRealtime());
@@ -746,7 +789,7 @@ public class MainActivity extends AppCompatActivity {
         } catch (RuntimeException e) { return false; }
     }
     private void requestAppRefresh() {
-        observedAppPolicy = PushRuntime.appPolicy;
+        observedAppPolicy = PushRuntime.policySnapshot.appPolicy();
         awaitingAppPolicy = true;
         targetPolicyRevision = PushRuntime.refresh(this);
     }
@@ -755,7 +798,7 @@ public class MainActivity extends AppCompatActivity {
         if (worker.isShutdown()) return;
         if (scanning) { scanPending = true; return; }
         scanning = true;
-        PushRuntime.AppPolicy policy = PushRuntime.appPolicy;
+        PushRuntime.AppPolicy policy = PushRuntime.policySnapshot.appPolicy();
         worker.execute(() -> {
           try {
             List<FcmAppScanner.AppEntry> found = FcmAppScanner.scanAllAndPruneSelected(
@@ -769,7 +812,7 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 scanning = false;
                 if (isDestroyed()) return;
-                if (scanPending || !policy.equals(PushRuntime.appPolicy)) {
+                if (scanPending || !policy.equals(PushRuntime.policySnapshot.appPolicy())) {
                     scanPending = false;
                     refreshApps();
                     return;
@@ -780,7 +823,7 @@ public class MainActivity extends AppCompatActivity {
           } catch (RuntimeException e) {
             runOnUiThread(() -> {
                 scanning = false;
-                boolean retry = scanPending || !policy.equals(PushRuntime.appPolicy);
+                boolean retry = scanPending || !policy.equals(PushRuntime.policySnapshot.appPolicy());
                 scanPending = false;
                 if (!isDestroyed()) {
                     message(getString(R.string.scan_failed));
@@ -911,6 +954,11 @@ public class MainActivity extends AppCompatActivity {
                 v -> HyperOsSettings.openNotificationSettings(this, row.app.packageName));
         sheet.findViewById(R.id.detailOpenBatteryBtn).setOnClickListener(
                 v -> HyperOsSettings.openBatterySettings(this, row.app.packageName));
+        sheet.findViewById(R.id.detailOpenDozeBtn).setOnClickListener(v -> {
+            if (!HyperOsSettings.openBatteryOptimizationSettings(this, row.app.packageName)) {
+                message(getString(R.string.page_missing));
+            }
+        });
         sheet.findViewById(R.id.detailLockHelpBtn).setOnClickListener(v -> {
             if (!HyperOsSettings.openLockedAppsSettings(this)) {
                 if (isFinishing() || isDestroyed()) return;
@@ -970,8 +1018,16 @@ public class MainActivity extends AppCompatActivity {
         listStatus.setText(getString(R.string.list_label, flag(row.inSystemList, R.string.listed, R.string.not_listed)));
         listStatus.setTextColor(Boolean.FALSE.equals(row.inSystemList) ? errorColor : titleColor);
 
-        ((TextView) sheet.findViewById(R.id.detailDoze)).setText(
-                getString(R.string.doze_label, flag(row.ignoresDoze, R.string.enabled_state, R.string.disabled_state)));
+        // High-priority FCM wakes Doze without per-app exemption, so app-level Doze stays neutral
+        // (unlike GMS-wide Doze on the Connection tab) and pairs with a conditional hint below.
+        TextView doze = sheet.findViewById(R.id.detailDoze);
+        doze.setText(getString(R.string.doze_label, flag(row.ignoresDoze, R.string.enabled_state, R.string.disabled_state)));
+        doze.setTextColor(titleColor);
+
+        TextView dozeHint = sheet.findViewById(R.id.detailDozeHint);
+        if (dozeHint != null) {
+            dozeHint.setVisibility(Boolean.FALSE.equals(row.ignoresDoze) ? View.VISIBLE : View.GONE);
+        }
 
         TextView stopped = sheet.findViewById(R.id.detailStopped);
         stopped.setText(row.stopped == null ? getString(R.string.stopped_unknown) :
