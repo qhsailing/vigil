@@ -38,9 +38,8 @@ Supports Android 13 (API 33) and newer. Basic checks and direct settings shortcu
 | --- | --- | --- |
 | **1. GMS / FCM Live Connection & Wakeup** | Reads current-user GMS service connection state, clearly distinguishing `Connected`, `Disconnected`, and `Unknown`; includes network reachability probing and GMS availability checks | Fixed button opens Google Play services’ FCM diagnostics; launcher long-press shortcut and rate-limited (1/min) heartbeat requests (network reachability never claims GMS Connected) |
 | **2. App Autostart (`Autostart`)** | Reads HyperOS Autostart status (`Enabled`, `Disabled`, `Partially enabled`, or `Unknown`) | Disabled/partial apps sort first with clear error emphasis and feed the bottom-nav attention badge; opens the exact app’s settings page |
-| **3. Battery Policy & No-Restrictions List (`MILLET_NO_RESTRICT_APP` & Doze)** | Read-only check of HyperOS `MILLET_NO_RESTRICT_APP` membership alongside AOSP Doze exemption (re-read on resume or manual refresh) | Explicitly separates the system reference list from HyperOS’s full battery policy and notes when Doze exemption may matter for normal-priority alerts; opens that app’s HyperOS battery page directly and provides a shortcut to Android’s battery optimization list (falling back to that app’s system details page, never a generic app-management list) |
+| **3. Battery Policy & No-Restrictions List (`MILLET_NO_RESTRICT_APP` & Doze)** | Read-only check of HyperOS `MILLET_NO_RESTRICT_APP` membership alongside AOSP Doze exemption | Explicitly separates the system reference list from HyperOS’s full battery policy; deep-links directly to that app’s battery page without falling back to a global app list |
 | **4. Recents Task Lock (`locked_apps`)** | Read-only parser for HyperOS’s multi-user `locked_apps` setting, displaying `Locked`, `Not locked`, or `Unknown` with live updates on change | Locking keeps the task when clearing recent apps; standard FCM can still deliver with the lock off, so lock status stays neutral and never triggers false alarms. Direct shortcut opens HyperOS Security Center’s lock-task settings (falling back to guided instructions when unavailable) |
-| **5. System Push Policy (GMS Background & Auto-Sync)** | Read-only check of Google Play services’ `MILLET_NO_RESTRICT_APP` membership, Android battery optimization exemption (re-read on resume or manual refresh), and global system auto-sync (`READ_SYNC_SETTINGS`, live-updated when system sync callbacks are available) | Highlights missing GMS background exemptions or disabled global auto-sync on the Connection tab, with shortcuts to GMS’s HyperOS battery/details page and Android’s Sync settings |
 
 For every watched app, Vigil also checks **Android notification permission (`POST_NOTIFICATIONS`)** and the **force-stopped flag (`FLAG_STOPPED`)**, with direct links to that app’s own notification, battery, and details screens. Launchable apps without FCM/GCM component declarations can also be watched and inspected.
 
@@ -48,7 +47,7 @@ For every watched app, Vigil also checks **Android notification permission (`POS
 
 ## Interface and screenshots
 
-- **Connection** shows FCM status, a summary of your watched apps, network checks, and system push policy (GMS background exemptions and global auto-sync) with direct shortcuts to GMS battery and Sync settings.
+- **Connection** shows FCM status, network checks, and a summary of your watched apps.
 - **Apps** lets you search for apps to watch and open their push and background checks, with shortcuts to app-specific system settings.
 - **Settings** is where you can grant diagnostic access, add the Quick Settings tile, and change the theme. Open **About** to check for updates, find project links, or copy diagnostic information.
 
@@ -74,7 +73,7 @@ For every watched app, Vigil also checks **Android notification permission (`POS
 ### Zero-Background Guarantees & Honest Limits
 
 - Vigil declares no foreground service permission, shows no persistent notification, and runs no background timers or wake locks.
-- System-list (`MILLET_NO_RESTRICT_APP`), Recents lock (`locked_apps`), global auto-sync (`READ_SYNC_SETTINGS`), and default-network observers are always on while Android keeps the process alive, with network reachability probes deferred until Vigil is in the foreground (or manually triggered); process freezing or reclamation pauses passive updates until you open Vigil or expand the Quick Settings tile.
+- System-list (`MILLET_NO_RESTRICT_APP`), Recents lock (`locked_apps`), and default-network observers are always on while Android keeps the process alive, with network reachability probes deferred until Vigil is in the foreground (or manually triggered); process freezing or reclamation pauses passive updates until you open Vigil or expand the Quick Settings tile.
 - Automatic connection verdicts expire after 15 monotonic seconds and invalidate immediately on network or permission changes. Unreadable or unsupported outputs stay `Unknown`.
 - Vigil is a diagnostic tool — it does not promise continuous offline monitoring or guaranteed message delivery (network/VPN routing, Google services, notification channels, and app-specific push policies all apply).
 

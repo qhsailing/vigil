@@ -139,23 +139,14 @@
                     android:id="@+id/detailDoze"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:textAppearance="@style/SectionTitle" />
-
-                <TextView
-                    android:id="@+id/detailDozeHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/doze_normal_priority_hint"
-                    android:textAppearance="@style/BodyText"
-                    android:visibility="gone" />
+                    android:layout_marginTop="8dp"
+                    android:textAppearance="@style/BodyText" />
 
                 <TextView
                     android:id="@+id/detailStopped"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:textAppearance="@style/BodyText" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -205,13 +196,6 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/open_app_battery" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/detailOpenDozeBtn"
-                        style="@style/VigilSecondaryButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/open_battery_optimization" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/detailLockHelpBtn"

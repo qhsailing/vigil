@@ -15,12 +15,6 @@
     <string name="gms_present">Google Play 服务：已启用</string>
     <string name="gms_missing">Google Play 服务：不可用或已停用</string>
     <string name="request_time">上次尝试发送心跳：%1$s</string>
-    <string name="system_policy_title">系统推送环境</string>
-    <string name="gms_list_label">GMS 无限制名单：%1$s</string>
-    <string name="gms_doze_label">GMS 电池优化豁免：%1$s</string>
-    <string name="auto_sync_label">系统自动同步：%1$s</string>
-    <string name="open_gms_battery">GMS 电池设置</string>
-    <string name="open_sync_settings">自动同步设置</string>
     <string name="watch_title">关注应用</string>
     <string name="view_watched_apps">查看应用</string>
     <string name="apps_controls_title">应用检查</string>
@@ -46,7 +40,6 @@
     <string name="permission_unknown">未知</string>
     <string name="notifications_label">通知权限：%1$s</string>
     <string name="doze_label">Android 电池优化豁免：%1$s</string>
-    <string name="doze_normal_priority_hint">普通优先级推送（如邮件）在息屏休眠期间可能延迟，可按需在电池优化列表中设为不优化。</string>
     <string name="stopped_yes">运行状态：已被强行停止（请先打开一次应用）</string>
     <string name="stopped_no">运行状态：正常（未被强行停止）</string>
     <string name="stopped_unknown">运行状态：未知</string>
@@ -59,7 +52,6 @@
     <string name="open_app_settings">应用设置</string>
     <string name="open_app_notifications">通知设置</string>
     <string name="open_app_battery">电池设置</string>
-    <string name="open_battery_optimization">电池优化列表</string>
     <string name="open_recents_lock_settings">任务锁定</string>
     <string name="lock_help">打开应用并进入最近任务。在任务卡片上找「锁定」，部分桌面需要长按卡片。</string>
     <string name="settings_access_title">诊断权限</string>

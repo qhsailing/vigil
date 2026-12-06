@@ -51,26 +51,6 @@ public final class HyperOsSettings {
                 .putExtra("uid", packageUid(context, packageName));
         return launch(context, intent) || openApplicationSettings(context, packageName);
     }
-
-    static Intent createIgnoreBatteryOptimizationSettingsIntent() {
-        return new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                .addCategory(Intent.CATEGORY_DEFAULT);
-    }
-
-    public static boolean openBatteryOptimizationSettings(Context context, String packageName) {
-        requirePackage(packageName);
-        return launch(context, createIgnoreBatteryOptimizationSettingsIntent())
-                || launch(context, createApplicationDetailsIntent(packageName));
-    }
-
-    static Intent createSyncSettingsIntent() {
-        return new Intent(Settings.ACTION_SYNC_SETTINGS)
-                .addCategory(Intent.CATEGORY_DEFAULT);
-    }
-
-    public static boolean openSyncSettings(Context context) {
-        return launch(context, createSyncSettingsIntent());
-    }
     private static int packageUid(Context context, String packageName) {
         try {
             return context.getPackageManager().getApplicationInfo(
