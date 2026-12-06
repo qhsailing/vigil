@@ -2,6 +2,16 @@ name: Signed APK release
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Channel: preview (signed artifact only), prerelease (GitHub Pre-release), or stable (official Latest release)'
+        required: false
+        default: 'preview'
+        type: choice
+        options:
+          - preview
+          - prerelease
+          - stable
 
 permissions:
   contents: write
@@ -13,6 +23,68 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate release mode, branch, and version
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          MODE="${INPUT_MODE:-preview}"
+          VERSION=$(sed -n 's/.*versionName "\([^"]*\)".*/\1/p' app/build.gradle | head -n 1)
+          VERSION_CODE=$(sed -n 's/.*versionCode \([0-9][0-9]*\).*/\1/p' app/build.gradle | head -n 1)
+          test -n "$VERSION" && test -n "$VERSION_CODE" || {
+            echo 'Could not parse versionName or versionCode from app/build.gradle.' >&2
+            exit 1
+          }
+          TAG="v${VERSION}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+
+          case "$MODE" in
+            preview)
+              # Preview builds emit a short-lived signed Actions artifact without creating a Git tag or GitHub Release.
+              ;;
+            prerelease)
+              case "$VERSION" in
+                *-*) ;;
+                *)
+                  echo "Prerelease mode requires a pre-release suffix in versionName (e.g. 1.2.0-rc.1), got: $VERSION" >&2
+                  exit 1
+                  ;;
+              esac
+              if gh release view "$TAG" >/dev/null 2>&1; then
+                echo "Release $TAG already exists. Bump versionCode and versionName (e.g. -rc.2) first." >&2
+                exit 1
+              fi
+              ;;
+            stable)
+              if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+                echo "Stable releases must run from refs/heads/main, got: $GITHUB_REF" >&2
+                exit 1
+              fi
+              case "$VERSION" in
+                *-*)
+                  echo "Stable mode rejects pre-release versionName suffixes ($VERSION); use mode=prerelease instead." >&2
+                  exit 1
+                  ;;
+              esac
+              if gh release view "$TAG" >/dev/null 2>&1; then
+                echo "Release $TAG already exists. Bump versionCode and versionName first." >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "Unsupported release mode: $MODE" >&2
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "mode=$MODE"
+            echo "version=$VERSION"
+            echo "version_code=$VERSION_CODE"
+            echo "tag=$TAG"
+            echo "short_sha=$SHORT_SHA"
+          } >> "$GITHUB_OUTPUT"
       - name: Require successful Android checks for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,22 +129,41 @@ jobs:
           "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/fcmguard-package.txt"
           if grep -q 'application-debuggable' "$RUNNER_TEMP/fcmguard-package.txt"; then exit 1; fi
           unzip -p app/build/outputs/apk/release/app-release.apk META-INF/version-control-info.textproto | grep -F "$GITHUB_SHA"
-      - name: Publish immutable versioned release
+          cp app/build/outputs/apk/release/app-release.apk Vigil.apk
+          sha256sum Vigil.apk > release-notes.txt
+          {
+            echo "### Signed APK Summary (\`${{ steps.meta.outputs.mode }}\`)"
+            echo "- Version: \`${{ steps.meta.outputs.version }}\` (\`versionCode ${{ steps.meta.outputs.version_code }}\`)"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- SHA-256: \`$(awk '{print $1}' release-notes.txt)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload signed preview artifact
+        if: steps.meta.outputs.mode == 'preview'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Vigil-preview-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}
+          retention-days: 7
+          path: |
+            Vigil.apk
+            release-notes.txt
+      - name: Publish immutable versioned GitHub Release
+        if: steps.meta.outputs.mode == 'prerelease' || steps.meta.outputs.mode == 'stable'
         env:
           GH_TOKEN: ${{ github.token }}
+          MODE: ${{ steps.meta.outputs.mode }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          VERSION=$(sed -n 's/.*versionName "\([^"]*\)".*/\1/p' app/build.gradle | head -n 1)
-          test -n "$VERSION"
-          TAG="v${VERSION}"
-          # Never replace an existing release with a different APK or signing key.
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists. Bump versionCode and versionName first." >&2
             exit 1
           fi
-          cp app/build/outputs/apk/release/app-release.apk Vigil.apk
-          sha256sum Vigil.apk > release-notes.txt
-          gh release create "$TAG" Vigil.apk \
-            --target "$GITHUB_SHA" --title "Vigil ${TAG}" --notes-file release-notes.txt
+          if [ "$MODE" = "prerelease" ]; then
+            gh release create "$TAG" Vigil.apk \
+              --prerelease --target "$GITHUB_SHA" --title "Vigil ${TAG}" --notes-file release-notes.txt
+          else
+            gh release create "$TAG" Vigil.apk \
+              --latest --target "$GITHUB_SHA" --title "Vigil ${TAG}" --notes-file release-notes.txt
+          fi
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/fcmguard-release.jks"

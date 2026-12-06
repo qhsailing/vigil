@@ -26,11 +26,17 @@ Keep a private, backed-up JKS/PKCS12 keystore. Never commit or attach the keysto
   app/build/outputs/apk/release/app-release.apk
 ```
 
-For GitHub Actions, configure repository Actions secrets with the last three variable names and `FCMGUARD_KEYSTORE_BASE64` (base64 of the same private keystore). Run **Signed APK release** from `main` once Android checks pass for the exact source commit. The workflow verifies the APK uses the current certificate, is non-debuggable, and embeds that commit SHA.
+For GitHub Actions, configure repository Actions secrets with the last three variable names and `FCMGUARD_KEYSTORE_BASE64` (base64 of the same private keystore). Once **Android checks** pass for the exact source commit, dispatch **Signed APK release** (`release.yml`) using one of three channels:
+
+- `preview` (default): runs from `main` or a verified feature/PR branch and uploads a 7-day `Vigil-preview-<version>-<sha>` Actions artifact signed with the release certificate (no Git tag or GitHub Release). Keeping `versionCode` equal to the current stable release allows in-place testing on a daily-driver phone while still permitting an in-place reinstall back to the current stable APK without uninstalling.
+- `prerelease`: requires a pre-release suffix in `versionName` (such as `1.2.0-rc.1`, with an incremented `versionCode`) and publishes a GitHub **Pre-release**. Stable users checking for updates via `/releases/latest` remain unaffected, and RC testers upgrade cleanly once the final `1.2.0` release is published.
+- `stable`: runs exclusively from `main` with a final `versionName` (no pre-release suffix) and publishes the official **Latest** GitHub Release.
+
+In all modes, the workflow verifies that the APK uses the release certificate, is non-debuggable, and embeds that exact commit SHA.
 
 The signing backup for this fork is provided privately to the repository owner outside Git. Preserve it for future updates.
 
-Bump both `versionCode` and `versionName` for each release. The workflow attaches a single signed `Vigil.apk` and records its SHA-256 in the release notes. Keep screenshots and test reports in CI.
+Bump both `versionCode` and `versionName` for each `prerelease` or `stable` tag. Published releases attach a single signed `Vigil.apk` and record its SHA-256 in the release notes. Keep screenshots and test reports in CI.
 
 ### Upgrade compatibility
 
