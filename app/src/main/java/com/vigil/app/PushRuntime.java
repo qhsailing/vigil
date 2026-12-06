@@ -1,11 +1,15 @@
 package com.vigil.app;
 
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.SyncStatusObserver;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -21,17 +25,23 @@ final class PushRuntime {
     private static boolean monitoringEnabled = true;
     private static boolean pendingNetworkProbe;
     private static int requestedPolicyRevision;
-    static volatile int completedPolicyRevision;
     private static volatile int networkRevision;
     private static SettingsChangeMonitor observer;
     private static SettingsChangeMonitor lockedAppsObserver;
+    private static Object syncStatusObserver;
+    private static SyncStatusObserver syncCallback;
     private static ConnectivityManager.NetworkCallback callback;
     record AppPolicy(String whitelist, Set<String> lockedApps) { }
-    static volatile AppPolicy appPolicy = new AppPolicy(null, null);
+    record PolicySnapshot(AppPolicy appPolicy, SystemPushPolicy systemPolicy, int revision) {
+        static final PolicySnapshot INITIAL = new PolicySnapshot(
+                new AppPolicy(null, null),
+                new SystemPushPolicy(null, null, null, null),
+                0);
+    }
+    static volatile PolicySnapshot policySnapshot = PolicySnapshot.INITIAL;
     static volatile String monitorError;
     static volatile NetworkProbe.State network = NetworkProbe.State.NOT_CHECKED;
     static volatile long checkedAt;
-    static volatile Boolean gmsAvailable;
     static void add(Runnable listener) { LISTENERS.add(listener); }
     static void addForeground(Context context, Runnable listener) {
         LISTENERS.add(listener);
@@ -66,6 +76,25 @@ final class PushRuntime {
                         refresh(c);
                     });
                 } catch (RuntimeException e) { monitorError = "settings"; }
+                try {
+                    final SyncStatusObserver registeredSync = new SyncStatusObserver() {
+                        @Override public void onStatusChanged(int which) {
+                            MAIN.post(() -> {
+                                synchronized (PushRuntime.class) {
+                                    if (syncCallback != this) return;
+                                }
+                                refresh(c);
+                            });
+                        }
+                    };
+                    syncCallback = registeredSync;
+                    syncStatusObserver = ContentResolver.addStatusChangeListener(
+                            ContentResolver.SYNC_OBSERVER_TYPE_SETTINGS, registeredSync);
+                } catch (RuntimeException e) {
+                    syncCallback = null;
+                    syncStatusObserver = null;
+                    monitorError = "sync";
+                }
                 try {
                     callback = new ConnectivityManager.NetworkCallback() {
                         private String last;
@@ -105,16 +134,18 @@ final class PushRuntime {
             while (true) {
                 int rev;
                 synchronized (PushRuntime.class) { rev = requestedPolicyRevision; }
-                try {
-                    appPolicy = new AppPolicy(SettingsGuard.read(c), SettingsGuard.readLockedApps(c));
-                    gmsAvailable = isGmsEnabled(c);
-                } catch (RuntimeException unavailable) {
-                    appPolicy = new AppPolicy(null, null);
-                }
+                String whitelist = SettingsGuard.read(c);
+                Set<String> locked = SettingsGuard.readLockedApps(c);
+                Boolean gms = readGmsAvailable(c);
+                Boolean gmsDoze = Boolean.TRUE.equals(gms) ? readGmsDoze(c) : null;
+                Boolean autoSync = readAutoSync();
+                AppPolicy nextAppPolicy = new AppPolicy(whitelist, locked);
+                SystemPushPolicy nextSystemPolicy = SystemPushPolicy.evaluate(
+                        gms, whitelist, gmsDoze, autoSync);
                 boolean done;
                 synchronized (PushRuntime.class) {
-                    completedPolicyRevision = rev;
-                    done = completedPolicyRevision == requestedPolicyRevision;
+                    policySnapshot = new PolicySnapshot(nextAppPolicy, nextSystemPolicy, rev);
+                    done = rev == requestedPolicyRevision;
                     if (done) refreshing = false;
                 }
                 changed();
@@ -140,7 +171,7 @@ final class PushRuntime {
         int revision = networkRevision;
         NETWORK_WORKER.execute(() -> {
             try {
-                if (requestRecovery && isGmsEnabled(c) && NetworkProbe.online(c) && DiagnosticPreferences.requestAllowed(c)) {
+                if (requestRecovery && Boolean.TRUE.equals(readGmsAvailable(c)) && NetworkProbe.online(c) && DiagnosticPreferences.requestAllowed(c)) {
                     FcmReconnect.requestHeartbeat(c);
                     DiagnosticPreferences.prefs(c).edit().putLong("request_time", System.currentTimeMillis()).apply();
                 }
@@ -162,12 +193,32 @@ final class PushRuntime {
         });
         changed(); return true;
     }
-    private static boolean isGmsEnabled(Context context) {
+    private static Boolean readGmsAvailable(Context context) {
         try {
             return context.getPackageManager().getApplicationInfo(
-                    "com.google.android.gms", android.content.pm.PackageManager.ApplicationInfoFlags.of(0)).enabled;
-        } catch (Exception e) { return false; }
+                    SystemPushPolicy.GMS_PACKAGE, PackageManager.ApplicationInfoFlags.of(0)).enabled;
+        } catch (PackageManager.NameNotFoundException absent) {
+            return Boolean.FALSE;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
     }
+    private static Boolean readGmsDoze(Context context) {
+        try {
+            PowerManager power = context.getSystemService(PowerManager.class);
+            return power == null ? null : power.isIgnoringBatteryOptimizations(SystemPushPolicy.GMS_PACKAGE);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+    private static Boolean readAutoSync() {
+        try {
+            return ContentResolver.getMasterSyncAutomatically();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+    static synchronized int requestedPolicyRevisionForTest() { return requestedPolicyRevision; }
     static synchronized boolean busy() { return busy; }
     static synchronized boolean hasPendingNetworkProbeForTest() { return pendingNetworkProbe; }
     static void handleNetworkCapabilitiesChangedForTest(Context context) {
@@ -216,6 +267,12 @@ final class PushRuntime {
     private static void stopMonitors(Context context) {
         if (observer != null) { observer.stop(); observer = null; }
         if (lockedAppsObserver != null) { lockedAppsObserver.stop(); lockedAppsObserver = null; }
+        syncCallback = null;
+        if (syncStatusObserver != null) {
+            try { ContentResolver.removeStatusChangeListener(syncStatusObserver); }
+            catch (RuntimeException ignored) { }
+            syncStatusObserver = null;
+        }
         if (callback != null) {
             try { context.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(callback); }
             catch (RuntimeException ignored) { }
