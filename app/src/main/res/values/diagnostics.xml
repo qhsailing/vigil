@@ -15,6 +15,12 @@
     <string name="gms_present">Google Play services: enabled</string>
     <string name="gms_missing">Google Play services: unavailable or disabled</string>
     <string name="request_time">Last heartbeat attempt: %1$s</string>
+    <string name="system_policy_title">System push environment</string>
+    <string name="auto_sync_label">System auto-sync: %1$s</string>
+    <string name="gms_doze_label">GMS battery exemption: %1$s</string>
+    <string name="gms_list_label">GMS unrestricted list: %1$s</string>
+    <string name="gms_list_stock_hint">China and other HyperOS builds do not expose an Unrestricted battery toggle for Google Play services; “Not included” is expected by default.</string>
+    <string name="open_sync_settings">Sync settings</string>
     <string name="watch_title">Watched apps</string>
     <string name="view_watched_apps">View apps</string>
     <string name="apps_controls_title">App checks</string>
@@ -40,6 +46,7 @@
     <string name="permission_unknown">Unknown</string>
     <string name="notifications_label">Notification permission: %1$s</string>
     <string name="doze_label">Android battery exemption: %1$s</string>
+    <string name="doze_normal_priority_hint">Normal-priority alerts (such as email) may be deferred by the system while idle.</string>
     <string name="stopped_yes">Force-stopped: Yes (open the app once to resume)</string>
     <string name="stopped_no">Force-stopped: No</string>
     <string name="stopped_unknown">Force-stopped: Unknown</string>

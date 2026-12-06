@@ -15,6 +15,12 @@
     <string name="gms_present">Google Play 服務：已啟用</string>
     <string name="gms_missing">Google Play 服務：無法使用或已停用</string>
     <string name="request_time">上次嘗試傳送心跳：%1$s</string>
+    <string name="system_policy_title">系統推播環境</string>
+    <string name="auto_sync_label">系統自動同步：%1$s</string>
+    <string name="gms_doze_label">GMS 電池最佳化豁免：%1$s</string>
+    <string name="gms_list_label">GMS 無限制清單：%1$s</string>
+    <string name="gms_list_stock_hint">部分 HyperOS 系統設定未對 Google Play 服務開放省電「無限制」開關，此處「未包含」屬預設狀態。</string>
+    <string name="open_sync_settings">自動同步設定</string>
     <string name="watch_title">關注的應用程式</string>
     <string name="view_watched_apps">查看應用程式</string>
     <string name="apps_controls_title">應用程式檢查</string>
@@ -40,6 +46,7 @@
     <string name="permission_unknown">未知</string>
     <string name="notifications_label">通知權限：%1$s</string>
     <string name="doze_label">Android 電池最佳化豁免：%1$s</string>
+    <string name="doze_normal_priority_hint">一般優先順序推播（如郵件）在螢幕關閉休眠期間可能被系統延遲合併投遞。</string>
     <string name="stopped_yes">執行狀態：已被強制停止（請先開啟一次應用程式）</string>
     <string name="stopped_no">執行狀態：正常（未被強制停止）</string>
     <string name="stopped_unknown">執行狀態：未知</string>

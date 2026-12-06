@@ -94,6 +94,21 @@ public class AppSettingsNavigationTest {
         assertEquals(HyperOsSettings.ACTION_OPTIMIZE_MANAGE_SETTINGS, context.attempts.get(0).getAction());
     }
 
+    @Test public void syncSettingsRouteTargetsSystemSyncScreenAndReturnsFalseWhenUnavailable() {
+        RecordingContext available = new RecordingContext(false);
+        assertTrue(HyperOsSettings.openSyncSettings(available));
+        assertEquals(1, available.attempts.size());
+        Intent launched = available.attempts.get(0);
+        assertEquals(Settings.ACTION_SYNC_SETTINGS, launched.getAction());
+        assertTrue(launched.hasCategory(Intent.CATEGORY_DEFAULT));
+        assertTrue((launched.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+
+        RecordingContext unavailable = new RecordingContext(true);
+        assertFalse(HyperOsSettings.openSyncSettings(unavailable));
+        assertEquals(1, unavailable.attempts.size());
+        assertEquals(Settings.ACTION_SYNC_SETTINGS, unavailable.attempts.get(0).getAction());
+    }
+
     private static final class RecordingContext extends ContextWrapper {
         final List<Intent> attempts = new ArrayList<>();
         final boolean rejectFallback;
