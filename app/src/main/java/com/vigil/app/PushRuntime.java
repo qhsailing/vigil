@@ -215,6 +215,10 @@ final class PushRuntime {
                             : lockedRead.packages();
                     boolean lockedFromDump = acceptPrivilegedLocked && lockedApps != null;
 
+                    SystemPushPolicy previousPolicy = policySnapshot.systemPolicy();
+                    Integer previousGmsUid = latestPolicyGmsUid;
+                    boolean foregroundActive = !FOREGROUND_LISTENERS.isEmpty();
+
                     GreezerParser.Report freezer = null;
                     DeviceIdleParser.DeepDozeInfo deepDoze = null;
                     boolean needDiagnostics = false;
@@ -222,14 +226,25 @@ final class PushRuntime {
                     if (grantReady && epochValid) {
                         SystemPushDiagnostics.Peek cachedDiag =
                                 SystemPushDiagnostics.peekFreshAuthorized(gmsState.uid());
-                        freezer = cachedDiag.gmsFreezer();
-                        deepDoze = cachedDiag.deepDoze();
                         boolean needGreezer = Boolean.TRUE.equals(gms)
                                 && gmsState.uid() != null
                                 && gmsState.uid() >= 0
                                 && !cachedDiag.greezerFresh();
                         boolean needDeepDoze = !cachedDiag.deepDozeFresh();
                         needDiagnostics = needGreezer || needDeepDoze;
+
+                        SystemPushPolicy.DiagnosticSignals resolved = previousPolicy.resolveSignalsForRefresh(
+                                true,
+                                foregroundActive,
+                                gms,
+                                previousGmsUid,
+                                gmsState.uid(),
+                                cachedDiag.gmsFreezer(),
+                                cachedDiag.greezerFresh(),
+                                cachedDiag.deepDoze(),
+                                cachedDiag.deepDozeFresh());
+                        freezer = resolved.gmsFreezer();
+                        deepDoze = resolved.deepDoze();
                     }
 
                     latestPolicyGmsUid = Boolean.TRUE.equals(gms) ? gmsState.uid() : null;
@@ -244,7 +259,7 @@ final class PushRuntime {
                         pendingForegroundDiagnostics = true;
                     }
                     if (grantReady && epochValid && needDiagnostics) {
-                        if (!FOREGROUND_LISTENERS.isEmpty()) {
+                        if (foregroundActive) {
                             queueDiagnosticsLocked(gms, gmsState.uid());
                             scheduleDiag = !diagnosticsRunning;
                             if (scheduleDiag) diagnosticsRunning = true;
@@ -274,9 +289,27 @@ final class PushRuntime {
         pendingDiagnosticsGmsUid = gmsUid;
     }
 
+    private static boolean reconcileDiagnosticsLocked(
+            Boolean targetGmsAvailable, Integer uidToQuery, SystemPushDiagnostics.Peek peek) {
+        PolicySnapshot current = policySnapshot;
+        if (!Objects.equals(current.systemPolicy().gmsAvailable(), targetGmsAvailable)
+                || !Objects.equals(latestPolicyGmsUid, uidToQuery)) {
+            return false;
+        }
+        SystemPushPolicy reconciled = current.systemPolicy().withDiagnosticSignals(
+                peek.greezerFresh() ? peek.gmsFreezer() : null,
+                peek.deepDozeFresh() ? peek.deepDoze() : null);
+        if (!reconciled.equals(current.systemPolicy())) {
+            policySnapshot = new PolicySnapshot(current.appPolicy(), reconciled, current.revision());
+            return true;
+        }
+        return false;
+    }
+
     private static void startDiagnosticsWorker(Context c) {
         DIAGNOSTICS_WORKER.execute(() -> {
             boolean completedCleanly = false;
+            int coldForegroundRetries = 0;
             try {
                 while (true) {
                     final long startEpoch;
@@ -294,24 +327,33 @@ final class PushRuntime {
                         targetGmsUid = pendingDiagnosticsGmsUid;
                     }
 
-                    if (!hasForegroundListener()) {
-                        if (DirectGmsAccess.isReady(c)) {
-                            synchronized (PushRuntime.class) {
-                                if (privilegedEpoch == startEpoch) {
-                                    pendingForegroundDiagnostics = true;
-                                }
-                            }
-                        } else {
-                            clearPrivilegedPolicySignals();
-                        }
-                        continue;
-                    }
+                    Integer uidToQuery = Boolean.TRUE.equals(targetGmsAvailable) ? targetGmsUid : null;
+
                     if (!DirectGmsAccess.isReady(c)) {
                         clearPrivilegedPolicySignals();
                         continue;
                     }
+                    if (!hasForegroundListener()) {
+                        boolean reconciled = false;
+                        boolean resumedInForeground = false;
+                        synchronized (PushRuntime.class) {
+                            if (privilegedEpoch == startEpoch) {
+                                if (!hasForegroundListener()) {
+                                    pendingForegroundDiagnostics = true;
+                                    if (!diagnosticsPending) {
+                                        SystemPushDiagnostics.Peek peek =
+                                                SystemPushDiagnostics.peekFreshAuthorized(uidToQuery);
+                                        reconciled = reconcileDiagnosticsLocked(targetGmsAvailable, uidToQuery, peek);
+                                    }
+                                } else {
+                                    resumedInForeground = true;
+                                }
+                            }
+                        }
+                        if (reconciled) changed();
+                        if (!resumedInForeground) continue;
+                    }
 
-                    Integer uidToQuery = Boolean.TRUE.equals(targetGmsAvailable) ? targetGmsUid : null;
                     SystemPushDiagnostics.Result diagResult = SystemPushDiagnostics.query(
                             c, uidToQuery, PushRuntime::hasForegroundListener);
 
@@ -321,15 +363,39 @@ final class PushRuntime {
                         continue;
                     }
                     if (!diagResult.fresh()) {
-                        if (!hasForegroundListener()) {
-                            synchronized (PushRuntime.class) {
-                                if (privilegedEpoch == startEpoch) {
+                        boolean reconciled = false;
+                        synchronized (PushRuntime.class) {
+                            if (privilegedEpoch == startEpoch) {
+                                if (!hasForegroundListener()) {
                                     pendingForegroundDiagnostics = true;
+                                    if (!diagnosticsPending) {
+                                        SystemPushDiagnostics.Peek peek =
+                                                SystemPushDiagnostics.peekFreshAuthorized(uidToQuery);
+                                        reconciled = reconcileDiagnosticsLocked(targetGmsAvailable, uidToQuery, peek);
+                                    }
+                                } else if (!diagnosticsPending) {
+                                    SystemPushDiagnostics.Peek peek =
+                                            SystemPushDiagnostics.peekFreshAuthorized(uidToQuery);
+                                    boolean stillCold = !peek.deepDozeFresh()
+                                            || (Boolean.TRUE.equals(targetGmsAvailable)
+                                                    && uidToQuery != null && uidToQuery >= 0 && !peek.greezerFresh());
+                                    if (stillCold
+                                            && coldForegroundRetries < 1
+                                            && !Thread.currentThread().isInterrupted()
+                                            && Objects.equals(policySnapshot.systemPolicy().gmsAvailable(), targetGmsAvailable)
+                                            && Objects.equals(latestPolicyGmsUid, uidToQuery)) {
+                                        coldForegroundRetries++;
+                                        queueDiagnosticsLocked(targetGmsAvailable, targetGmsUid);
+                                    } else {
+                                        reconciled = reconcileDiagnosticsLocked(targetGmsAvailable, uidToQuery, peek);
+                                    }
                                 }
                             }
                         }
+                        if (reconciled) changed();
                         continue;
                     }
+                    coldForegroundRetries = 0;
 
                     final boolean[] updated = {false};
                     synchronized (PushRuntime.class) {

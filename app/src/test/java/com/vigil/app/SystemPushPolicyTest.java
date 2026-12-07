@@ -105,4 +105,48 @@ public class SystemPushPolicyTest {
         assertNull(noGmsMerged.gmsFreezer());
         assertEquals(doze, noGmsMerged.deepDoze());
     }
+
+    @Test public void resolveSignalsForRefreshPreservesPreviousSignalsDuringForegroundRevalidationOnly() {
+        GreezerParser.Report prevFreezer = new GreezerParser.Report(39, 1_093_000L, true);
+        DeviceIdleParser.DeepDozeInfo prevDoze = new DeviceIdleParser.DeepDozeInfo(
+                15_000L, 15_000L, 5_000L, 15_000L);
+        SystemPushPolicy previous = SystemPushPolicy.evaluate(
+                Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, prevFreezer, prevDoze);
+
+        // Foreground manual check invalidates cache -> retain previous signals while revalidating to avoid UI flicker.
+        SystemPushPolicy.DiagnosticSignals revalidating = previous.resolveSignalsForRefresh(
+                true, true, Boolean.TRUE, 10123, 10123, null, false, null, false);
+        assertEquals(prevFreezer, revalidating.gmsFreezer());
+        assertEquals(prevDoze, revalidating.deepDoze());
+
+        // Fresh cache hit (including fresh null) must override previous signals instead of retaining stale values.
+        GreezerParser.Report freshZero = new GreezerParser.Report(0, null, false);
+        SystemPushPolicy.DiagnosticSignals freshOverride = previous.resolveSignalsForRefresh(
+                true, true, Boolean.TRUE, 10123, 10123, freshZero, true, null, true);
+        assertEquals(freshZero, freshOverride.gmsFreezer());
+        assertNull(freshOverride.deepDoze());
+
+        // Revoked grant must drop all privileged signals immediately.
+        SystemPushPolicy.DiagnosticSignals revoked = previous.resolveSignalsForRefresh(
+                false, true, Boolean.TRUE, 10123, 10123, prevFreezer, true, prevDoze, true);
+        assertNull(revoked.gmsFreezer());
+        assertNull(revoked.deepDoze());
+
+        // Background refresh with cold cache must not carry forward stale signals without scheduling dumps.
+        SystemPushPolicy.DiagnosticSignals backgroundCold = previous.resolveSignalsForRefresh(
+                true, false, Boolean.TRUE, 10123, 10123, null, false, null, false);
+        assertNull(backgroundCold.gmsFreezer());
+        assertNull(backgroundCold.deepDoze());
+
+        // GMS UID change or GMS disabled must never carry forward old GMS freezer signals.
+        SystemPushPolicy.DiagnosticSignals uidChanged = previous.resolveSignalsForRefresh(
+                true, true, Boolean.TRUE, 10123, 10999, null, false, null, false);
+        assertNull(uidChanged.gmsFreezer());
+        assertEquals(prevDoze, uidChanged.deepDoze());
+
+        SystemPushPolicy.DiagnosticSignals gmsDisabled = previous.resolveSignalsForRefresh(
+                true, true, Boolean.FALSE, 10123, null, null, false, null, false);
+        assertNull(gmsDisabled.gmsFreezer());
+        assertEquals(prevDoze, gmsDisabled.deepDoze());
+    }
 }

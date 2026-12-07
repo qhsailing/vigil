@@ -577,6 +577,15 @@ public class PushDashboardTest {
         deepDozeText.getText().toString());
     assertEquals(emphasisColor, deepDozeText.getCurrentTextColor());
 
+    // Manual foreground re-check invalidates caches; carried-forward signals keep rows visible until fresh dumps return.
+    SystemPushPolicy.DiagnosticSignals revalidating = dualAnomaly.resolveSignalsForRefresh(
+        true, true, Boolean.TRUE, 10123, 10123, null, false, null, false);
+    activity.renderSystemPolicy(SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, revalidating.gmsFreezer(), revalidating.deepDoze()));
+    assertEquals(View.VISIBLE, divider.getVisibility());
+    assertEquals(View.VISIBLE, gmsFreezer.getVisibility());
+    assertEquals(View.VISIBLE, deepDozeText.getVisibility());
+
     GreezerParser.Report zeroFreezer = new GreezerParser.Report(0, null, false);
     DeviceIdleParser.DeepDozeInfo aospDoze = new DeviceIdleParser.DeepDozeInfo(
         1_800_000L, 240_000L, 30_000L, 1_800_000L);
