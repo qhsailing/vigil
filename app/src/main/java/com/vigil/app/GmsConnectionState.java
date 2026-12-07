@@ -10,6 +10,7 @@ import java.util.regex.Pattern;
 
 /** Only current fields from one GMS service in the requested profile can give a verdict. */
 final class GmsConnectionState {
+    private static final int MAX_DIAGNOSTICS_HEADER_LOOKAHEAD = 20;
     private static final Pattern SERVICE_HEADER = Pattern.compile("(?m)^SERVICE ");
     private static final Pattern SERVICE = Pattern.compile(
             "(?m)^SERVICE com\\.google\\.android\\.gms/(?:\\.|com\\.google\\.android\\.gms\\.)gcm\\.GcmService [0-9a-f]+ pid=([1-9][0-9]*) user=([0-9]+)\\s*$");
@@ -155,20 +156,42 @@ final class GmsConnectionState {
         if (headingIndex < 0) return null;
 
         int headerIndex = -1;
-        for (int i = headingIndex + 1; i < lines.length && i <= headingIndex + 5; i++) {
+        int lookaheadLimit = Math.min(lines.length - 1, headingIndex + MAX_DIAGNOSTICS_HEADER_LOOKAHEAD);
+        for (int i = headingIndex + 1; i <= lookaheadLimit; i++) {
             String trimmed = lines[i].trim();
             if (trimmed.isEmpty()) continue;
-            if (trimmed.contains("|")) {
-                headerIndex = i;
+            if (TABLE_SEPARATOR.matcher(trimmed).matches()) continue;
+            if (trimmed.startsWith("Apps supporting client queue:")) break;
+            if (isSectionBannerLine(trimmed)) {
+                if (is24HourActivitySubheading(trimmed)) continue;
                 break;
             }
-            if (TABLE_SEPARATOR.matcher(trimmed).matches()) continue;
+            if (trimmed.contains("|")) {
+                String[] parts = lines[i].split("\\|", -1);
+                String firstCell = parts[0].trim();
+                if (isHourTableHeaderCell(firstCell)) {
+                    headerIndex = i;
+                    break;
+                }
+                if (HOUR_CELL.matcher(firstCell).matches()
+                        || HOUR_ROW_PREFIX.matcher(lines[i]).find()
+                        || (firstCell.isEmpty() && parts.length > 1 && HOUR_CELL.matcher(parts[1].trim()).matches())) {
+                    return null;
+                }
+                return null;
+            }
+            if (HOUR_ROW_PREFIX.matcher(lines[i]).find()) {
+                return null;
+            }
+            if (isAllowedDiagnosticsMetadataLine(trimmed)) {
+                continue;
+            }
             break;
         }
         if (headerIndex < 0) return null;
 
         String[] headerParts = lines[headerIndex].split("\\|", -1);
-        if (headerParts.length < 3 || !headerParts[0].trim().startsWith("Hour")) return null;
+        if (headerParts.length < 3 || !isHourTableHeaderCell(headerParts[0].trim())) return null;
 
         int dropsIdx = -1;
         int maxLatIdx = -1;
@@ -345,7 +368,36 @@ final class GmsConnectionState {
     }
 
     private static boolean isEnhancedDiagnosticsHeading(String line) {
-        String s = line.trim();
+        String core = stripBannerDecoration(line.trim());
+        return !core.isEmpty() && core.startsWith("Enhanced GcmService Diagnostics");
+    }
+
+    private static boolean isSectionBannerLine(String trimmed) {
+        return trimmed.startsWith("---") || trimmed.endsWith("---")
+                || trimmed.startsWith("===") || trimmed.endsWith("===");
+    }
+
+    private static boolean isHourTableHeaderCell(String firstCell) {
+        String normalized = firstCell.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+        return normalized.equals("hour") || normalized.equals("hour (utc)");
+    }
+
+    private static boolean is24HourActivitySubheading(String trimmed) {
+        if (trimmed.contains("|")) return false;
+        String core = stripBannerDecoration(trimmed);
+        if (core.isEmpty()) return false;
+        String normalized = core.replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        return normalized.equals("24-hour hourly activity & anomaly summary")
+                || normalized.equals("24-hour hourly activity summary")
+                || normalized.equals("24-hour hourly activity");
+    }
+
+    private static boolean isAllowedDiagnosticsMetadataLine(String trimmed) {
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        return lower.startsWith("diagnostics uptime:");
+    }
+
+    private static String stripBannerDecoration(String s) {
         int start = 0;
         int end = s.length();
         while (start < end && (s.charAt(start) == '=' || s.charAt(start) == '-' || s.charAt(start) == ' ' || s.charAt(start) == '\t')) {
@@ -354,8 +406,7 @@ final class GmsConnectionState {
         while (end > start && (s.charAt(end - 1) == '=' || s.charAt(end - 1) == '-' || s.charAt(end - 1) == ' ' || s.charAt(end - 1) == '\t')) {
             end--;
         }
-        if (start >= end) return false;
-        return s.substring(start, end).startsWith("Enhanced GcmService Diagnostics");
+        return start >= end ? "" : s.substring(start, end);
     }
 
     private static Long parseNonNegativeLong(String raw) {

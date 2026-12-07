@@ -230,4 +230,128 @@ public class GmsConnectionStateTest {
         assertNull(bounded.stability().sessionUptime());
         assertEquals(Integer.valueOf(0), bounded.stability().totalDrops24h());
     }
+
+    @Test public void parsesRealGmsDiagnosticsBlockWithUptimeMetadataAndSubheading() {
+        String realDump = HEADER
+                + "    connected=mtalk.google.com/198.18.0.6,port=5228\n"
+                + "    connectTime=24:15/00:00\n"
+                + "    Is client connected: true\n"
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    Diagnostics Uptime: 41h 30m 54s (Started: 12-05 15:07:05.744 UTC)\n"
+                + "\n"
+                + "    --- 24-Hour Hourly Activity & Anomaly Summary ---\n"
+                + "    Hour (UTC)  | Conns | Drops | Primary Error               | HiPri | Delay | MaxLat | HB>2s\n"
+                + "    12-06 09:00 |     1 |     1 | IO_CONNECTING               |     0 |     0 |     0s |     0\n"
+                + "    12-06 10:00 |     5 |     4 | IO_FIN                      |    33 |    33 | 38955s |     0\n"
+                + "    12-07 08:00 |     1 |     1 | HEARTBEAT_ACK_TIMEOUT       |    71 |    17 |   244s |     0\n"
+                + "\n"
+                + "    --- Outage & Incident History (Last 10 Episodes) ---\n"
+                + "    [INCIDENT #1] 12-07 04:22:49.543 UTC (Duration: 464s, RESOLVED)\n"
+                + "      Root Failure: ERR_IO_FIN\n"
+                + "    Apps supporting client queue:\n";
+        GmsConnectionState.QueryResult result = GmsConnectionState.parseDetailed(realDump, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, result.result());
+        assertEquals("24:15", result.stability().sessionUptime());
+        assertEquals(Integer.valueOf(6), result.stability().totalDrops24h());
+        assertEquals(Integer.valueOf(38955), result.stability().maxLatencySec24h());
+        assertEquals("IO_FIN", result.stability().dominantError24h());
+
+        String equalsSubheading = realDump.replace(
+                "--- 24-Hour Hourly Activity & Anomaly Summary ---",
+                "=== 24-Hour Hourly Activity & Anomaly Summary ===");
+        GmsConnectionState.QueryResult equalsResult = GmsConnectionState.parseDetailed(equalsSubheading, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, equalsResult.result());
+        assertEquals(Integer.valueOf(6), equalsResult.stability().totalDrops24h());
+        assertEquals(Integer.valueOf(38955), equalsResult.stability().maxLatencySec24h());
+        assertEquals("IO_FIN", equalsResult.stability().dominantError24h());
+    }
+
+    @Test public void stopsDiagnosticsHeaderLookaheadAtUnrelatedSubsectionOrLimitWithoutDowngradingVerdict() {
+        String outageSectionOnly = HEADER + LIVE
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    Diagnostics Uptime: 1h 0m 0s\n"
+                + "    --- Outage & Incident History (Last 10 Episodes) ---\n"
+                + "    Hour (UTC) | Conns | Drops | Primary Error | MaxLat\n"
+                + "    12-07 04:00 | 2 | 2 | IO_FIN | 10s\n";
+        GmsConnectionState.QueryResult outageOnly = GmsConnectionState.parseDetailed(outageSectionOnly, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, outageOnly.result());
+        assertEquals(GmsConnectionState.Stability.NONE, outageOnly.stability());
+
+        String pipedSectionBanner = HEADER + LIVE
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    Diagnostics Uptime: 1h 0m 0s\n"
+                + "    --- Outage | Incident History ---\n"
+                + "    Hour (UTC) | Conns | Drops | Primary Error | MaxLat\n"
+                + "    12-07 04:00 | 2 | 2 | IO_FIN | 10s\n";
+        GmsConnectionState.QueryResult pipedBanner = GmsConnectionState.parseDetailed(pipedSectionBanner, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, pipedBanner.result());
+        assertEquals(GmsConnectionState.Stability.NONE, pipedBanner.stability());
+
+        String unrelatedHourlyBanner = HEADER + LIVE
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    Diagnostics Uptime: 1h 0m 0s\n"
+                + "    --- Hourly Outage History ---\n"
+                + "    Hour (UTC) | Conns | Drops | Primary Error | MaxLat\n"
+                + "    12-07 04:00 | 2 | 2 | IO_FIN | 10s\n";
+        GmsConnectionState.QueryResult unrelatedHourly = GmsConnectionState.parseDetailed(unrelatedHourlyBanner, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, unrelatedHourly.result());
+        assertEquals(GmsConnectionState.Stability.NONE, unrelatedHourly.stability());
+
+        String pipedActivityOutageBanner = HEADER + LIVE
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    Diagnostics Uptime: 1h 0m 0s\n"
+                + "    === 24-Hour Hourly Activity | Outage History ===\n"
+                + "    Hour (UTC) | Conns | Drops | Primary Error | MaxLat\n"
+                + "    12-07 04:00 | 17 | 17 | IO_FIN | 99s\n";
+        GmsConnectionState.QueryResult pipedActivityOutage = GmsConnectionState.parseDetailed(pipedActivityOutageBanner, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, pipedActivityOutage.result());
+        assertEquals(GmsConnectionState.Stability.NONE, pipedActivityOutage.stability());
+
+        String hourlyOutageTableHeader = HEADER + LIVE
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    Diagnostics Uptime: 1h 0m 0s\n"
+                + "    Hourly Outage History | Drops | MaxLat\n"
+                + "    12-07 04:00 | 17 | 99s\n";
+        GmsConnectionState.QueryResult hourlyOutageHeader = GmsConnectionState.parseDetailed(hourlyOutageTableHeader, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, hourlyOutageHeader.result());
+        assertEquals(GmsConnectionState.Stability.NONE, hourlyOutageHeader.stability());
+
+        String headerlessHourRow = HEADER + LIVE
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    Diagnostics Uptime: 1h 0m 0s\n"
+                + "    12-07 04:00 | 2 | 2 | IO_FIN | 10s\n";
+        GmsConnectionState.QueryResult headerless = GmsConnectionState.parseDetailed(headerlessHourRow, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, headerless.result());
+        assertEquals(GmsConnectionState.Stability.NONE, headerless.stability());
+
+        String leadingPipeHeaderless = HEADER + LIVE
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    Diagnostics Uptime: 1h 0m 0s\n"
+                + "    | 12-07 04:00 | 2 | 2 | IO_FIN | 10s\n"
+                + "    Hour (UTC) | Conns | Drops | Primary Error | MaxLat\n"
+                + "    12-07 05:00 | 1 | 1 | IO_FIN | 10s\n";
+        GmsConnectionState.QueryResult leadingPipe = GmsConnectionState.parseDetailed(leadingPipeHeaderless, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, leadingPipe.result());
+        assertEquals(GmsConnectionState.Stability.NONE, leadingPipe.stability());
+
+        String unexpectedProseLine = HEADER + LIVE
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    Unexpected section note\n"
+                + "    Hour (UTC) | Conns | Drops | Primary Error | MaxLat\n"
+                + "    12-07 04:00 | 2 | 2 | IO_FIN | 10s\n";
+        GmsConnectionState.QueryResult proseStop = GmsConnectionState.parseDetailed(unexpectedProseLine, 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, proseStop.result());
+        assertEquals(GmsConnectionState.Stability.NONE, proseStop.stability());
+
+        StringBuilder beyondLookahead = new StringBuilder(HEADER).append(LIVE)
+                .append("    ================== Enhanced GcmService Diagnostics ==================\n");
+        for (int i = 0; i < 21; i++) {
+            beyondLookahead.append("    Diagnostics Uptime: 1h 0m ").append(i).append("s\n");
+        }
+        beyondLookahead.append("    Hour (UTC) | Conns | Drops | Primary Error | MaxLat\n")
+                .append("    12-07 04:00 | 2 | 2 | IO_FIN | 10s\n");
+        GmsConnectionState.QueryResult tooFar = GmsConnectionState.parseDetailed(beyondLookahead.toString(), 0);
+        assertEquals(EnhancedStatus.Result.CONNECTED, tooFar.result());
+        assertEquals(GmsConnectionState.Stability.NONE, tooFar.stability());
+    }
 }

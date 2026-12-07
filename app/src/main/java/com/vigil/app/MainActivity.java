@@ -68,8 +68,9 @@ public class MainActivity extends AppCompatActivity {
         if (isDestroyed()) return;
         PushRuntime.PolicySnapshot snapshot = PushRuntime.policySnapshot;
         renderConnection(snapshot);
-        PushRuntime.AppPolicy policy = snapshot.appPolicy();
-        boolean reachedTarget = snapshot.revision() >= targetPolicyRevision;
+        PushRuntime.PolicySnapshot current = PushRuntime.policySnapshot;
+        PushRuntime.AppPolicy policy = current.appPolicy();
+        boolean reachedTarget = current.revision() >= targetPolicyRevision;
         boolean rescan = (awaitingAppPolicy && reachedTarget) || !policy.equals(observedAppPolicy);
         observedAppPolicy = policy;
         if (reachedTarget) awaitingAppPolicy = false;
@@ -238,7 +239,6 @@ public class MainActivity extends AppCompatActivity {
         ui(R.id.scanFcmAppsBtn).setOnClickListener(v -> {
             FcmAppScanner.invalidate();
             SettingsGuard.invalidateLockedAppsCache();
-            SettingsGuard.invalidatePowerProcWhitelistCache();
             SystemPushDiagnostics.invalidateCache();
             requestAppRefresh();
         });
@@ -319,7 +319,7 @@ public class MainActivity extends AppCompatActivity {
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         bars.setAppearanceLightStatusBars(!ThemeHelper.isDark(this)); bars.setAppearanceLightNavigationBars(!ThemeHelper.isDark(this));
         SettingsGuard.invalidateLockedAppsCache();
-        SettingsGuard.invalidatePowerProcWhitelistCache();
+        if (!DirectGmsAccess.isReady(this)) clearPrivilegedRowSignals();
         if (appsLoaded || !rows.isEmpty()) renderApps();
         requestAppRefresh();
         if (ownedGrantSessionId != 0L && ShizukuBridge.isGrantSessionActive(ownedGrantSessionId)) {
@@ -418,8 +418,12 @@ public class MainActivity extends AppCompatActivity {
         if (request > 0) networkLines.add(getString(R.string.request_time, time(request)));
         set(R.id.networkText, TextUtils.join("\n", networkLines));
         boolean ownAccess = DirectGmsAccess.isReady(this);
-        if (!ownAccess && PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals()) {
-            PushRuntime.clearPrivilegedPolicySignals();
+        if (!ownAccess) {
+            if (PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals()
+                    || PushRuntime.policySnapshot.appPolicy().lockedAppsFromDump()) {
+                PushRuntime.clearPrivilegedPolicySignals();
+            }
+            clearPrivilegedRowSignals();
         }
         SystemPushPolicy policy = ownAccess
                 ? snapshot.systemPolicy()
@@ -430,14 +434,10 @@ public class MainActivity extends AppCompatActivity {
     }
     void renderSystemPolicy(SystemPushPolicy policy) {
         TextView autoSync = ui(R.id.autoSyncText);
+        View divider = ui(R.id.systemPolicyDivider);
         TextView gmsDoze = ui(R.id.gmsDozeText);
-        TextView gmsList = ui(R.id.gmsListText);
-        TextView gmsProcList = ui(R.id.gmsProcListText);
         TextView gmsFreezer = ui(R.id.gmsFreezerText);
-        TextView gmsListHint = ui(R.id.gmsListHint);
-        View deepDozeDivider = ui(R.id.deepDozeDivider);
         TextView deepDozeText = ui(R.id.deepDozeText);
-        TextView deepDozeHint = ui(R.id.deepDozeHint);
         int errorColor = MaterialColors.getColor(autoSync, androidx.appcompat.R.attr.colorError);
         int emphasisColor = MaterialColors.getColor(autoSync, com.google.android.material.R.attr.colorOnSurface);
         int bodyColor = MaterialColors.getColor(autoSync, com.google.android.material.R.attr.colorOnSurfaceVariant);
@@ -446,99 +446,41 @@ public class MainActivity extends AppCompatActivity {
                 flag(policy.autoSyncEnabled(), R.string.enabled_state, R.string.disabled_state)));
         autoSync.setTextColor(policy.autoSyncNeedsAttention() ? errorColor : bodyColor);
 
-        boolean gmsCollapsed = Boolean.FALSE.equals(policy.gmsAvailable());
-        if (gmsCollapsed) {
-            // GMS absence is already reported in the Network check card above; collapse GMS-only rows here.
-            gmsDoze.setVisibility(View.GONE);
-            gmsList.setVisibility(View.GONE);
-            gmsProcList.setVisibility(View.GONE);
-            gmsFreezer.setVisibility(View.GONE);
-            gmsListHint.setVisibility(View.GONE);
-        } else {
-            // Only auto-sync has a direct actionable toggle on HyperOS; GMS battery rows stay informational.
+        divider.setVisibility(policy.hasAnySystemAnomaly() ? View.VISIBLE : View.GONE);
+
+        if (policy.hasGmsDozeAnomaly()) {
+            gmsDoze.setText(R.string.gms_doze_restricted_anomaly);
+            gmsDoze.setTextColor(emphasisColor);
             gmsDoze.setVisibility(View.VISIBLE);
-            gmsDoze.setText(getString(R.string.gms_doze_label,
-                    flag(policy.gmsIgnoresDoze(), R.string.enabled_state, R.string.disabled_state)));
-            gmsDoze.setTextColor(bodyColor);
-
-            gmsList.setVisibility(View.VISIBLE);
-            gmsList.setText(getString(R.string.gms_list_label,
-                    flag(policy.gmsInSystemList(), R.string.listed, R.string.not_listed)));
-            gmsList.setTextColor(bodyColor);
-
-            SystemPushPolicy.ProcWhitelistState procState = policy.gmsProcWhitelist();
-            if (procState == SystemPushPolicy.ProcWhitelistState.UNKNOWN) {
-                gmsProcList.setVisibility(View.GONE);
-            } else {
-                int procValueRes = procState == SystemPushPolicy.ProcWhitelistState.INCLUDES_MAIN_GMS
-                        ? R.string.gms_proc_main_included
-                        : procState == SystemPushPolicy.ProcWhitelistState.LEGACY_PERSISTENT_ONLY
-                        ? R.string.gms_proc_legacy_only
-                        : R.string.not_listed;
-                gmsProcList.setText(getString(R.string.gms_proc_whitelist_label, getString(procValueRes)));
-                gmsProcList.setTextColor(bodyColor);
-                gmsProcList.setVisibility(View.VISIBLE);
-            }
-
-            GreezerParser.Report freezer = policy.gmsFreezer();
-            if (freezer == null) {
-                gmsFreezer.setVisibility(View.GONE);
-            } else if (freezer.freezeCount() <= 0) {
-                gmsFreezer.setText(R.string.gms_freezer_none);
-                gmsFreezer.setTextColor(bodyColor);
-                gmsFreezer.setVisibility(View.VISIBLE);
-            } else {
-                Long longestMs = freezer.maxFreezeDurationMs();
-                if (longestMs != null && longestMs > 0L) {
-                    gmsFreezer.setText(getString(R.string.gms_freezer_count_max,
-                            freezer.freezeCount(), formatCompactDuration(longestMs)));
-                } else {
-                    gmsFreezer.setText(getString(R.string.gms_freezer_count, freezer.freezeCount()));
-                }
-                gmsFreezer.setTextColor(emphasisColor);
-                gmsFreezer.setVisibility(View.VISIBLE);
-            }
-
-            gmsListHint.setTextColor(bodyColor);
-            switch (policy.gmsHintKind()) {
-                case FREEZER_ACTIVE:
-                    gmsListHint.setText(R.string.gms_freezer_active_hint);
-                    gmsListHint.setVisibility(View.VISIBLE);
-                    break;
-                case LEGACY_PROC_WHITELIST:
-                    gmsListHint.setText(R.string.gms_proc_legacy_hint);
-                    gmsListHint.setVisibility(View.VISIBLE);
-                    break;
-                case STOCK_NOT_LISTED:
-                    gmsListHint.setText(R.string.gms_list_stock_hint);
-                    gmsListHint.setVisibility(View.VISIBLE);
-                    break;
-                default:
-                    gmsListHint.setVisibility(View.GONE);
-                    break;
-            }
+        } else {
+            gmsDoze.setText("");
+            gmsDoze.setVisibility(View.GONE);
         }
 
-        DeviceIdleParser.DeepDozeInfo deepDoze = policy.deepDoze();
-        if (deepDoze == null) {
-            deepDozeDivider.setVisibility(View.GONE);
-            deepDozeText.setVisibility(View.GONE);
-            deepDozeHint.setVisibility(View.GONE);
-        } else {
-            deepDozeDivider.setVisibility(gmsCollapsed ? View.GONE : View.VISIBLE);
-            String delayText = formatCompactDuration(deepDoze.entryDelayMs());
-            if (deepDoze.isAggressive()) {
-                deepDozeText.setText(getString(R.string.deep_doze_shortened, delayText));
-                deepDozeText.setTextColor(emphasisColor);
-                deepDozeHint.setText(R.string.deep_doze_shortened_hint);
-                deepDozeHint.setTextColor(bodyColor);
-                deepDozeHint.setVisibility(View.VISIBLE);
+        if (policy.hasGmsFreezerAnomaly()) {
+            GreezerParser.Report freezer = policy.gmsFreezer();
+            Long longestMs = freezer.maxFreezeDurationMs();
+            if (longestMs != null && longestMs > 0L) {
+                gmsFreezer.setText(getString(R.string.gms_freezer_anomaly_max,
+                        freezer.freezeCount(), formatCompactDuration(longestMs)));
             } else {
-                deepDozeText.setText(getString(R.string.deep_doze_standard, delayText));
-                deepDozeText.setTextColor(bodyColor);
-                deepDozeHint.setVisibility(View.GONE);
+                gmsFreezer.setText(getString(R.string.gms_freezer_anomaly, freezer.freezeCount()));
             }
+            gmsFreezer.setTextColor(emphasisColor);
+            gmsFreezer.setVisibility(View.VISIBLE);
+        } else {
+            gmsFreezer.setText("");
+            gmsFreezer.setVisibility(View.GONE);
+        }
+
+        if (policy.hasDeepDozeAnomaly()) {
+            String delayText = formatCompactDuration(policy.deepDoze().entryDelayMs());
+            deepDozeText.setText(getString(R.string.deep_doze_shortened_anomaly, delayText));
+            deepDozeText.setTextColor(emphasisColor);
             deepDozeText.setVisibility(View.VISIBLE);
+        } else {
+            deepDozeText.setText("");
+            deepDozeText.setVisibility(View.GONE);
         }
     }
     private String formatCompactDuration(long durationMs) {
@@ -583,12 +525,14 @@ public class MainActivity extends AppCompatActivity {
             stabilityLines.add(getString(R.string.fcm_session_uptime, stability.sessionUptime()));
         }
         if (stability.totalDrops24h() != null && stability.maxLatencySec24h() != null) {
+            String maxLatencyText = formatCompactDuration(
+                    Math.max(0L, (long) stability.maxLatencySec24h()) * 1000L);
             if (stability.totalDrops24h() > 0 && stability.dominantError24h() != null) {
                 stabilityLines.add(getString(R.string.fcm_stability_24h_error,
-                        stability.totalDrops24h(), stability.dominantError24h(), stability.maxLatencySec24h()));
+                        stability.totalDrops24h(), stability.dominantError24h(), maxLatencyText));
             } else {
                 stabilityLines.add(getString(R.string.fcm_stability_24h,
-                        stability.totalDrops24h(), stability.maxLatencySec24h()));
+                        stability.totalDrops24h(), maxLatencyText));
             }
         }
         TextView stabilityView = ui(R.id.stabilityText);
@@ -647,7 +591,6 @@ public class MainActivity extends AppCompatActivity {
             if (snapshot.currentResult(SystemClock.elapsedRealtime()) == EnhancedStatus.Result.NOT_CHECKED) {
                 EnhancedRuntime.invalidate(this);
                 SettingsGuard.invalidateLockedAppsCache();
-                SettingsGuard.invalidatePowerProcWhitelistCache();
                 SystemPushDiagnostics.invalidateCache();
                 requestAppRefresh();
             }
@@ -864,7 +807,6 @@ public class MainActivity extends AppCompatActivity {
         grantingDiagnosticAccess = false;
         EnhancedRuntime.invalidate(getApplicationContext());
         SettingsGuard.invalidateLockedAppsCache();
-        SettingsGuard.invalidatePowerProcWhitelistCache();
         SystemPushDiagnostics.invalidateCache();
         if (isFinishing() || isDestroyed()) return;
 
@@ -937,20 +879,35 @@ public class MainActivity extends AppCompatActivity {
         if (scanning) { scanPending = true; return; }
         scanning = true;
         PushRuntime.AppPolicy policy = PushRuntime.policySnapshot.appPolicy();
+        if (policy.lockedAppsFromDump() && !DirectGmsAccess.isReady(this)) {
+            PushRuntime.clearPrivilegedPolicySignals();
+            clearPrivilegedRowSignals();
+            policy = PushRuntime.policySnapshot.appPolicy();
+            observedAppPolicy = policy;
+        }
+        final PushRuntime.AppPolicy scanPolicy = policy;
         worker.execute(() -> {
           try {
             List<FcmAppScanner.AppEntry> found = FcmAppScanner.scanAllAndPruneSelected(
                     this, () -> !isDestroyed() && !Thread.currentThread().isInterrupted()).apps;
-            String list = policy.whitelist();
+            String list = scanPolicy.whitelist();
             Set<String> packages = list == null ? null : PackageList.parse(list);
             List<AppDiagnostics> result = new ArrayList<>();
             for (FcmAppScanner.AppEntry app : found) {
-                result.add(new AppDiagnostics(this, app, packages, policy.lockedApps()));
+                result.add(new AppDiagnostics(
+                        this, app, packages, scanPolicy.lockedApps(), scanPolicy.lockedAppsFromDump()));
             }
             runOnUiThread(() -> {
                 scanning = false;
                 if (isDestroyed()) return;
-                if (scanPending || !policy.equals(PushRuntime.policySnapshot.appPolicy())) {
+                if (scanPolicy.lockedAppsFromDump() && !DirectGmsAccess.isReady(this)) {
+                    PushRuntime.clearPrivilegedPolicySignals();
+                    clearPrivilegedRowSignals();
+                    scanPending = false;
+                    refreshApps();
+                    return;
+                }
+                if (scanPending || !scanPolicy.equals(PushRuntime.policySnapshot.appPolicy())) {
                     scanPending = false;
                     refreshApps();
                     return;
@@ -961,7 +918,7 @@ public class MainActivity extends AppCompatActivity {
           } catch (RuntimeException e) {
             runOnUiThread(() -> {
                 scanning = false;
-                boolean retry = scanPending || !policy.equals(PushRuntime.policySnapshot.appPolicy());
+                boolean retry = scanPending || !scanPolicy.equals(PushRuntime.policySnapshot.appPolicy());
                 scanPending = false;
                 if (!isDestroyed()) {
                     message(getString(R.string.scan_failed));
@@ -971,6 +928,21 @@ public class MainActivity extends AppCompatActivity {
           }
         });
     }
+    private void clearPrivilegedRowSignals() {
+        if (rows.isEmpty()) return;
+        boolean changed = false;
+        List<AppDiagnostics> sanitized = new ArrayList<>(rows.size());
+        for (AppDiagnostics row : rows) {
+            AppDiagnostics cleaned = row.withoutPrivilegedLockedState();
+            if (cleaned != row) changed = true;
+            sanitized.add(cleaned);
+        }
+        if (changed) {
+            rows = sanitized;
+            renderApps();
+        }
+    }
+
     void renderApps() {
         Set<String> chosen = DiagnosticPreferences.selected(this);
         List<AppDiagnostics> visible = new ArrayList<>();

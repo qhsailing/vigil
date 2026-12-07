@@ -214,69 +214,40 @@
                     android:layout_marginTop="8dp"
                     android:textAppearance="@style/BodyText" />
 
+                <com.google.android.material.divider.MaterialDivider
+                    android:id="@+id/systemPolicyDivider"
+                    style="@style/VigilDivider"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:layout_marginBottom="2dp"
+                    android:visibility="gone" />
+
                 <TextView
                     android:id="@+id/gmsDozeText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textAppearance="@style/BodyText" />
-
-                <TextView
-                    android:id="@+id/gmsListText"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textAppearance="@style/BodyText" />
-
-                <TextView
-                    android:id="@+id/gmsProcListText"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="8dp"
                     android:textAppearance="@style/BodyText"
+                    android:textColor="?attr/colorOnSurface"
                     android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/gmsFreezerText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="8dp"
                     android:textAppearance="@style/BodyText"
-                    android:visibility="gone" />
-
-                <TextView
-                    android:id="@+id/gmsListHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/gms_list_stock_hint"
-                    android:textAppearance="@style/BodyText"
-                    android:visibility="gone" />
-
-                <com.google.android.material.divider.MaterialDivider
-                    android:id="@+id/deepDozeDivider"
-                    style="@style/VigilDivider"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:layout_marginBottom="6dp"
+                    android:textColor="?attr/colorOnSurface"
                     android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/deepDozeText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="8dp"
                     android:textAppearance="@style/BodyText"
-                    android:visibility="gone" />
-
-                <TextView
-                    android:id="@+id/deepDozeHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/deep_doze_shortened_hint"
-                    android:textAppearance="@style/BodyText"
+                    android:textColor="?attr/colorOnSurface"
                     android:visibility="gone" />
 
                 <com.vigil.app.ActionRowLayout

@@ -11,8 +11,10 @@ public final class GuardApplication extends Application {
         try {
             getSystemService(android.app.AppOpsManager.class).startWatchingMode(
                     android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, getPackageName(), (op, pkg) -> {
-                        if (pkg == null || getPackageName().equals(pkg))
+                        if (pkg == null || getPackageName().equals(pkg)) {
+                            PushRuntime.clearPrivilegedPolicySignals();
                             new android.os.Handler(getMainLooper()).post(() -> EnhancedRuntime.invalidate(this));
+                        }
                     });
         } catch (RuntimeException ignored) { /* Resuming or expanding the tile still rechecks access. */ }
     }

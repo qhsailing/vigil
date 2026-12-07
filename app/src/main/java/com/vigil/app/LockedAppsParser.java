@@ -93,21 +93,8 @@ final class LockedAppsParser {
      * array value of {@code settingName} under {@code SYSTEM SETTINGS (user <userId>)}.
      */
     static String extractSettingsDumpValue(Reader reader, int userId, String settingName) throws IOException {
-        return scanSettingsDump(reader, userId, settingName, true);
-    }
-
-    /**
-     * Scans a {@code dumpsys settings} text stream with bounded line memory and extracts the plain
-     * text value of {@code settingName} under {@code SYSTEM SETTINGS (user <userId>)}.
-     */
-    static String extractPlainSettingsDumpValue(Reader reader, int userId, String settingName) throws IOException {
-        return scanSettingsDump(reader, userId, settingName, false);
-    }
-
-    private static String scanSettingsDump(Reader reader, int userId, String settingName, boolean jsonArrayOnly)
-            throws IOException {
         if (reader == null || userId < 0 || !PackageList.validKey(settingName)) return null;
-        DumpScanner scanner = new DumpScanner(userId, settingName, jsonArrayOnly);
+        DumpScanner scanner = new DumpScanner(userId, settingName);
         char[] chunk = new char[4096];
         StringBuilder lineBuf = new StringBuilder(256);
         boolean overflow = false;
@@ -153,15 +140,13 @@ final class LockedAppsParser {
     private static final class DumpScanner {
         private final String targetHeader;
         private final String settingName;
-        private final boolean jsonArrayOnly;
         private boolean inTargetSection;
         private boolean matchedRow;
         String foundValue;
 
-        DumpScanner(int userId, String settingName, boolean jsonArrayOnly) {
+        DumpScanner(int userId, String settingName) {
             this.targetHeader = "SYSTEM SETTINGS (user " + userId + ")";
             this.settingName = settingName;
-            this.jsonArrayOnly = jsonArrayOnly;
         }
 
         boolean onLine(String line, boolean overflow) {
@@ -192,33 +177,10 @@ final class LockedAppsParser {
             if (!matchesSettingName(line, start, headerEnd, settingName)) return true;
             if (overflow || valIdx < 0 || matchedRow) return false;
             matchedRow = true;
-            int valueStart = valIdx + " value:".length();
-            if (jsonArrayOnly) {
-                String extracted = extractJsonArrayValue(line, valueStart);
-                if (extracted == null) return false;
-                foundValue = extracted;
-                return true;
-            }
-            int valueEnd = findPlainValueEnd(line, valueStart);
-            if (valueEnd - valueStart > MAX_JSON_LENGTH) return false;
-            String raw = line.substring(valueStart, valueEnd).trim();
-            foundValue = "null".equals(raw) ? null : raw;
+            String extracted = extractJsonArrayValue(line, valIdx + " value:".length());
+            if (extracted == null) return false;
+            foundValue = extracted;
             return true;
-        }
-
-        private static int findPlainValueEnd(String line, int start) {
-            int len = line.length();
-            int end = len;
-            end = Math.min(end, findMarker(line, start, " default:", len));
-            end = Math.min(end, findMarker(line, start, " defaultFromSystem:", len));
-            end = Math.min(end, findMarker(line, start, " defaultSystemSet:", len));
-            end = Math.min(end, findMarker(line, start, " tag:", len));
-            return end;
-        }
-
-        private static int findMarker(String line, int start, String marker, int fallback) {
-            int idx = line.indexOf(marker, start);
-            return idx >= 0 ? idx : fallback;
         }
 
         private static boolean isDumpTimeoutLine(String line, int start) {

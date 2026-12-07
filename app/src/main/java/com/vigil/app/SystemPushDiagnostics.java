@@ -34,8 +34,12 @@ final class SystemPushDiagnostics {
     private static long cachedDeepDozeAtMs;
     private static DeviceIdleParser.DeepDozeInfo cachedDeepDoze;
 
-    record Result(GreezerParser.Report gmsFreezer, DeviceIdleParser.DeepDozeInfo deepDoze, boolean fresh) {
-        static final Result EMPTY = new Result(null, null, false);
+    record Result(
+            GreezerParser.Report gmsFreezer,
+            DeviceIdleParser.DeepDozeInfo deepDoze,
+            boolean fresh,
+            long generation) {
+        static final Result EMPTY = new Result(null, null, false, -1L);
     }
 
     record Peek(
@@ -52,6 +56,14 @@ final class SystemPushDiagnostics {
         synchronized (CACHE_LOCK) {
             cacheGeneration++;
             clearCacheLocked();
+        }
+    }
+
+    static boolean runIfGenerationMatches(long expectedGeneration, Runnable action) {
+        synchronized (CACHE_LOCK) {
+            if (cacheGeneration != expectedGeneration) return false;
+            action.run();
+            return true;
         }
     }
 
@@ -137,7 +149,7 @@ final class SystemPushDiagnostics {
                     return Result.EMPTY;
                 }
             }
-            return new Result(freezer, deepDoze, true);
+            return new Result(freezer, deepDoze, true, startGeneration);
         }
 
         if (needGreezer) {
@@ -216,7 +228,7 @@ final class SystemPushDiagnostics {
                 return Result.EMPTY;
             }
         }
-        return new Result(freezer, deepDoze, true);
+        return new Result(freezer, deepDoze, true, startGeneration);
     }
 
     private static GreezerParser.Report readGreezer(Context context, int gmsUid) {

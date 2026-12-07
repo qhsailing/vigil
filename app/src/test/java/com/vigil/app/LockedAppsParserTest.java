@@ -192,40 +192,6 @@ public class LockedAppsParserTest {
                 LockedAppsParser.extractSettingsDumpValue(new StringReader(exactCrlf), 0, "locked_apps"));
     }
 
-    @Test
-    public void extractPlainSettingsDumpValueParsesSystemSettingAndRejectsErrors() throws IOException {
-        String dump = "GLOBAL SETTINGS (version 121)\n"
-                + "_id:1 name:power_proc_white_list pkg:android value:com.wrong.global\n"
-                + "SYSTEM SETTINGS (user 0)\n"
-                + "  _id:42 name:power_proc_white_list pkg:android value:com.xiaomi.xmsf,com.google.android.gms.persistent default:null defaultSystemSet:true\n"
-                + "SYSTEM SETTINGS (user 10)\n"
-                + "  _id:43 name:power_proc_white_list pkg:android value:com.google.android.gms tag:oem defaultFromSystem:true\n";
-
-        assertEquals("com.xiaomi.xmsf,com.google.android.gms.persistent",
-                LockedAppsParser.extractPlainSettingsDumpValue(new StringReader(dump), 0, "power_proc_white_list"));
-        assertEquals("com.google.android.gms",
-                LockedAppsParser.extractPlainSettingsDumpValue(new StringReader(dump), 10, "power_proc_white_list"));
-
-        String nullValue = "SYSTEM SETTINGS (user 0)\n"
-                + "_id:1 name:power_proc_white_list pkg:android value:null default:null\n";
-        assertNull(LockedAppsParser.extractPlainSettingsDumpValue(new StringReader(nullValue), 0, "power_proc_white_list"));
-
-        String duplicate = "SYSTEM SETTINGS (user 0)\n"
-                + "_id:1 name:power_proc_white_list pkg:android value:com.a\n"
-                + "_id:2 name:power_proc_white_list pkg:android value:com.b\n";
-        assertNull(LockedAppsParser.extractPlainSettingsDumpValue(new StringReader(duplicate), 0, "power_proc_white_list"));
-
-        String timedOut = "SYSTEM SETTINGS (user 0)\n"
-                + "_id:1 name:power_proc_white_list pkg:android value:com.a\n"
-                + "*** SERVICE 'settings' DUMP TIMEOUT (3000ms) ***\n";
-        assertNull(LockedAppsParser.extractPlainSettingsDumpValue(new StringReader(timedOut), 0, "power_proc_white_list"));
-
-        String denied = "Permission Denial: can't dump settings\n"
-                + "SYSTEM SETTINGS (user 0)\n"
-                + "_id:1 name:power_proc_white_list pkg:android value:com.a\n";
-        assertNull(LockedAppsParser.extractPlainSettingsDumpValue(new StringReader(denied), 0, "power_proc_white_list"));
-    }
-
     private static String repeat(char ch, int count) {
         char[] chars = new char[count];
         Arrays.fill(chars, ch);

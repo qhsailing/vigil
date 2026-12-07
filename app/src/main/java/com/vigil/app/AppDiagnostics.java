@@ -11,15 +11,22 @@ final class AppDiagnostics {
     final FcmAppScanner.AppEntry app;
     final AutostartStatusReader.Status autostart;
     final Boolean inSystemList, notificationPermission, ignoresDoze, stopped, lockedInRecents;
+    final boolean lockedFromDump;
 
     AppDiagnostics(Context c, FcmAppScanner.AppEntry app, Set<String> whitelist) {
-        this(c, app, whitelist, null);
+        this(c, app, whitelist, null, false);
     }
 
     AppDiagnostics(Context c, FcmAppScanner.AppEntry app, Set<String> whitelist, Set<String> lockedApps) {
+        this(c, app, whitelist, lockedApps, false);
+    }
+
+    AppDiagnostics(Context c, FcmAppScanner.AppEntry app, Set<String> whitelist, Set<String> lockedApps,
+            boolean lockedFromDump) {
         this.app = app;
         inSystemList = whitelist == null ? null : whitelist.contains(app.packageName);
         lockedInRecents = lockedApps == null ? null : lockedApps.contains(app.packageName);
+        this.lockedFromDump = lockedFromDump && lockedApps != null;
         Boolean permission = null, doze = null, stop = null;
         int uid = -1;
         PackageManager pm = c.getPackageManager();
@@ -38,6 +45,21 @@ final class AppDiagnostics {
             doze = c.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(app.packageName);
         } catch (RuntimeException ignored) { }
         notificationPermission = permission; ignoresDoze = doze; stopped = stop;
+    }
+
+    private AppDiagnostics(AppDiagnostics source, Boolean lockedInRecents, boolean lockedFromDump) {
+        this.app = source.app;
+        this.autostart = source.autostart;
+        this.inSystemList = source.inSystemList;
+        this.notificationPermission = source.notificationPermission;
+        this.ignoresDoze = source.ignoresDoze;
+        this.stopped = source.stopped;
+        this.lockedInRecents = lockedInRecents;
+        this.lockedFromDump = lockedFromDump;
+    }
+
+    AppDiagnostics withoutPrivilegedLockedState() {
+        return lockedFromDump ? new AppDiagnostics(this, null, false) : this;
     }
     boolean needsAttention() {
         return Boolean.FALSE.equals(notificationPermission) || Boolean.TRUE.equals(stopped) ||
