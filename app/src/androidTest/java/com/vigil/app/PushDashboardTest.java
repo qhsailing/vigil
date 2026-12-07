@@ -136,11 +136,16 @@ public class PushDashboardTest {
   }
  }
  @Test public void reachableNetworkNeverClaimsDiagnosticsConnected() {
-  PushRuntime.network = NetworkProbe.State.REACHABLE;
+  PushRuntime.setProbeStateForTest(NetworkProbe.State.REACHABLE);
   in.runOnMainSync(() -> {
    activity.renderConnection();
    assertEquals(c.getString(R.string.connection_unknown), ((TextView)activity.ui(R.id.statusHeadline)).getText().toString());
-   assertTrue(((TextView)activity.ui(R.id.networkText)).getText().toString().contains(c.getString(R.string.network_reachable)));
+   String networkBody = ((TextView)activity.ui(R.id.networkText)).getText().toString();
+   assertTrue(networkBody.contains(c.getString(R.string.network_reachable)));
+   assertFalse("Network body must not prepend checking text",
+       networkBody.contains(c.getString(R.string.checking)));
+   assertEquals(View.VISIBLE, activity.ui(R.id.toolbarRefreshBtn).getVisibility());
+   assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
   });
  }
  @Test public void normalAppIdentityCannotGrantItsOwnProtectedPermissions() {
@@ -353,11 +358,11 @@ public class PushDashboardTest {
    try { Field f=PushRuntime.class.getDeclaredField("callback");f.setAccessible(true);old.set((android.net.ConnectivityManager.NetworkCallback)f.get(null)); }
    catch(Exception e) { throw new AssertionError(e); }
    PushRuntime.setMonitoringEnabledForTest(c, false);
-   PushRuntime.network=NetworkProbe.State.REACHABLE;
+   PushRuntime.setProbeStateForTest(NetworkProbe.State.REACHABLE);
    old.get().onLost(null);old.get().onCapabilitiesChanged(null,null);
   });
   in.waitForIdleSync();
-  assertEquals(NetworkProbe.State.REACHABLE,PushRuntime.network);
+  assertEquals(NetworkProbe.State.REACHABLE, PushRuntime.probeSnapshot.state());
  }
  @Test public void replacedSyncListenersCannotTriggerRefresh() throws Exception {
   awaitApps(activity);
@@ -576,6 +581,15 @@ public class PushDashboardTest {
     assertEquals(c.getString(R.string.deep_doze_shortened_anomaly, c.getString(R.string.duration_seconds, 50)),
         deepDozeText.getText().toString());
     assertEquals(emphasisColor, deepDozeText.getCurrentTextColor());
+
+    // Manual foreground re-check invalidates caches; carried-forward signals keep rows visible until fresh dumps return.
+    SystemPushPolicy.DiagnosticSignals revalidating = dualAnomaly.resolveSignalsForRefresh(
+        true, true, Boolean.TRUE, 10123, 10123, null, false, null, false);
+    activity.renderSystemPolicy(SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, revalidating.gmsFreezer(), revalidating.deepDoze()));
+    assertEquals(View.VISIBLE, divider.getVisibility());
+    assertEquals(View.VISIBLE, gmsFreezer.getVisibility());
+    assertEquals(View.VISIBLE, deepDozeText.getVisibility());
 
     GreezerParser.Report zeroFreezer = new GreezerParser.Report(0, null, false);
     DeviceIdleParser.DeepDozeInfo aospDoze = new DeviceIdleParser.DeepDozeInfo(
@@ -894,13 +908,13 @@ public class PushDashboardTest {
     in.callActivityOnPause(activity);
     in.callActivityOnStop(activity);
     PushRuntime.add(tileListener);
-    PushRuntime.network = NetworkProbe.State.REACHABLE;
+    PushRuntime.setProbeStateForTest(NetworkProbe.State.REACHABLE);
     PushRuntime.handleNetworkCapabilitiesChangedForTest(c);
-    assertEquals(NetworkProbe.State.NOT_CHECKED, PushRuntime.network);
+    assertEquals(NetworkProbe.State.NOT_CHECKED, PushRuntime.probeSnapshot.state());
     assertTrue("Background network change should defer probing until foreground", PushRuntime.hasPendingNetworkProbeForTest());
     assertFalse("Background or tile-only state must not launch a network probe", PushRuntime.busy());
     PushRuntime.handleNetworkLostForTest(c);
-    assertEquals(NetworkProbe.State.OFFLINE, PushRuntime.network);
+    assertEquals(NetworkProbe.State.OFFLINE, PushRuntime.probeSnapshot.state());
     assertFalse("Network loss should clear any pending network probe", PushRuntime.hasPendingNetworkProbeForTest());
     PushRuntime.handleNetworkCapabilitiesChangedForTest(c);
     assertTrue(PushRuntime.hasPendingNetworkProbeForTest());
@@ -1816,6 +1830,8 @@ public class PushDashboardTest {
    try {
     String pkg = c.getPackageName();
     assertEquals(0, c.getResources().getIdentifier("networkSettingsBtn", "id", pkg));
+    assertEquals(0, c.getResources().getIdentifier("checkBtn", "id", pkg));
+    assertEquals(0, c.getResources().getIdentifier("networkCheckingText", "id", pkg));
     assertEquals(0, c.getResources().getIdentifier("directGrantBtn", "id", pkg));
     assertEquals(0, c.getResources().getIdentifier("detailListNote", "id", pkg));
     assertEquals(0, c.getResources().getIdentifier("detailBackgroundNote", "id", pkg));
@@ -1834,6 +1850,7 @@ public class PushDashboardTest {
     assertEquals(0, c.getResources().getIdentifier("deepDozeDivider", "id", pkg));
     assertEquals(0, c.getResources().getIdentifier("deepDozeHint", "id", pkg));
     assertEquals(0, c.getResources().getIdentifier("settings_title", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("check_now", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("observe_events", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("appearance_title_v3", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("helper_evidence", "string", pkg));
@@ -1855,6 +1872,15 @@ public class PushDashboardTest {
     TextView source = activity.ui(R.id.connectionSource);
     assertEquals(View.VISIBLE, source.getVisibility());
     assertEquals(c.getString(R.string.connection_access_hint), source.getText().toString());
+    View refreshBtn = activity.ui(R.id.toolbarRefreshBtn);
+    int expectedTouchPx = Math.round(48f * activity.getResources().getDisplayMetrics().density);
+    assertEquals(View.VISIBLE, refreshBtn.getVisibility());
+    assertEquals(expectedTouchPx, refreshBtn.getWidth());
+    assertEquals(expectedTouchPx, refreshBtn.getHeight());
+    assertEquals(c.getString(R.string.refresh_connection), String.valueOf(refreshBtn.getContentDescription()));
+    View reconnectBtn = activity.ui(R.id.reconnectBtn);
+    assertTrue(reconnectBtn.getParent() instanceof ActionRowLayout);
+    assertSame(activity.ui(R.id.networkActionsRow), reconnectBtn.getParent());
 
     activity.selectTab(R.id.nav_settings);
     Set<String> settingsTexts = collectTexts(activity.ui(R.id.settingsScroll));
@@ -1998,6 +2024,695 @@ public class PushDashboardTest {
     });
     in.waitForIdleSync();
    }
+  }
+ }
+ @Test public void toolbarRefreshButtonFollowsSelectedTabCoalescesRapidClicksAndReportsOutcome() throws Exception {
+  awaitProbeIdle();
+  java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+  CountDownLatch firstStarted = new CountDownLatch(1);
+  CountDownLatch releaseFirst = new CountDownLatch(1);
+  CountDownLatch secondStarted = new CountDownLatch(1);
+  CountDownLatch releaseSecond = new CountDownLatch(1);
+  AtomicReference<NetworkProbe.State> subsequentState = new AtomicReference<>(NetworkProbe.State.UNREACHABLE);
+  PushRuntime.probeRunnerForTest = ctx -> {
+   int call = calls.incrementAndGet();
+   if (call == 1) {
+    firstStarted.countDown();
+    try { releaseFirst.await(10, TimeUnit.SECONDS); }
+    catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    return NetworkProbe.State.REACHABLE;
+   }
+   if (call == 2) {
+    secondStarted.countDown();
+    try { releaseSecond.await(10, TimeUnit.SECONDS); }
+    catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    return NetworkProbe.State.OFFLINE;
+   }
+   return subsequentState.get();
+  };
+  try {
+   final int[] toolbarHeightBefore = new int[1];
+   in.runOnMainSync(() -> {
+    activity.refreshStatusDurationOverrideMs = 800L;
+    activity.renderConnection();
+    assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+    assertEquals(androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_NONE,
+        androidx.core.view.ViewCompat.getAccessibilityLiveRegion(activity.ui(R.id.toolbarRefreshStatus)));
+    toolbarHeightBefore[0] = activity.ui(R.id.toolbarContainer).getHeight();
+    assertTrue(toolbarHeightBefore[0] > 0);
+    activity.ui(R.id.toolbarRefreshBtn).performClick();
+   });
+   assertTrue("First manual probe must start", firstStarted.await(5, TimeUnit.SECONDS));
+   in.runOnMainSync(() -> {
+    View refreshBtn = activity.ui(R.id.toolbarRefreshBtn);
+    assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+    assertEquals(toolbarHeightBefore[0], activity.ui(R.id.toolbarContainer).getHeight());
+    assertEquals("Button container itself must never rotate", 0f, refreshBtn.getRotation(), 0.001f);
+    assertEquals(c.getString(R.string.checking),
+        String.valueOf(androidx.core.view.ViewCompat.getStateDescription(refreshBtn)));
+    // Second rapid click coalesces while the first probe is still running.
+    refreshBtn.performClick();
+   });
+   releaseFirst.countDown();
+   assertTrue("Coalesced second probe must start", secondStarted.await(5, TimeUnit.SECONDS));
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertTrue("Runtime must remain busy across coalesced retries", PushRuntime.busy());
+    assertEquals("Superseded first probe must not flash status early",
+        View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+    assertEquals(toolbarHeightBefore[0], activity.ui(R.id.toolbarContainer).getHeight());
+   });
+   releaseSecond.countDown();
+   awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_succeeded));
+   in.runOnMainSync(() -> {
+    TextView statusView = activity.ui(R.id.toolbarRefreshStatus);
+    assertEquals(androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE,
+        androidx.core.view.ViewCompat.getAccessibilityLiveRegion(statusView));
+    assertEquals(com.google.android.material.color.MaterialColors.getColor(
+        statusView, com.google.android.material.R.attr.colorOnSurfaceVariant),
+        statusView.getCurrentTextColor());
+    assertEquals(toolbarHeightBefore[0], activity.ui(R.id.toolbarContainer).getHeight());
+    assertNull("Manual toolbar refresh must not show a bottom Snackbar",
+        activity.ui(com.google.android.material.R.id.snackbar_text));
+   });
+   awaitToolbarRefreshStatus(View.GONE, null);
+   in.runOnMainSync(() -> {
+    assertEquals(toolbarHeightBefore[0], activity.ui(R.id.toolbarContainer).getHeight());
+    assertEquals(androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_NONE,
+        androidx.core.view.ViewCompat.getAccessibilityLiveRegion(activity.ui(R.id.toolbarRefreshStatus)));
+   });
+
+   // UNREACHABLE is a definitive probe outcome -> refresh_succeeded.
+   subsequentState.set(NetworkProbe.State.UNREACHABLE);
+   in.runOnMainSync(() -> activity.ui(R.id.toolbarRefreshBtn).performClick());
+   awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_succeeded));
+   in.runOnMainSync(() -> {
+    TextView statusView = activity.ui(R.id.toolbarRefreshStatus);
+    assertEquals(com.google.android.material.color.MaterialColors.getColor(
+        statusView, com.google.android.material.R.attr.colorOnSurfaceVariant),
+        statusView.getCurrentTextColor());
+   });
+   awaitToolbarRefreshStatus(View.GONE, null);
+
+   // UNAVAILABLE (timeout/interruption) -> refresh_failed in colorError.
+   subsequentState.set(NetworkProbe.State.UNAVAILABLE);
+   in.runOnMainSync(() -> activity.ui(R.id.toolbarRefreshBtn).performClick());
+   awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_failed));
+   in.runOnMainSync(() -> {
+    TextView statusView = activity.ui(R.id.toolbarRefreshStatus);
+    assertEquals(com.google.android.material.color.MaterialColors.getColor(
+        statusView, androidx.appcompat.R.attr.colorError),
+        statusView.getCurrentTextColor());
+    assertNull("Refresh failure must stay inline without a bottom Snackbar",
+        activity.ui(com.google.android.material.R.id.snackbar_text));
+   });
+   awaitToolbarRefreshStatus(View.GONE, null);
+
+   in.runOnMainSync(() -> {
+    activity.selectTab(R.id.nav_apps);
+    assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshBtn).getVisibility());
+    activity.selectTab(R.id.nav_settings);
+    assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshBtn).getVisibility());
+    activity.selectTab(R.id.nav_connection);
+    assertEquals(View.VISIBLE, activity.ui(R.id.toolbarRefreshBtn).getVisibility());
+    assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+   });
+  } finally {
+   releaseFirst.countDown();
+   releaseSecond.countDown();
+   awaitProbeIdle();
+   PushRuntime.probeRunnerForTest = null;
+   in.runOnMainSync(() -> activity.refreshStatusDurationOverrideMs = -1L);
+  }
+ }
+ @Test public void toolbarRefreshCleansUpOnTabSwitchPauseAndDisabledAnimators() throws Exception {
+  awaitProbeIdle();
+  boolean onEmulator = "1".equals(readShellCommand("getprop ro.kernel.qemu").trim());
+  String originalAnimatorScale = onEmulator
+      ? readShellCommand("settings get global animator_duration_scale").trim() : null;
+  CountDownLatch tabProbeStarted = new CountDownLatch(1);
+  CountDownLatch releaseTabProbe = new CountDownLatch(1);
+  CountDownLatch pauseProbeStarted = new CountDownLatch(1);
+  CountDownLatch releasePauseProbe = new CountDownLatch(1);
+  CountDownLatch spinProbeStarted = new CountDownLatch(1);
+  CountDownLatch releaseSpinProbe = new CountDownLatch(1);
+  CountDownLatch settleProbeStarted = new CountDownLatch(1);
+  CountDownLatch releaseSettleProbe = new CountDownLatch(1);
+  CountDownLatch noAnimProbeStarted = new CountDownLatch(1);
+  CountDownLatch releaseNoAnimProbe = new CountDownLatch(1);
+  try {
+   try {
+    // 1. Switching away to Apps tab cancels active refresh feedback; late probe completion must not pop status.
+    PushRuntime.probeRunnerForTest = ctx -> {
+     tabProbeStarted.countDown();
+     try { releaseTabProbe.await(10, TimeUnit.SECONDS); }
+     catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+     return NetworkProbe.State.REACHABLE;
+    };
+    in.runOnMainSync(() -> activity.ui(R.id.toolbarRefreshBtn).performClick());
+    assertTrue(tabProbeStarted.await(5, TimeUnit.SECONDS));
+    in.runOnMainSync(() -> {
+     activity.selectTab(R.id.nav_apps);
+     View refreshBtn = activity.ui(R.id.toolbarRefreshBtn);
+     assertEquals(View.GONE, refreshBtn.getVisibility());
+     assertEquals(0f, refreshBtn.getRotation(), 0.001f);
+     assertEquals(0f, activity.toolbarRefreshIconRotationDegrees(), 0.001f);
+     assertNull(androidx.core.view.ViewCompat.getStateDescription(refreshBtn));
+     assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+    });
+    releaseTabProbe.countDown();
+    awaitProbeIdle();
+    in.waitForIdleSync();
+    in.runOnMainSync(() -> {
+     activity.selectTab(R.id.nav_connection);
+     assertEquals(View.VISIBLE, activity.ui(R.id.toolbarRefreshBtn).getVisibility());
+     assertEquals(0f, activity.ui(R.id.toolbarRefreshBtn).getRotation(), 0.001f);
+     assertEquals(0f, activity.toolbarRefreshIconRotationDegrees(), 0.001f);
+     assertEquals("Late probe completion after tab switch must not show status",
+         View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+    });
+
+    // 2. Switching to Settings while status text is visible clears it immediately.
+    PushRuntime.probeRunnerForTest = ctx -> NetworkProbe.State.REACHABLE;
+    in.runOnMainSync(() -> {
+     activity.refreshStatusDurationOverrideMs = 5000L;
+     activity.ui(R.id.toolbarRefreshBtn).performClick();
+    });
+    awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_succeeded));
+    in.runOnMainSync(() -> {
+     activity.selectTab(R.id.nav_settings);
+     assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshBtn).getVisibility());
+     assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+     activity.selectTab(R.id.nav_connection);
+     assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+    });
+
+    // 3. onPause cancels active refresh, ignores late completion, and ignores clicks delivered while paused.
+    java.util.concurrent.atomic.AtomicInteger pauseProbeCalls = new java.util.concurrent.atomic.AtomicInteger();
+    PushRuntime.probeRunnerForTest = ctx -> {
+     if (pauseProbeCalls.incrementAndGet() == 1) {
+      pauseProbeStarted.countDown();
+      try { releasePauseProbe.await(10, TimeUnit.SECONDS); }
+      catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+     }
+     return NetworkProbe.State.REACHABLE;
+    };
+    in.runOnMainSync(() -> activity.ui(R.id.toolbarRefreshBtn).performClick());
+    assertTrue(pauseProbeStarted.await(5, TimeUnit.SECONDS));
+    in.runOnMainSync(() -> {
+     in.callActivityOnPause(activity);
+     assertEquals(0f, activity.ui(R.id.toolbarRefreshBtn).getRotation(), 0.001f);
+     assertEquals(0f, activity.toolbarRefreshIconRotationDegrees(), 0.001f);
+     assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+    });
+    releasePauseProbe.countDown();
+    awaitProbeIdle();
+    in.runOnMainSync(() -> {
+     // A queued tap delivered after onPause must not restart refresh or animation.
+     activity.ui(R.id.toolbarRefreshBtn).performClick();
+     assertFalse("Paused click must not launch a probe", PushRuntime.busy());
+     assertEquals(1, pauseProbeCalls.get());
+     assertEquals(0f, activity.toolbarRefreshIconRotationDegrees(), 0.001f);
+     assertNull(androidx.core.view.ViewCompat.getStateDescription(activity.ui(R.id.toolbarRefreshBtn)));
+     assertEquals(View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+     in.callActivityOnResume(activity);
+    });
+    in.waitForIdleSync();
+    in.runOnMainSync(() -> {
+     assertEquals(0f, activity.ui(R.id.toolbarRefreshBtn).getRotation(), 0.001f);
+     assertEquals(0f, activity.toolbarRefreshIconRotationDegrees(), 0.001f);
+     assertEquals("Late probe completion after onPause must not show status",
+         View.GONE, activity.ui(R.id.toolbarRefreshStatus).getVisibility());
+    });
+
+    if (onEmulator) {
+     // 4a. With animators enabled: only the icon drawable rotates (button stays at 0f),
+     // and disabling animators mid-spin immediately resets the icon angle to 0f.
+     readShellCommand("settings put global animator_duration_scale 1");
+     awaitAnimatorsEnabled(true);
+     PushRuntime.probeRunnerForTest = ctx -> {
+      spinProbeStarted.countDown();
+      try { releaseSpinProbe.await(10, TimeUnit.SECONDS); }
+      catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+      return NetworkProbe.State.REACHABLE;
+     };
+     in.runOnMainSync(() -> {
+      activity.refreshStatusDurationOverrideMs = 800L;
+      activity.ui(R.id.toolbarRefreshBtn).performClick();
+     });
+     assertTrue(spinProbeStarted.await(5, TimeUnit.SECONDS));
+     awaitIconRotationNonZero();
+     in.runOnMainSync(() -> assertEquals("Button container must not rotate during icon spin",
+         0f, activity.ui(R.id.toolbarRefreshBtn).getRotation(), 0.001f));
+     readShellCommand("settings put global animator_duration_scale 0");
+     awaitAnimatorsEnabled(false);
+     awaitIconRotationZero();
+     releaseSpinProbe.countDown();
+     awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_succeeded));
+     awaitToolbarRefreshStatus(View.GONE, null);
+
+     // 4b. With animators enabled, completing a spin smoothly settles the icon back to 0f.
+     readShellCommand("settings put global animator_duration_scale 1");
+     awaitAnimatorsEnabled(true);
+     PushRuntime.probeRunnerForTest = ctx -> {
+      settleProbeStarted.countDown();
+      try { releaseSettleProbe.await(10, TimeUnit.SECONDS); }
+      catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+      return NetworkProbe.State.REACHABLE;
+     };
+     in.runOnMainSync(() -> activity.ui(R.id.toolbarRefreshBtn).performClick());
+     assertTrue(settleProbeStarted.await(5, TimeUnit.SECONDS));
+     awaitIconRotationNonZero();
+     releaseSettleProbe.countDown();
+     awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_succeeded));
+     awaitIconRotationZero();
+     awaitToolbarRefreshStatus(View.GONE, null);
+
+     // 4b2. Instant offline completion (< 1 VSync frame) still plays one clean 360deg turn and settles at 0f.
+     PushRuntime.probeRunnerForTest = ctx -> NetworkProbe.State.OFFLINE;
+     in.runOnMainSync(() -> {
+      activity.refreshStatusDurationOverrideMs = 800L;
+      activity.ui(R.id.toolbarRefreshBtn).performClick();
+     });
+     awaitIconRotationNonZero();
+     awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_succeeded));
+     awaitIconRotationZero();
+     awaitToolbarRefreshStatus(View.GONE, null);
+
+     // 4c. animator_duration_scale = 0 keeps rotation at 0f and never blocks waitForIdleSync().
+     readShellCommand("settings put global animator_duration_scale 0");
+     awaitAnimatorsEnabled(false);
+     PushRuntime.probeRunnerForTest = ctx -> {
+      noAnimProbeStarted.countDown();
+      try { releaseNoAnimProbe.await(10, TimeUnit.SECONDS); }
+      catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+      return NetworkProbe.State.REACHABLE;
+     };
+     in.runOnMainSync(() -> {
+      activity.refreshStatusDurationOverrideMs = 800L;
+      activity.ui(R.id.toolbarRefreshBtn).performClick();
+     });
+     assertTrue(noAnimProbeStarted.await(5, TimeUnit.SECONDS));
+     in.waitForIdleSync();
+     in.runOnMainSync(() -> {
+      View refreshBtn = activity.ui(R.id.toolbarRefreshBtn);
+      assertEquals(0f, refreshBtn.getRotation(), 0.001f);
+      assertEquals(0f, activity.toolbarRefreshIconRotationDegrees(), 0.001f);
+      assertEquals(c.getString(R.string.checking),
+          String.valueOf(androidx.core.view.ViewCompat.getStateDescription(refreshBtn)));
+     });
+     releaseNoAnimProbe.countDown();
+     awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_succeeded));
+     in.runOnMainSync(() -> {
+      View refreshBtn = activity.ui(R.id.toolbarRefreshBtn);
+      assertEquals(0f, refreshBtn.getRotation(), 0.001f);
+      assertEquals(0f, activity.toolbarRefreshIconRotationDegrees(), 0.001f);
+      assertNull(androidx.core.view.ViewCompat.getStateDescription(refreshBtn));
+     });
+    }
+   } finally {
+    releaseTabProbe.countDown();
+    releasePauseProbe.countDown();
+    releaseSpinProbe.countDown();
+    releaseSettleProbe.countDown();
+    releaseNoAnimProbe.countDown();
+    awaitProbeIdle();
+    PushRuntime.probeRunnerForTest = null;
+    in.runOnMainSync(() -> activity.refreshStatusDurationOverrideMs = -1L);
+   }
+  } finally {
+   if (onEmulator) {
+    if (originalAnimatorScale == null || originalAnimatorScale.isEmpty() || "null".equals(originalAnimatorScale)) {
+     readShellCommand("settings put global animator_duration_scale 1");
+     awaitAnimatorsEnabled(true);
+     readShellCommand("settings delete global animator_duration_scale");
+    } else {
+     readShellCommand("settings put global animator_duration_scale " + originalAnimatorScale);
+     boolean expectedEnabled = true;
+     try { expectedEnabled = Float.parseFloat(originalAnimatorScale) > 0f; }
+     catch (NumberFormatException ignored) { }
+     awaitAnimatorsEnabled(expectedEnabled);
+    }
+   }
+  }
+ }
+ @Test public void toolbarRefreshAndNetworkInvalidationStayAtomicAcrossConcurrentRaces() throws Exception {
+  awaitProbeIdle();
+  awaitEnhancedIdle();
+  CountDownLatch slowProbeStarted1 = new CountDownLatch(1);
+  CountDownLatch releaseSlowProbe1 = new CountDownLatch(1);
+  CountDownLatch lossProbeStarted = new CountDownLatch(1);
+  CountDownLatch releaseLossProbe = new CountDownLatch(1);
+  CountDownLatch lossEnhancedStarted = new CountDownLatch(1);
+  CountDownLatch releaseLossEnhanced = new CountDownLatch(1);
+  CountDownLatch capProbeStarted = new CountDownLatch(1);
+  CountDownLatch releaseCapProbe = new CountDownLatch(1);
+  CountDownLatch capEnhancedStarted = new CountDownLatch(1);
+  CountDownLatch releaseCapEnhanced = new CountDownLatch(1);
+  CountDownLatch recreateEnhancedStarted = new CountDownLatch(1);
+  CountDownLatch releaseRecreateEnhanced = new CountDownLatch(1);
+  try {
+   EnhancedRuntime.periodicRefreshPausedForTest = true;
+   EnhancedRuntime.accessReadyForTest = Boolean.TRUE;
+   awaitEnhancedIdle();
+
+   // 1. Manual FCM TIMEOUT -> subsequent auto-check COMPLETES with CONNECTED -> slow probe returns REACHABLE.
+   // Explicit ticket completion must remain bound to TIMEOUT so toolbar still reports refresh_failed when GMS is available.
+   java.util.concurrent.atomic.AtomicInteger enhancedCalls1 = new java.util.concurrent.atomic.AtomicInteger();
+   EnhancedRuntime.queryRunnerForTest = () -> {
+    int n = enhancedCalls1.incrementAndGet();
+    if (n == 1) {
+     return new GmsConnectionState.QueryResult(EnhancedStatus.Result.TIMEOUT, GmsConnectionState.Stability.NONE);
+    }
+    return new GmsConnectionState.QueryResult(EnhancedStatus.Result.CONNECTED, GmsConnectionState.Stability.NONE);
+   };
+   PushRuntime.probeRunnerForTest = ctx -> {
+    slowProbeStarted1.countDown();
+    try { releaseSlowProbe1.await(10, TimeUnit.SECONDS); }
+    catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    return NetworkProbe.State.REACHABLE;
+   };
+   in.runOnMainSync(() -> {
+    activity.refreshStatusDurationOverrideMs = 1500L;
+    activity.ui(R.id.toolbarRefreshBtn).performClick();
+   });
+   assertTrue(slowProbeStarted1.await(5, TimeUnit.SECONDS));
+   awaitEnhancedCompletionResult(EnhancedStatus.Result.TIMEOUT);
+   // Run an automatic refresh to FULL COMPLETION (CONNECTED) before releasing the manual network probe.
+   int autoSeq = EnhancedRuntime.triggerRefreshForTest(c);
+   awaitEnhancedCompletionSequence(autoSeq);
+   assertEquals(EnhancedStatus.Result.CONNECTED, EnhancedRuntime.completion().result());
+   assertEquals("Explicit manual completion must stay bound to TIMEOUT despite later CONNECTED auto-refresh",
+       EnhancedStatus.Result.TIMEOUT, EnhancedRuntime.explicitCompletion().result());
+   releaseSlowProbe1.countDown();
+   boolean gmsPresent = Boolean.TRUE.equals(PushRuntime.policySnapshot.systemPolicy().gmsAvailable());
+   String expectedOutcome1 = c.getString(gmsPresent ? R.string.refresh_failed : R.string.refresh_succeeded);
+   awaitToolbarRefreshStatus(View.VISIBLE, expectedOutcome1);
+   if (gmsPresent) {
+    in.runOnMainSync(() -> {
+     TextView statusView = activity.ui(R.id.toolbarRefreshStatus);
+     assertEquals(com.google.android.material.color.MaterialColors.getColor(
+         statusView, androidx.appcompat.R.attr.colorError), statusView.getCurrentTextColor());
+    });
+   } else {
+    EnhancedRuntime.Completion comp = EnhancedRuntime.explicitCompletion();
+    assertFalse(ConnectionUiPolicy.isManualRefreshSuccessful(
+        NetworkProbe.State.REACHABLE, comp.access(), comp.result(), Boolean.TRUE));
+   }
+   awaitProbeIdle();
+   awaitEnhancedIdle();
+   in.runOnMainSync(() -> {
+    activity.selectTab(R.id.nav_apps);
+    activity.selectTab(R.id.nav_connection);
+   });
+
+   // 2. Rapid double-click queues a second probe while probe 1 and FCM are in-flight, then network is lost.
+   // applyNetworkLost must cancel the queued second probe so it never runs and cannot overwrite OFFLINE.
+   java.util.concurrent.atomic.AtomicInteger lossProbeCalls = new java.util.concurrent.atomic.AtomicInteger();
+   PushRuntime.probeRunnerForTest = ctx -> {
+    if (lossProbeCalls.incrementAndGet() == 1) {
+     lossProbeStarted.countDown();
+     try { releaseLossProbe.await(10, TimeUnit.SECONDS); }
+     catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    }
+    return NetworkProbe.State.UNAVAILABLE;
+   };
+   java.util.concurrent.atomic.AtomicInteger lossEnhancedCalls = new java.util.concurrent.atomic.AtomicInteger();
+   EnhancedRuntime.queryRunnerForTest = () -> {
+    if (lossEnhancedCalls.incrementAndGet() == 1) {
+     lossEnhancedStarted.countDown();
+     try { releaseLossEnhanced.await(10, TimeUnit.SECONDS); }
+     catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    }
+    return new GmsConnectionState.QueryResult(EnhancedStatus.Result.DISCONNECTED, GmsConnectionState.Stability.NONE);
+   };
+   in.runOnMainSync(() -> {
+    activity.refreshStatusDurationOverrideMs = 1500L;
+    activity.ui(R.id.toolbarRefreshBtn).performClick();
+   });
+   assertTrue(lossProbeStarted.await(5, TimeUnit.SECONDS));
+   assertTrue(lossEnhancedStarted.await(5, TimeUnit.SECONDS));
+   // Queue a second manual click while probe 1 is still running, then drop the network.
+   in.runOnMainSync(() -> {
+    activity.ui(R.id.toolbarRefreshBtn).performClick();
+    PushRuntime.handleNetworkLostForTest(c);
+   });
+   releaseLossProbe.countDown();
+   releaseLossEnhanced.countDown();
+   awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_succeeded));
+   awaitProbeIdle();
+   awaitEnhancedIdle();
+   assertEquals("Queued probe settled by network loss must not execute after OFFLINE",
+       1, lossProbeCalls.get());
+   assertEquals(NetworkProbe.State.OFFLINE, PushRuntime.probeSnapshot.state());
+   in.runOnMainSync(() -> assertTrue(((TextView) activity.ui(R.id.networkText))
+       .getText().toString().contains(c.getString(R.string.network_offline))));
+
+   // 3. While BOTH EnhancedRuntime and PushRuntime probe are busy on a fresh CONNECTED verdict,
+   // network capabilities change must immediately clear CONNECTED and zero checkedAt without waiting for workers.
+   EnhancedRuntime.queryRunnerForTest = () ->
+       new GmsConnectionState.QueryResult(EnhancedStatus.Result.CONNECTED, GmsConnectionState.Stability.NONE);
+   int connectedSeq = EnhancedRuntime.triggerRefreshForTest(c);
+   awaitEnhancedCompletionSequence(connectedSeq);
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> assertEquals(c.getString(R.string.gms_connected),
+       ((TextView) activity.ui(R.id.statusHeadline)).getText().toString()));
+   java.util.concurrent.atomic.AtomicInteger capEnhancedCalls = new java.util.concurrent.atomic.AtomicInteger();
+   EnhancedRuntime.queryRunnerForTest = () -> {
+    if (capEnhancedCalls.incrementAndGet() == 1) {
+     capEnhancedStarted.countDown();
+     try { releaseCapEnhanced.await(10, TimeUnit.SECONDS); }
+     catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    }
+    return new GmsConnectionState.QueryResult(EnhancedStatus.Result.CONNECTED, GmsConnectionState.Stability.NONE);
+   };
+   java.util.concurrent.atomic.AtomicInteger capProbeCalls = new java.util.concurrent.atomic.AtomicInteger();
+   PushRuntime.probeRunnerForTest = ctx -> {
+    if (capProbeCalls.incrementAndGet() == 1) {
+     capProbeStarted.countDown();
+     try { releaseCapProbe.await(10, TimeUnit.SECONDS); }
+     catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    }
+    return NetworkProbe.State.REACHABLE;
+   };
+   in.runOnMainSync(() -> PushRuntime.check(c, false));
+   assertTrue(capProbeStarted.await(5, TimeUnit.SECONDS));
+   assertTrue(capEnhancedStarted.await(5, TimeUnit.SECONDS));
+   in.runOnMainSync(() -> PushRuntime.handleNetworkCapabilitiesChangedForTest(c));
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertEquals("Capabilities change must clear stale CONNECTED immediately even when both workers are busy",
+        c.getString(R.string.connection_unknown),
+        ((TextView) activity.ui(R.id.statusHeadline)).getText().toString());
+    assertEquals("Network switch must reset checkedAt so old timestamp is not paired with NOT_CHECKED",
+        0L, PushRuntime.probeSnapshot.checkedAt());
+    assertTrue(((TextView) activity.ui(R.id.networkText))
+        .getText().toString().contains(c.getString(R.string.network_none)));
+   });
+   releaseCapProbe.countDown();
+   releaseCapEnhanced.countDown();
+   awaitProbeIdle();
+   awaitEnhancedIdle();
+
+   // 4. Activity recreation preserves reconnectRowVisible across CHECKING without hiding the button.
+   EnhancedRuntime.queryRunnerForTest = () ->
+       new GmsConnectionState.QueryResult(EnhancedStatus.Result.DISCONNECTED, GmsConnectionState.Stability.NONE);
+   int disconnectedSeq = EnhancedRuntime.triggerRefreshForTest(c);
+   awaitEnhancedCompletionSequence(disconnectedSeq);
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> assertEquals(View.VISIBLE, activity.ui(R.id.networkActionsRow).getVisibility()));
+   EnhancedRuntime.queryRunnerForTest = () -> {
+    recreateEnhancedStarted.countDown();
+    try { releaseRecreateEnhanced.await(10, TimeUnit.SECONDS); }
+    catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    return new GmsConnectionState.QueryResult(EnhancedStatus.Result.DISCONNECTED, GmsConnectionState.Stability.NONE);
+   };
+   in.runOnMainSync(() -> EnhancedRuntime.invalidate(c));
+   assertTrue(recreateEnhancedStarted.await(5, TimeUnit.SECONDS));
+   Instrumentation.ActivityMonitor recreateMonitor = in.addMonitor(MainActivity.class.getName(), null, false);
+   try {
+    in.runOnMainSync(activity::recreate);
+    Activity recreated = in.waitForMonitorWithTimeout(recreateMonitor, 10000);
+    assertTrue("Expected recreated MainActivity", recreated instanceof MainActivity);
+    activity = (MainActivity) recreated;
+    in.waitForIdleSync();
+    in.runOnMainSync(() -> assertEquals(
+        "Recreated activity must preserve reconnect row visibility during CHECKING",
+        View.VISIBLE, activity.ui(R.id.networkActionsRow).getVisibility()));
+   } finally {
+    in.removeMonitor(recreateMonitor);
+   }
+  } finally {
+   releaseSlowProbe1.countDown();
+   releaseLossProbe.countDown();
+   releaseLossEnhanced.countDown();
+   releaseCapProbe.countDown();
+   releaseCapEnhanced.countDown();
+   releaseRecreateEnhanced.countDown();
+   awaitProbeIdle();
+   awaitEnhancedIdle();
+   PushRuntime.probeRunnerForTest = null;
+   EnhancedRuntime.resetForTest();
+   in.runOnMainSync(() -> activity.refreshStatusDurationOverrideMs = -1L);
+  }
+ }
+ @Test public void reconnectActionHidesOnlyWhenConnectedAndAvoidsTransientCheckingFlicker() {
+  long requestTime = 1_700_000_000_000L;
+  DiagnosticPreferences.prefs(c).edit().putLong("request_time", requestTime).commit();
+  in.runOnMainSync(() -> {
+   TextView reconnectBtn = activity.ui(R.id.reconnectBtn);
+   View actionsRow = activity.ui(R.id.networkActionsRow);
+   assertEquals(c.getString(R.string.request_reconnect), reconnectBtn.getText().toString());
+   activity.renderConnection();
+   String expectedRequestLine = c.getString(R.string.request_time,
+       java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+           .format(new Date(requestTime)));
+   assertTrue(((TextView) activity.ui(R.id.networkText)).getText().toString().contains(expectedRequestLine));
+
+   long nowWall = System.currentTimeMillis();
+   long nowElapsed = android.os.SystemClock.elapsedRealtime();
+
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.NOT_GRANTED, EnhancedStatus.Result.NOT_CHECKED, 0, 0));
+   assertEquals(View.VISIBLE, actionsRow.getVisibility());
+
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, nowWall, nowElapsed));
+   assertEquals(View.GONE, actionsRow.getVisibility());
+
+   // CONNECTED -> CHECKING must keep Try reconnect hidden without flashing.
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.CHECKING, 0, 0));
+   assertEquals(View.GONE, actionsRow.getVisibility());
+
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.DISCONNECTED, nowWall, nowElapsed));
+   assertEquals(View.VISIBLE, actionsRow.getVisibility());
+
+   // DISCONNECTED -> CHECKING must keep Try reconnect visible without flickering.
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.CHECKING, 0, 0));
+   assertEquals(View.VISIBLE, actionsRow.getVisibility());
+
+   // Back to fresh CONNECTED -> hidden again.
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, nowWall, nowElapsed));
+   assertEquals(View.GONE, actionsRow.getVisibility());
+
+   // Expired STALE verdict (15s monotonic window) -> visible.
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, nowWall - 20_000L, nowElapsed - 15_000L));
+   assertEquals(View.VISIBLE, actionsRow.getVisibility());
+
+   // Fresh CONNECTED then SYSTEM_RESTRICTED -> visible.
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, nowWall, nowElapsed));
+   assertEquals(View.GONE, actionsRow.getVisibility());
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.SYSTEM_RESTRICTED, nowWall, nowElapsed));
+   assertEquals(View.VISIBLE, actionsRow.getVisibility());
+
+   // Fresh CONNECTED then settled NOT_CHECKED (while resumed) -> visible.
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, nowWall, nowElapsed));
+   assertEquals(View.GONE, actionsRow.getVisibility());
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+       EnhancedStatus.Access.READY, EnhancedStatus.Result.NOT_CHECKED, 0, 0));
+   assertEquals(View.VISIBLE, actionsRow.getVisibility());
+  });
+ }
+ private void awaitProbeIdle() {
+  PushRuntime.awaitProbeWorkerIdleForTest();
+  long deadline = android.os.SystemClock.elapsedRealtime() + 10_000L;
+  while (PushRuntime.busy() && android.os.SystemClock.elapsedRealtime() < deadline) {
+   android.os.SystemClock.sleep(20L);
+  }
+  assertFalse("PushRuntime probe did not become idle", PushRuntime.busy());
+ }
+ private void awaitEnhancedIdle() {
+  EnhancedRuntime.awaitWorkerIdleForTest();
+  long deadline = android.os.SystemClock.elapsedRealtime() + 10_000L;
+  while (EnhancedRuntime.isBusyForTest() && android.os.SystemClock.elapsedRealtime() < deadline) {
+   android.os.SystemClock.sleep(20L);
+  }
+  assertFalse("EnhancedRuntime did not become idle", EnhancedRuntime.isBusyForTest());
+ }
+ private void awaitEnhancedCompletionSequence(int minSeq) {
+  long deadline = android.os.SystemClock.elapsedRealtime() + 6_000L;
+  while (EnhancedRuntime.completion().sequence() < minSeq
+      && android.os.SystemClock.elapsedRealtime() < deadline) {
+   android.os.SystemClock.sleep(20L);
+  }
+  assertTrue("EnhancedRuntime did not reach sequence " + minSeq,
+      EnhancedRuntime.completion().sequence() >= minSeq);
+  awaitEnhancedIdle();
+ }
+ private void awaitEnhancedCompletionResult(EnhancedStatus.Result expected) {
+  long deadline = android.os.SystemClock.elapsedRealtime() + 6_000L;
+  while (EnhancedRuntime.explicitCompletion().result() != expected
+      && android.os.SystemClock.elapsedRealtime() < deadline) {
+   android.os.SystemClock.sleep(20L);
+  }
+  assertEquals(expected, EnhancedRuntime.explicitCompletion().result());
+  awaitEnhancedIdle();
+ }
+ private void awaitAnimatorsEnabled(boolean expected) {
+  long deadline = android.os.SystemClock.elapsedRealtime() + 3000L;
+  while (android.animation.ValueAnimator.areAnimatorsEnabled() != expected
+      && android.os.SystemClock.elapsedRealtime() < deadline) {
+   android.os.SystemClock.sleep(25L);
+  }
+  assertEquals("Unexpected ValueAnimator.areAnimatorsEnabled()", expected,
+      android.animation.ValueAnimator.areAnimatorsEnabled());
+ }
+ private void awaitIconRotationNonZero() {
+  final float[] angle = {0f};
+  long deadline = android.os.SystemClock.elapsedRealtime() + 3000L;
+  while (android.os.SystemClock.elapsedRealtime() < deadline) {
+   in.runOnMainSync(() -> angle[0] = activity.toolbarRefreshIconRotationDegrees());
+   if (angle[0] > 1f) return;
+   android.os.SystemClock.sleep(20L);
+  }
+  assertTrue("Expected refresh icon drawable to spin beyond 0deg, got " + angle[0], angle[0] > 1f);
+ }
+ private void awaitIconRotationZero() {
+  final float[] angle = {-1f};
+  long deadline = android.os.SystemClock.elapsedRealtime() + 3000L;
+  while (android.os.SystemClock.elapsedRealtime() < deadline) {
+   in.runOnMainSync(() -> angle[0] = activity.toolbarRefreshIconRotationDegrees());
+   if (Math.abs(angle[0]) < 0.001f) return;
+   android.os.SystemClock.sleep(20L);
+  }
+  assertEquals("Expected refresh icon rotation to settle back to 0f", 0f, angle[0], 0.001f);
+ }
+ private void awaitToolbarRefreshStatus(int expectedVisibility, String expectedText) {
+  final int[] vis = {-1};
+  final AtomicReference<String> text = new AtomicReference<>();
+  long deadline = android.os.SystemClock.elapsedRealtime() + 6_000L;
+  while (android.os.SystemClock.elapsedRealtime() < deadline) {
+   in.runOnMainSync(() -> {
+    TextView statusView = activity.ui(R.id.toolbarRefreshStatus);
+    vis[0] = statusView.getVisibility();
+    text.set(statusView.getText().toString());
+   });
+   if (vis[0] == expectedVisibility && (expectedText == null || expectedText.equals(text.get()))) {
+    return;
+   }
+   android.os.SystemClock.sleep(20L);
+  }
+  assertEquals("Unexpected toolbarRefreshStatus visibility", expectedVisibility, vis[0]);
+  if (expectedText != null) {
+   assertEquals("Unexpected toolbarRefreshStatus text", expectedText, text.get());
+  }
+ }
+ private String readShellCommand(String command) throws Exception {
+  try (android.os.ParcelFileDescriptor pfd = in.getUiAutomation().executeShellCommand(command);
+       java.io.InputStream input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd);
+       java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
+   byte[] buffer = new byte[1024];
+   int count;
+   while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+   return output.toString("UTF-8");
   }
  }
  static void awaitPickerRowMounted(ChooseAppsActivity picker, String tag) {

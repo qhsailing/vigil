@@ -166,16 +166,10 @@
                     android:textAppearance="@style/BodyText" />
 
                 <com.vigil.app.ActionRowLayout
+                    android:id="@+id/networkActionsRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/checkBtn"
-                        style="@style/VigilSecondaryButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/check_now" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/reconnectBtn"

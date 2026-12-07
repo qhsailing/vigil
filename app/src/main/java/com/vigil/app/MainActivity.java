@@ -1,13 +1,22 @@
 package com.vigil.app;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.StatusBarManager;
 import android.content.*;
 import android.content.pm.*;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.*;
 import android.text.TextUtils;
 import android.view.*;
+import android.view.accessibility.AccessibilityManager;
+import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.Interpolator;
+import android.view.animation.LinearInterpolator;
 import android.widget.*;
 import androidx.appcompat.app.*;
 import androidx.core.os.BundleCompat;
@@ -29,9 +38,15 @@ import java.util.concurrent.*;
 /** Permission-free checks first; optional app-owned diagnostic reads are explicitly attributed. */
 public class MainActivity extends AppCompatActivity {
     private static final String STATE_SELECTED_TAB = "selected_tab";
+    private static final String STATE_RECONNECT_ROW_VISIBLE = "reconnect_row_visible";
     private static final String TAB_CONNECTION = "connection";
     private static final String TAB_APPS = "apps";
     private static final String TAB_SETTINGS = "settings";
+    static final long DEFAULT_REFRESH_SUCCESS_DURATION_MS = 2000L;
+    static final long DEFAULT_REFRESH_FAILURE_DURATION_MS = 3500L;
+    private static final long REFRESH_SPIN_DURATION_MS = 750L;
+    private static final long REFRESH_SETTLE_MAX_DURATION_MS = 650L;
+    private static final long REFRESH_SINGLE_TURN_DURATION_MS = 500L;
     // The system can return a tile result after the activity that requested it is gone.
     private static WeakReference<MainActivity> tileFeedbackActivity = new WeakReference<>(null);
     private static int pendingTileFeedback;
@@ -58,7 +73,18 @@ public class MainActivity extends AppCompatActivity {
     private boolean awaitingShizukuConsent;
     private long ownedGrantSessionId;
     private boolean resumed;
+    long refreshStatusDurationOverrideMs = -1L;
+    private PushRuntime.RefreshTicket activeManualRefreshTicket;
+    private ValueAnimator refreshSpinAnimator;
+    private ValueAnimator refreshSettleAnimator;
+    private float refreshIconRotationDegrees;
+    private boolean refreshSpinMoved;
+    private boolean reconnectRowVisible;
     private final Runnable stalePermissionCheck = ShizukuBridge::clearStalePermissionRequest;
+    private final Runnable hideRefreshStatusRunnable = () -> {
+        if (isDestroyed()) return;
+        hideToolbarRefreshStatusView();
+    };
     private PushRuntime.AppPolicy observedAppPolicy = PushRuntime.policySnapshot.appPolicy();
     private volatile boolean awaitingAppPolicy;
     private volatile int targetPolicyRevision;
@@ -132,9 +158,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyTabVisibility(int tabId) {
-        ui(R.id.connectionScroll).setVisibility(tabId == R.id.nav_connection ? View.VISIBLE : View.GONE);
+        boolean onConnection = tabId == R.id.nav_connection;
+        ui(R.id.connectionScroll).setVisibility(onConnection ? View.VISIBLE : View.GONE);
         ui(R.id.pageApps).setVisibility(tabId == R.id.nav_apps ? View.VISIBLE : View.GONE);
         ui(R.id.settingsScroll).setVisibility(tabId == R.id.nav_settings ? View.VISIBLE : View.GONE);
+        View refreshBtn = ui(R.id.toolbarRefreshBtn);
+        if (refreshBtn != null) {
+            refreshBtn.setVisibility(onConnection ? View.VISIBLE : View.GONE);
+        }
+        if (!onConnection) {
+            clearToolbarRefreshUiState();
+        }
         updateConnectionRefresh();
         if (tabId == R.id.nav_apps) maybeRestoreListState();
         else if (tabId == R.id.nav_settings && resumed) refreshDiagnosticGrantState();
@@ -192,6 +226,7 @@ public class MainActivity extends AppCompatActivity {
                 restoredListState = BundleCompat.getParcelable(state, "list_state", Parcelable.class);
             }
             showAll = state.getBoolean("show_all", false);
+            reconnectRowVisible = state.getBoolean(STATE_RECONNECT_ROW_VISIBLE, false);
         }
         BottomNavigationView bottomNav = ui(R.id.bottomNav);
         bottomNav.setOnItemSelectedListener(item -> {
@@ -230,7 +265,7 @@ public class MainActivity extends AppCompatActivity {
             if (DiagnosticPreferences.selected(this).isEmpty()) chooseApps();
             else selectTab(R.id.nav_apps);
         });
-        ui(R.id.checkBtn).setOnClickListener(v -> check(false));
+        ui(R.id.toolbarRefreshBtn).setOnClickListener(v -> triggerManualToolbarRefresh());
         ui(R.id.reconnectBtn).setOnClickListener(v -> check(true));
         ui(R.id.syncSettingsBtn).setOnClickListener(v -> {
             if (!HyperOsSettings.openSyncSettings(this)) message(getString(R.string.page_missing));
@@ -337,12 +372,14 @@ public class MainActivity extends AppCompatActivity {
         resumed = false;
         if (tileFeedbackActivity.get() == this) tileFeedbackActivity.clear();
         connectionHandler.removeCallbacks(stalePermissionCheck);
+        clearToolbarRefreshUiState();
         updateConnectionRefresh();
         super.onPause();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString(STATE_SELECTED_TAB, tabKey(selectedTabId));
         state.putBoolean("show_all", showAll);
+        state.putBoolean(STATE_RECONNECT_ROW_VISIBLE, reconnectRowVisible);
         state.putParcelable("list_state", restoredListState != null ? restoredListState : list.getLayoutManager().onSaveInstanceState());
         super.onSaveInstanceState(state);
     }
@@ -370,6 +407,7 @@ public class MainActivity extends AppCompatActivity {
             activeSheetPackage = null;
         }
         finishShizukuSetup();
+        clearToolbarRefreshUiState();
         connectionHandler.removeCallbacks(stalePermissionCheck);
         EnhancedRuntime.stopRefreshing(connectionSurface);
         PushRuntime.remove(stateListener); worker.shutdownNow(); super.onDestroy();
@@ -390,9 +428,243 @@ public class MainActivity extends AppCompatActivity {
         message(getString(R.string.shizuku_open_failed));
     }
     private void check(boolean recovery) {
-        if (!PushRuntime.check(this, recovery)) message(getString(R.string.busy_message));
-        else if (recovery) message(getString(R.string.request_started));
+        PushRuntime.check(this, recovery);
         renderConnection();
+    }
+
+    float toolbarRefreshIconRotationDegrees() {
+        return refreshIconRotationDegrees;
+    }
+
+    private void setRefreshIconRotation(float degrees) {
+        float normalized = normalizeAngle(degrees);
+        refreshIconRotationDegrees = normalized;
+        MaterialButton btn = ui(R.id.toolbarRefreshBtn);
+        if (btn != null) {
+            Drawable icon = btn.getIcon();
+            if (icon != null) {
+                int level = Math.min(10000, Math.max(0, Math.round((normalized / 360f) * 10000f)));
+                icon.mutate().setLevel(level);
+            }
+        }
+    }
+
+    private void hideToolbarRefreshStatusView() {
+        TextView statusView = ui(R.id.toolbarRefreshStatus);
+        if (statusView != null) {
+            ViewCompat.setAccessibilityLiveRegion(statusView, ViewCompat.ACCESSIBILITY_LIVE_REGION_NONE);
+            statusView.setText("");
+            statusView.setVisibility(View.GONE);
+        }
+    }
+
+    private long refreshStatusTimeoutMs(boolean success) {
+        if (refreshStatusDurationOverrideMs >= 0L) {
+            return refreshStatusDurationOverrideMs;
+        }
+        int baseMs = (int) (success ? DEFAULT_REFRESH_SUCCESS_DURATION_MS : DEFAULT_REFRESH_FAILURE_DURATION_MS);
+        AccessibilityManager am = getSystemService(AccessibilityManager.class);
+        if (am != null) {
+            return Math.max(baseMs, am.getRecommendedTimeoutMillis(baseMs, AccessibilityManager.FLAG_CONTENT_TEXT));
+        }
+        return baseMs;
+    }
+
+    private void triggerManualToolbarRefresh() {
+        if (!resumed || isFinishing() || isDestroyed() || selectedTabId != R.id.nav_connection) return;
+        connectionHandler.removeCallbacks(hideRefreshStatusRunnable);
+        hideToolbarRefreshStatusView();
+        activeManualRefreshTicket = PushRuntime.checkWithTicket(this, false);
+        startRefreshSpinAnimation();
+        renderConnection();
+    }
+
+    private void startRefreshSpinAnimation() {
+        MaterialButton btn = ui(R.id.toolbarRefreshBtn);
+        if (btn == null) return;
+        ViewCompat.setStateDescription(btn, getString(R.string.checking));
+        cancelRefreshSettleAnimator(false);
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            cancelRefreshSpinAnimator(true);
+            return;
+        }
+        if (refreshSpinAnimator != null && refreshSpinAnimator.isRunning()) {
+            return;
+        }
+        float startAngle = normalizeAngle(refreshIconRotationDegrees);
+        refreshSpinMoved = false;
+        ValueAnimator animator = ValueAnimator.ofFloat(startAngle, startAngle + 360f);
+        animator.setDuration(REFRESH_SPIN_DURATION_MS);
+        animator.setInterpolator(new LinearInterpolator());
+        animator.setRepeatCount(ValueAnimator.INFINITE);
+        animator.setRepeatMode(ValueAnimator.RESTART);
+        animator.addUpdateListener(anim -> {
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                cancelRefreshSpinAnimator(true);
+                return;
+            }
+            float value = (Float) anim.getAnimatedValue();
+            if (Math.abs(value - startAngle) > 1f) {
+                refreshSpinMoved = true;
+            }
+            setRefreshIconRotation(value);
+        });
+        refreshSpinAnimator = animator;
+        animator.start();
+    }
+
+    private void settleRefreshSpinAnimation() {
+        MaterialButton btn = ui(R.id.toolbarRefreshBtn);
+        if (btn == null) return;
+        ViewCompat.setStateDescription(btn, null);
+        cancelRefreshSpinAnimator(false);
+        cancelRefreshSettleAnimator(false);
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            refreshSpinMoved = false;
+            setRefreshIconRotation(0f);
+            return;
+        }
+        float current = normalizeAngle(refreshIconRotationDegrees);
+        boolean completedBeforeFirstFrame = !refreshSpinMoved && (current <= 1f || current >= 359f);
+        refreshSpinMoved = false;
+        if (!completedBeforeFirstFrame && (current <= 1f || current >= 359f)) {
+            setRefreshIconRotation(0f);
+            return;
+        }
+        float startAngle = completedBeforeFirstFrame ? 0f : current;
+        float remaining = 360f - startAngle;
+        long duration;
+        Interpolator interpolator;
+        if (completedBeforeFirstFrame) {
+            // Instant/offline checks can finish before the first VSync tick; still play one clean turn.
+            duration = REFRESH_SINGLE_TURN_DURATION_MS;
+            interpolator = new AccelerateDecelerateInterpolator();
+        } else {
+            float spinVelocityDegPerMs = 360f / REFRESH_SPIN_DURATION_MS;
+            // DecelerateInterpolator(f) starts with derivative 2 * f. Choose duration and factor jointly
+            // so the initial settle angular velocity matches spinVelocityDegPerMs exactly without speeding up.
+            float linearDurationMs = remaining / spinVelocityDegPerMs;
+            float defaultDecelDurationMs = 2f * linearDurationMs;
+            if (defaultDecelDurationMs <= REFRESH_SETTLE_MAX_DURATION_MS) {
+                duration = Math.max(80L, Math.round(defaultDecelDurationMs));
+            } else {
+                duration = Math.max(REFRESH_SETTLE_MAX_DURATION_MS, Math.round(linearDurationMs));
+            }
+            float decelFactor = Math.max(0.5f, (spinVelocityDegPerMs * duration) / (2f * remaining));
+            interpolator = new DecelerateInterpolator(decelFactor);
+        }
+        ValueAnimator settle = ValueAnimator.ofFloat(startAngle, 360f);
+        settle.setDuration(duration);
+        settle.setInterpolator(interpolator);
+        settle.addUpdateListener(anim -> {
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                cancelRefreshSettleAnimator(true);
+                return;
+            }
+            setRefreshIconRotation((Float) anim.getAnimatedValue());
+        });
+        settle.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                setRefreshIconRotation(0f);
+                if (refreshSettleAnimator == animation) refreshSettleAnimator = null;
+            }
+            @Override public void onAnimationCancel(Animator animation) {
+                setRefreshIconRotation(0f);
+                if (refreshSettleAnimator == animation) refreshSettleAnimator = null;
+            }
+        });
+        refreshSettleAnimator = settle;
+        settle.start();
+    }
+
+    private void cancelRefreshSpinAnimator(boolean resetRotation) {
+        if (refreshSpinAnimator != null) {
+            ValueAnimator anim = refreshSpinAnimator;
+            refreshSpinAnimator = null;
+            anim.removeAllUpdateListeners();
+            anim.removeAllListeners();
+            anim.cancel();
+        }
+        if (resetRotation) {
+            setRefreshIconRotation(0f);
+        }
+    }
+
+    private void cancelRefreshSettleAnimator(boolean resetRotation) {
+        if (refreshSettleAnimator != null) {
+            ValueAnimator anim = refreshSettleAnimator;
+            refreshSettleAnimator = null;
+            anim.removeAllUpdateListeners();
+            anim.removeAllListeners();
+            anim.cancel();
+        }
+        if (resetRotation) {
+            setRefreshIconRotation(0f);
+        }
+    }
+
+    private void clearToolbarRefreshUiState() {
+        activeManualRefreshTicket = null;
+        refreshSpinMoved = false;
+        connectionHandler.removeCallbacks(hideRefreshStatusRunnable);
+        cancelRefreshSpinAnimator(false);
+        cancelRefreshSettleAnimator(false);
+        setRefreshIconRotation(0f);
+        View btn = ui(R.id.toolbarRefreshBtn);
+        if (btn != null) {
+            ViewCompat.setStateDescription(btn, null);
+        }
+        hideToolbarRefreshStatusView();
+    }
+
+    private void maybeCompleteManualToolbarRefresh(
+            PushRuntime.PolicySnapshot snapshot,
+            PushRuntime.ProbeSnapshot probe,
+            EnhancedStatus.Snapshot enhanced) {
+        PushRuntime.RefreshTicket ticket = activeManualRefreshTicket;
+        if (ticket == null) return;
+        if (!resumed || selectedTabId != R.id.nav_connection || isFinishing() || isDestroyed()) {
+            clearToolbarRefreshUiState();
+            return;
+        }
+        EnhancedRuntime.Completion enhancedCompletion = EnhancedRuntime.explicitCompletion();
+        int requiredEnhancedSeq = Math.max(ticket.enhancedSequence(), EnhancedRuntime.validFromSequence());
+        if (snapshot.revision() < ticket.policyRevision()
+                || probe.sequence() < ticket.probeSequence()
+                || probe.networkRevision() != PushRuntime.currentNetworkRevision()
+                || probe.state() == NetworkProbe.State.NOT_CHECKED
+                || enhancedCompletion.sequence() < requiredEnhancedSeq) {
+            return;
+        }
+        activeManualRefreshTicket = null;
+        settleRefreshSpinAnimation();
+        EnhancedStatus.Access effectiveEnhancedAccess = enhanced.access == EnhancedStatus.Access.READY
+                ? enhancedCompletion.access()
+                : EnhancedStatus.Access.NOT_GRANTED;
+        EnhancedStatus.Result effectiveEnhancedResult = effectiveEnhancedAccess == EnhancedStatus.Access.READY
+                ? enhancedCompletion.result()
+                : EnhancedStatus.Result.NOT_CHECKED;
+        boolean success = ConnectionUiPolicy.isManualRefreshSuccessful(
+                probe.state(),
+                effectiveEnhancedAccess,
+                effectiveEnhancedResult,
+                snapshot.systemPolicy().gmsAvailable());
+        TextView statusView = ui(R.id.toolbarRefreshStatus);
+        if (statusView != null) {
+            ViewCompat.setAccessibilityLiveRegion(statusView, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE);
+            statusView.setText(success ? R.string.refresh_succeeded : R.string.refresh_failed);
+            statusView.setTextColor(MaterialColors.getColor(statusView,
+                    success ? com.google.android.material.R.attr.colorOnSurfaceVariant
+                            : androidx.appcompat.R.attr.colorError));
+            statusView.setVisibility(View.VISIBLE);
+            connectionHandler.removeCallbacks(hideRefreshStatusRunnable);
+            connectionHandler.postDelayed(hideRefreshStatusRunnable, refreshStatusTimeoutMs(success));
+        }
+    }
+
+    private static float normalizeAngle(float angle) {
+        float mod = angle % 360f;
+        return mod < 0f ? mod + 360f : mod;
     }
 
     private String time(long date) { return date <= 0 ? getString(R.string.network_none) : DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(date)); }
@@ -401,18 +673,19 @@ public class MainActivity extends AppCompatActivity {
         renderConnection(PushRuntime.policySnapshot);
     }
     void renderConnection(PushRuntime.PolicySnapshot snapshot) {
-        int network = PushRuntime.network == NetworkProbe.State.REACHABLE ? R.string.network_reachable :
-                PushRuntime.network == NetworkProbe.State.OFFLINE ? R.string.network_offline :
-                PushRuntime.network == NetworkProbe.State.UNREACHABLE ? R.string.network_failed :
-                PushRuntime.network == NetworkProbe.State.NOT_CHECKED ? R.string.network_none : R.string.network_unknown;
+        PushRuntime.ProbeSnapshot probe = PushRuntime.probeSnapshot;
+        NetworkProbe.State probeState = probe.state();
+        int network = probeState == NetworkProbe.State.REACHABLE ? R.string.network_reachable :
+                probeState == NetworkProbe.State.OFFLINE ? R.string.network_offline :
+                probeState == NetworkProbe.State.UNREACHABLE ? R.string.network_failed :
+                probeState == NetworkProbe.State.NOT_CHECKED ? R.string.network_none : R.string.network_unknown;
         List<String> networkLines = new ArrayList<>();
-        if (PushRuntime.busy()) networkLines.add(getString(R.string.checking));
         networkLines.add(getString(network));
         Boolean gmsAvailable = snapshot.systemPolicy().gmsAvailable();
         if (gmsAvailable != null) {
             networkLines.add(getString(gmsAvailable ? R.string.gms_present : R.string.gms_missing));
         }
-        long checked = PushRuntime.checkedAt;
+        long checked = probe.checkedAt();
         if (checked > 0) networkLines.add(getString(R.string.last_check, time(checked)));
         long request = DiagnosticPreferences.prefs(this).getLong("request_time", 0);
         if (request > 0) networkLines.add(getString(R.string.request_time, time(request)));
@@ -429,7 +702,9 @@ public class MainActivity extends AppCompatActivity {
                 ? snapshot.systemPolicy()
                 : snapshot.systemPolicy().withoutDiagnosticDumpSignals();
         renderSystemPolicy(policy);
-        renderEnhanced(EnhancedRuntime.snapshot(this));
+        EnhancedStatus.Snapshot enhanced = EnhancedRuntime.snapshot(this);
+        renderEnhanced(enhanced);
+        maybeCompleteManualToolbarRefresh(snapshot, probe, enhanced);
         continuePendingShizukuGrant();
     }
     void renderSystemPolicy(SystemPushPolicy policy) {
@@ -580,6 +855,12 @@ public class MainActivity extends AppCompatActivity {
         } else {
             evidenceView.setText(TextUtils.join("\n", evidenceLines));
             evidenceView.setVisibility(View.VISIBLE);
+        }
+        reconnectRowVisible = ConnectionUiPolicy.shouldShowReconnectAction(
+                status, nowElapsed, resumed, reconnectRowVisible);
+        View reconnectRow = ui(R.id.networkActionsRow);
+        if (reconnectRow != null) {
+            reconnectRow.setVisibility(reconnectRowVisible ? View.VISIBLE : View.GONE);
         }
         boolean ownAccess = DirectGmsAccess.isReady(this);
         boolean restrictedDenied = ownAccess && DirectGmsAccess.isRestrictedSettingsDenied(this);
