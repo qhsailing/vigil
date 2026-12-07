@@ -72,8 +72,6 @@
     <string name="cancel_action">取消</string>
     <string name="done_action">完成</string>
     <string name="page_missing">无法打开此页面</string>
-    <string name="busy_message">检查中</string>
-    <string name="request_started">正在尝试发送心跳并检查网络…</string>
     <string name="appearance_title">外观</string>
     <string name="theme_system">跟随系统</string>
     <string name="theme_light">浅色</string>

@@ -390,8 +390,7 @@ public class MainActivity extends AppCompatActivity {
         message(getString(R.string.shizuku_open_failed));
     }
     private void check(boolean recovery) {
-        if (!PushRuntime.check(this, recovery)) message(getString(R.string.busy_message));
-        else if (recovery) message(getString(R.string.request_started));
+        PushRuntime.check(this, recovery);
         renderConnection();
     }
 

@@ -72,8 +72,6 @@
     <string name="cancel_action">Cancel</string>
     <string name="done_action">Done</string>
     <string name="page_missing">Could not open this page</string>
-    <string name="busy_message">Check in progress</string>
-    <string name="request_started">Sending heartbeat and checking network…</string>
     <string name="appearance_title">Appearance</string>
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
