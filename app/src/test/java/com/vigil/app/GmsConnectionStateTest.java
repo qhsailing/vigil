@@ -354,4 +354,34 @@ public class GmsConnectionStateTest {
         assertEquals(EnhancedStatus.Result.CONNECTED, tooFar.result());
         assertEquals(GmsConnectionState.Stability.NONE, tooFar.stability());
     }
+
+    @Test public void classifiesCommonGmsDisconnectReasonsAndFallsBackForUnknownCodes() {
+        assertEquals(GmsConnectionState.DisconnectReason.CONNECTION_CLOSED,
+                GmsConnectionState.classifyDisconnectReason("IO_FIN"));
+        assertEquals(GmsConnectionState.DisconnectReason.CONNECTION_CLOSED,
+                GmsConnectionState.classifyDisconnectReason("ERR_IO_FIN"));
+        assertEquals(GmsConnectionState.DisconnectReason.CONNECTION_RESET,
+                GmsConnectionState.classifyDisconnectReason("CONNECTION_RESET"));
+        assertEquals(GmsConnectionState.DisconnectReason.CONNECT_FAILED,
+                GmsConnectionState.classifyDisconnectReason("IO_CONNECTING"));
+        assertEquals(GmsConnectionState.DisconnectReason.HEARTBEAT_TIMEOUT,
+                GmsConnectionState.classifyDisconnectReason("HEARTBEAT_ACK_TIMEOUT"));
+        assertEquals(GmsConnectionState.DisconnectReason.CONNECTION_REFUSED,
+                GmsConnectionState.classifyDisconnectReason("CONNECTION_REFUSED_REMOTELY"));
+        assertEquals(GmsConnectionState.DisconnectReason.NETWORK_TIMEOUT,
+                GmsConnectionState.classifyDisconnectReason("Read timed out"));
+        assertEquals(GmsConnectionState.DisconnectReason.NETWORK_UNAVAILABLE,
+                GmsConnectionState.classifyDisconnectReason("NETWORK_LOST"));
+        assertEquals(GmsConnectionState.DisconnectReason.TLS_FAILED,
+                GmsConnectionState.classifyDisconnectReason("SSL_HANDSHAKE_FAILED"));
+        assertEquals(GmsConnectionState.DisconnectReason.DNS_FAILED,
+                GmsConnectionState.classifyDisconnectReason("DNS_RESOLUTION_ERROR"));
+        assertEquals(GmsConnectionState.DisconnectReason.AUTH_FAILED,
+                GmsConnectionState.classifyDisconnectReason("AUTH_TOKEN_FAILED"));
+        assertEquals(GmsConnectionState.DisconnectReason.IO_INTERRUPTED,
+                GmsConnectionState.classifyDisconnectReason("IO_EXCEPTION"));
+        assertNull(GmsConnectionState.classifyDisconnectReason("CUSTOM_UNMAPPED_REASON"));
+        assertNull(GmsConnectionState.classifyDisconnectReason(""));
+        assertNull(GmsConnectionState.classifyDisconnectReason(null));
+    }
 }

@@ -474,34 +474,36 @@ public class PushDashboardTest {
     long now = android.os.SystemClock.elapsedRealtime();
 
     String subMinute = c.getString(R.string.duration_seconds, 45);
+    String closedReason = c.getString(R.string.fcm_error_connection_closed);
     GmsConnectionState.Stability shortLatency = new GmsConnectionState.Stability("0:12:00", 2, 45, "IO_FIN");
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
         EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, shortLatency));
     assertEquals(
         c.getString(R.string.fcm_session_uptime, "0:12:00") + "\n"
-            + c.getString(R.string.fcm_stability_24h_error, 2, "IO_FIN", subMinute),
+            + c.getString(R.string.fcm_stability_24h_error, 2, closedReason, subMinute),
         stability.getText().toString());
 
     String minSec = c.getString(R.string.duration_minutes_seconds, 18, 7);
-    GmsConnectionState.Stability withError = new GmsConnectionState.Stability("1:08:52", 16, 1087, "IO_FIN");
+    String heartbeatReason = c.getString(R.string.fcm_error_heartbeat_timeout);
+    GmsConnectionState.Stability withError = new GmsConnectionState.Stability("1:08:52", 16, 1087, "HEARTBEAT_ACK_TIMEOUT");
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
         EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, withError));
     assertEquals(c.getString(R.string.gms_connected), headline.getText().toString());
     assertTrue(evidence.getText().toString().contains(c.getString(R.string.direct_evidence)));
     assertEquals(View.VISIBLE, stability.getVisibility());
-    assertTrue(c.getString(R.string.fcm_stability_24h_error, 16, "IO_FIN", minSec).contains("\n"));
+    assertTrue(c.getString(R.string.fcm_stability_24h_error, 16, heartbeatReason, minSec).contains("\n"));
     assertEquals(
         c.getString(R.string.fcm_session_uptime, "1:08:52") + "\n"
-            + c.getString(R.string.fcm_stability_24h_error, 16, "IO_FIN", minSec),
+            + c.getString(R.string.fcm_stability_24h_error, 16, heartbeatReason, minSec),
         stability.getText().toString());
 
     String multiHour = c.getString(R.string.duration_hours_minutes, 10, 49);
-    GmsConnectionState.Stability largeLatency = new GmsConnectionState.Stability("24:15", 180, 38955, "IO_FIN");
+    GmsConnectionState.Stability largeLatency = new GmsConnectionState.Stability("24:15", 180, 38955, "CUSTOM_GMS_CODE");
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
         EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, largeLatency));
     assertEquals(
         c.getString(R.string.fcm_session_uptime, "24:15") + "\n"
-            + c.getString(R.string.fcm_stability_24h_error, 180, "IO_FIN", multiHour),
+            + c.getString(R.string.fcm_stability_24h_error, 180, "CUSTOM_GMS_CODE", multiHour),
         stability.getText().toString());
 
     String twoMinutes = c.getString(R.string.duration_minutes, 2);

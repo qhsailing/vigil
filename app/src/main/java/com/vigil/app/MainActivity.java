@@ -502,6 +502,24 @@ public class MainActivity extends AppCompatActivity {
                 ? getString(R.string.duration_hours, clampedHours)
                 : getString(R.string.duration_hours_minutes, clampedHours, (int) remMinutes);
     }
+    private String formatDisconnectReason(String rawError) {
+        GmsConnectionState.DisconnectReason reason = GmsConnectionState.classifyDisconnectReason(rawError);
+        if (reason == null) return rawError;
+        switch (reason) {
+            case CONNECTION_CLOSED: return getString(R.string.fcm_error_connection_closed);
+            case CONNECTION_RESET: return getString(R.string.fcm_error_connection_reset);
+            case CONNECT_FAILED: return getString(R.string.fcm_error_connect_failed);
+            case HEARTBEAT_TIMEOUT: return getString(R.string.fcm_error_heartbeat_timeout);
+            case CONNECTION_REFUSED: return getString(R.string.fcm_error_connection_refused);
+            case NETWORK_TIMEOUT: return getString(R.string.fcm_error_timeout);
+            case NETWORK_UNAVAILABLE: return getString(R.string.fcm_error_network_unavailable);
+            case TLS_FAILED: return getString(R.string.fcm_error_tls_failed);
+            case DNS_FAILED: return getString(R.string.fcm_error_dns_failed);
+            case AUTH_FAILED: return getString(R.string.fcm_error_auth_failed);
+            case IO_INTERRUPTED: return getString(R.string.fcm_error_io);
+            default: return rawError;
+        }
+    }
     void renderEnhanced(EnhancedStatus.Snapshot status) {
         long nowElapsed = SystemClock.elapsedRealtime();
         EnhancedStatus.Result current = status.currentResult(nowElapsed);
@@ -529,7 +547,9 @@ public class MainActivity extends AppCompatActivity {
                     Math.max(0L, (long) stability.maxLatencySec24h()) * 1000L);
             if (stability.totalDrops24h() > 0 && stability.dominantError24h() != null) {
                 stabilityLines.add(getString(R.string.fcm_stability_24h_error,
-                        stability.totalDrops24h(), stability.dominantError24h(), maxLatencyText));
+                        stability.totalDrops24h(),
+                        formatDisconnectReason(stability.dominantError24h()),
+                        maxLatencyText));
             } else {
                 stabilityLines.add(getString(R.string.fcm_stability_24h,
                         stability.totalDrops24h(), maxLatencyText));

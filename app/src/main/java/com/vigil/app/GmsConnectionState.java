@@ -28,6 +28,94 @@ final class GmsConnectionState {
     private static final Pattern LATENCY_MILLIS = Pattern.compile("^(\\d+)ms$");
     private static final Pattern ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.:/-]{1,64}$");
 
+    enum DisconnectReason {
+        CONNECTION_CLOSED,
+        CONNECTION_RESET,
+        CONNECT_FAILED,
+        HEARTBEAT_TIMEOUT,
+        CONNECTION_REFUSED,
+        NETWORK_TIMEOUT,
+        NETWORK_UNAVAILABLE,
+        TLS_FAILED,
+        DNS_FAILED,
+        AUTH_FAILED,
+        IO_INTERRUPTED
+    }
+
+    static DisconnectReason classifyDisconnectReason(String rawError) {
+        if (rawError == null) return null;
+        String norm = rawError.trim().toUpperCase(Locale.ROOT).replace('-', '_').replaceAll("\\s+", "_");
+        if (norm.isEmpty()) return null;
+        if (norm.startsWith("ERR_") && norm.length() > 4) {
+            norm = norm.substring(4);
+        }
+        switch (norm) {
+            case "IO_FIN":
+            case "IO_EOF":
+            case "EOF":
+            case "STREAM_CLOSED":
+            case "SOCKET_CLOSED":
+                return DisconnectReason.CONNECTION_CLOSED;
+            case "IO_RESET":
+            case "CONNECTION_RESET":
+            case "CONN_RESET":
+            case "ECONNRESET":
+            case "BROKEN_PIPE":
+            case "EPIPE":
+                return DisconnectReason.CONNECTION_RESET;
+            case "IO_CONNECTING":
+            case "IO_CONNECT":
+            case "CONNECT_FAILED":
+            case "CONNECTION_FAILED":
+                return DisconnectReason.CONNECT_FAILED;
+            case "HEARTBEAT_ACK_TIMEOUT":
+            case "HEARTBEAT_TIMEOUT":
+            case "PING_TIMEOUT":
+                return DisconnectReason.HEARTBEAT_TIMEOUT;
+            case "CONNECTION_REFUSED_REMOTELY":
+            case "CONNECTION_REFUSED":
+            case "CONN_REFUSED":
+            case "ECONNREFUSED":
+                return DisconnectReason.CONNECTION_REFUSED;
+            case "SOCKET_TIMEOUT":
+            case "READ_TIMEOUT":
+            case "WRITE_TIMEOUT":
+            case "CONNECT_TIMEOUT":
+            case "IO_TIMEOUT":
+            case "TIMEOUT":
+            case "READ_TIMED_OUT":
+            case "TIMED_OUT":
+                return DisconnectReason.NETWORK_TIMEOUT;
+            case "NETWORK_LOST":
+            case "NO_NETWORK":
+            case "NETWORK_UNAVAILABLE":
+            case "NETWORK_DISCONNECTED":
+            case "NO_ROUTE":
+            case "ENETUNREACH":
+            case "EHOSTUNREACH":
+                return DisconnectReason.NETWORK_UNAVAILABLE;
+            case "IO_EXCEPTION":
+            case "IO_ERROR":
+            case "IO_READ":
+            case "IO_WRITE":
+                return DisconnectReason.IO_INTERRUPTED;
+            default:
+                break;
+        }
+        if (norm.contains("HEARTBEAT") && norm.contains("TIMEOUT")) return DisconnectReason.HEARTBEAT_TIMEOUT;
+        if (norm.startsWith("SSL_") || norm.startsWith("TLS_") || norm.contains("HANDSHAKE") || norm.startsWith("CERT_")) {
+            return DisconnectReason.TLS_FAILED;
+        }
+        if (norm.startsWith("DNS_") || norm.contains("UNKNOWN_HOST") || norm.contains("UNRESOLVED_HOST")) {
+            return DisconnectReason.DNS_FAILED;
+        }
+        if (norm.startsWith("AUTH_") || norm.startsWith("LOGIN_") || norm.startsWith("AUTHENTICATION_")
+                || "UNAUTHENTICATED".equals(norm)) {
+            return DisconnectReason.AUTH_FAILED;
+        }
+        return null;
+    }
+
     record Stability(
             String sessionUptime,
             Integer totalDrops24h,
