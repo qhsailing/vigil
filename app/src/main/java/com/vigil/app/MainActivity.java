@@ -405,8 +405,8 @@ public class MainActivity extends AppCompatActivity {
                 PushRuntime.network == NetworkProbe.State.OFFLINE ? R.string.network_offline :
                 PushRuntime.network == NetworkProbe.State.UNREACHABLE ? R.string.network_failed :
                 PushRuntime.network == NetworkProbe.State.NOT_CHECKED ? R.string.network_none : R.string.network_unknown;
+        ui(R.id.networkCheckingText).setVisibility(PushRuntime.busy() ? View.VISIBLE : View.INVISIBLE);
         List<String> networkLines = new ArrayList<>();
-        if (PushRuntime.busy()) networkLines.add(getString(R.string.checking));
         networkLines.add(getString(network));
         Boolean gmsAvailable = snapshot.systemPolicy().gmsAvailable();
         if (gmsAvailable != null) {

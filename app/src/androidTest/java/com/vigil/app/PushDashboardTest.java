@@ -140,7 +140,12 @@ public class PushDashboardTest {
   in.runOnMainSync(() -> {
    activity.renderConnection();
    assertEquals(c.getString(R.string.connection_unknown), ((TextView)activity.ui(R.id.statusHeadline)).getText().toString());
-   assertTrue(((TextView)activity.ui(R.id.networkText)).getText().toString().contains(c.getString(R.string.network_reachable)));
+   String networkBody = ((TextView)activity.ui(R.id.networkText)).getText().toString();
+   assertTrue(networkBody.contains(c.getString(R.string.network_reachable)));
+   assertFalse("Checking indicator must stay on the header row so networkText height never jumps",
+       networkBody.contains(c.getString(R.string.checking)));
+   assertEquals(PushRuntime.busy() ? View.VISIBLE : View.INVISIBLE,
+       activity.ui(R.id.networkCheckingText).getVisibility());
   });
  }
  @Test public void normalAppIdentityCannotGrantItsOwnProtectedPermissions() {
