@@ -10,6 +10,7 @@ import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -18,16 +19,25 @@ import java.util.concurrent.CopyOnWriteArraySet;
 final class PushRuntime {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService SETTINGS_WORKER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService DIAGNOSTICS_WORKER = Executors.newSingleThreadExecutor();
     private static final ExecutorService NETWORK_WORKER = Executors.newSingleThreadExecutor();
     private static final CopyOnWriteArraySet<Runnable> LISTENERS = new CopyOnWriteArraySet<>();
     private static final CopyOnWriteArraySet<Runnable> FOREGROUND_LISTENERS = new CopyOnWriteArraySet<>();
     private static boolean initialized, busy, pendingCheck, pendingRecovery, refreshing;
     private static boolean monitoringEnabled = true;
     private static boolean pendingNetworkProbe;
+    private static boolean diagnosticsRunning;
+    private static boolean diagnosticsPending;
+    private static boolean pendingForegroundDiagnostics;
+    private static Boolean pendingDiagnosticsGmsAvailable;
+    private static Integer pendingDiagnosticsGmsUid;
+    private static boolean pendingDiagnosticsNeedProcWhitelist;
+    private static long privilegedEpoch;
     private static int requestedPolicyRevision;
     private static volatile int networkRevision;
     private static SettingsChangeMonitor observer;
     private static SettingsChangeMonitor lockedAppsObserver;
+    private static SettingsChangeMonitor powerProcWhitelistObserver;
     private static ConnectivityManager.NetworkCallback callback;
     private static Object syncStatusObserver;
     private static SyncStatusObserver syncCallback;
@@ -47,18 +57,54 @@ final class PushRuntime {
         LISTENERS.add(listener);
         FOREGROUND_LISTENERS.add(listener);
         boolean shouldProbe;
+        boolean shouldRefreshDiagnostics = false;
         synchronized (PushRuntime.class) {
             shouldProbe = pendingNetworkProbe;
             if (shouldProbe) pendingNetworkProbe = false;
+            if (pendingForegroundDiagnostics) {
+                pendingForegroundDiagnostics = false;
+                shouldRefreshDiagnostics = true;
+            }
         }
         if (shouldProbe) probeNetwork(context, false);
+        if (shouldRefreshDiagnostics && DirectGmsAccess.isReady(context)) {
+            refresh(context);
+        }
     }
     static void remove(Runnable listener) {
         LISTENERS.remove(listener);
         FOREGROUND_LISTENERS.remove(listener);
     }
+    static boolean hasForegroundListener() {
+        return !FOREGROUND_LISTENERS.isEmpty();
+    }
     private static void changed() { MAIN.post(() -> { for (Runnable listener : LISTENERS) listener.run(); }); }
     static void signal() { changed(); }
+
+    static void clearPrivilegedPolicySignals() {
+        SettingsGuard.invalidateLockedAppsCache();
+        SettingsGuard.invalidatePowerProcWhitelistCache();
+        SystemPushDiagnostics.invalidateCache();
+        boolean strippedSnapshot = false;
+        synchronized (PushRuntime.class) {
+            privilegedEpoch++;
+            diagnosticsPending = false;
+            pendingForegroundDiagnostics = false;
+            pendingDiagnosticsGmsAvailable = null;
+            pendingDiagnosticsGmsUid = null;
+            pendingDiagnosticsNeedProcWhitelist = false;
+            PolicySnapshot current = policySnapshot;
+            SystemPushPolicy strippedPolicy = current.systemPolicy().withoutDiagnosticDumpSignals();
+            if (!strippedPolicy.equals(current.systemPolicy())) {
+                policySnapshot = new PolicySnapshot(current.appPolicy(), strippedPolicy, current.revision());
+                strippedSnapshot = true;
+            }
+        }
+        if (strippedSnapshot) {
+            changed();
+        }
+    }
+
     static synchronized void start(Context context) {
         Context c = context.getApplicationContext();
         if (!initialized) {
@@ -73,6 +119,13 @@ final class PushRuntime {
                     lockedAppsObserver = new SettingsChangeMonitor(c.getContentResolver(), MAIN);
                     lockedAppsObserver.start(SettingsGuard.LOCKED_APPS_KEY, userId, () -> {
                         SettingsGuard.invalidateLockedAppsCache();
+                        refresh(c);
+                    });
+                } catch (RuntimeException e) { monitorError = "settings"; }
+                try {
+                    powerProcWhitelistObserver = new SettingsChangeMonitor(c.getContentResolver(), MAIN);
+                    powerProcWhitelistObserver.start(SettingsGuard.POWER_PROC_WHITELIST_KEY, userId, () -> {
+                        SettingsGuard.invalidatePowerProcWhitelistCache();
                         refresh(c);
                     });
                 } catch (RuntimeException e) { monitorError = "settings"; }
@@ -125,6 +178,7 @@ final class PushRuntime {
             }
         }
     }
+
     static synchronized int refresh(Context context) {
         int target = ++requestedPolicyRevision;
         if (refreshing) return target;
@@ -136,26 +190,209 @@ final class PushRuntime {
                 synchronized (PushRuntime.class) { rev = requestedPolicyRevision; }
                 String whitelist = readWhitelist(c);
                 Set<String> locked = readLockedApps(c);
-                Boolean gms = readGmsAvailable(c);
+                GmsPackageState gmsState = readGmsPackageState(c);
+                Boolean gms = gmsState.available();
                 Boolean gmsDoze = Boolean.TRUE.equals(gms) ? readGmsDoze(c) : null;
+                SettingsGuard.ProcWhitelistRead directProc = Boolean.TRUE.equals(gms)
+                        ? readPowerProcWhitelistDirect(c)
+                        : SettingsGuard.ProcWhitelistRead.EMPTY;
                 Boolean autoSync = readAutoSync();
-                PolicySnapshot snapshot = new PolicySnapshot(
-                        new AppPolicy(whitelist, locked),
-                        SystemPushPolicy.evaluate(gms, whitelist, gmsDoze, autoSync),
-                        rev);
+
+                boolean grantReady = DirectGmsAccess.isReady(c);
+                if (!grantReady) {
+                    clearPrivilegedPolicySignals();
+                }
+
                 boolean done;
+                boolean scheduleDiag = false;
                 synchronized (PushRuntime.class) {
-                    policySnapshot = snapshot;
+                    String rawProc = directProc.value();
+                    boolean procFromDump = false;
+                    boolean needPrivilegedProc = false;
+                    GreezerParser.Report freezer = null;
+                    DeviceIdleParser.DeepDozeInfo deepDoze = null;
+                    boolean needDiagnostics = false;
+
+                    if (grantReady) {
+                        if (Boolean.TRUE.equals(gms) && directProc.directBlocked()) {
+                            SettingsGuard.ProcWhitelistRead cachedProc =
+                                    SettingsGuard.peekFreshPowerProcWhitelistAuthorized();
+                            if (cachedProc != null) {
+                                rawProc = cachedProc.value();
+                                procFromDump = true;
+                            } else {
+                                needPrivilegedProc = true;
+                            }
+                        }
+                        SystemPushDiagnostics.Peek cachedDiag =
+                                SystemPushDiagnostics.peekFreshAuthorized(gmsState.uid());
+                        freezer = cachedDiag.gmsFreezer();
+                        deepDoze = cachedDiag.deepDoze();
+                        boolean needGreezer = Boolean.TRUE.equals(gms)
+                                && gmsState.uid() != null
+                                && gmsState.uid() >= 0
+                                && !cachedDiag.greezerFresh();
+                        boolean needDeepDoze = !cachedDiag.deepDozeFresh();
+                        needDiagnostics = needPrivilegedProc || needGreezer || needDeepDoze;
+                    }
+
+                    policySnapshot = new PolicySnapshot(
+                            new AppPolicy(whitelist, locked),
+                            SystemPushPolicy.evaluate(
+                                    gms, whitelist, gmsDoze, autoSync,
+                                    rawProc, procFromDump, freezer, deepDoze),
+                            rev);
                     done = rev == requestedPolicyRevision;
                     if (done) refreshing = false;
+
+                    if (grantReady && needDiagnostics) {
+                        if (!FOREGROUND_LISTENERS.isEmpty()) {
+                            queueDiagnosticsLocked(gms, gmsState.uid(), needPrivilegedProc);
+                            scheduleDiag = !diagnosticsRunning;
+                            if (scheduleDiag) diagnosticsRunning = true;
+                        } else {
+                            pendingForegroundDiagnostics = true;
+                        }
+                    } else if (!needDiagnostics) {
+                        pendingForegroundDiagnostics = false;
+                    }
+                }
+                if (grantReady && !DirectGmsAccess.isReady(c)) {
+                    clearPrivilegedPolicySignals();
                 }
                 changed();
+                if (scheduleDiag) {
+                    startDiagnosticsWorker(c);
+                }
                 if (done) return;
             }
         });
         return target;
     }
+
+    private static void queueDiagnosticsLocked(Boolean gmsAvailable, Integer gmsUid, boolean needProcWhitelist) {
+        diagnosticsPending = true;
+        pendingDiagnosticsGmsAvailable = gmsAvailable;
+        pendingDiagnosticsGmsUid = gmsUid;
+        pendingDiagnosticsNeedProcWhitelist = Boolean.TRUE.equals(gmsAvailable)
+                && (pendingDiagnosticsNeedProcWhitelist || needProcWhitelist);
+    }
+
+    private static void startDiagnosticsWorker(Context c) {
+        DIAGNOSTICS_WORKER.execute(() -> {
+            boolean completedCleanly = false;
+            try {
+                while (true) {
+                    final long startEpoch;
+                    final Boolean targetGmsAvailable;
+                    final Integer targetGmsUid;
+                    final boolean needProcWhitelist;
+                    synchronized (PushRuntime.class) {
+                        if (!diagnosticsPending) {
+                            diagnosticsRunning = false;
+                            completedCleanly = true;
+                            return;
+                        }
+                        diagnosticsPending = false;
+                        startEpoch = privilegedEpoch;
+                        targetGmsAvailable = pendingDiagnosticsGmsAvailable;
+                        targetGmsUid = pendingDiagnosticsGmsUid;
+                        needProcWhitelist = pendingDiagnosticsNeedProcWhitelist;
+                        pendingDiagnosticsNeedProcWhitelist = false;
+                    }
+
+                    if (!hasForegroundListener()) {
+                        if (DirectGmsAccess.isReady(c)) {
+                            synchronized (PushRuntime.class) {
+                                if (privilegedEpoch == startEpoch) {
+                                    pendingForegroundDiagnostics = true;
+                                }
+                            }
+                        } else {
+                            clearPrivilegedPolicySignals();
+                        }
+                        continue;
+                    }
+                    if (!DirectGmsAccess.isReady(c)) {
+                        clearPrivilegedPolicySignals();
+                        continue;
+                    }
+
+                    SettingsGuard.ProcWhitelistRead procRead = null;
+                    if (needProcWhitelist && Boolean.TRUE.equals(targetGmsAvailable)) {
+                        procRead = SettingsGuard.readPowerProcWhitelistPrivileged(c, PushRuntime::hasForegroundListener);
+                    }
+
+                    Integer uidToQuery = Boolean.TRUE.equals(targetGmsAvailable) ? targetGmsUid : null;
+                    SystemPushDiagnostics.Result diagResult = SystemPushDiagnostics.query(
+                            c, uidToQuery, PushRuntime::hasForegroundListener);
+
+                    boolean stillReady = DirectGmsAccess.isReady(c);
+                    if (!stillReady) {
+                        clearPrivilegedPolicySignals();
+                        continue;
+                    }
+                    if (procRead == null && !diagResult.fresh()) {
+                        if (!hasForegroundListener()) {
+                            synchronized (PushRuntime.class) {
+                                if (privilegedEpoch == startEpoch) {
+                                    pendingForegroundDiagnostics = true;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    boolean updated = false;
+                    synchronized (PushRuntime.class) {
+                        if (privilegedEpoch == startEpoch
+                                && Objects.equals(policySnapshot.systemPolicy().gmsAvailable(), targetGmsAvailable)) {
+                            PolicySnapshot current = policySnapshot;
+                            SystemPushPolicy.ProcWhitelistState procOverlay = procRead != null
+                                    ? SystemPushPolicy.parseProcWhitelist(procRead.value())
+                                    : null;
+                            SystemPushPolicy merged = current.systemPolicy().withDiagnosticOverlays(
+                                    procRead != null,
+                                    procOverlay,
+                                    diagResult.fresh(),
+                                    diagResult.gmsFreezer(),
+                                    diagResult.fresh(),
+                                    diagResult.deepDoze());
+                            if (!merged.equals(current.systemPolicy())) {
+                                policySnapshot = new PolicySnapshot(
+                                        current.appPolicy(), merged, current.revision());
+                                updated = true;
+                            }
+                        }
+                    }
+                    if (!DirectGmsAccess.isReady(c)) {
+                        clearPrivilegedPolicySignals();
+                        continue;
+                    }
+                    if (updated) {
+                        changed();
+                    }
+                }
+            } finally {
+                if (!completedCleanly) {
+                    boolean relaunch = false;
+                    synchronized (PushRuntime.class) {
+                        if (diagnosticsPending) {
+                            relaunch = true;
+                        } else {
+                            diagnosticsRunning = false;
+                        }
+                    }
+                    if (relaunch) startDiagnosticsWorker(c);
+                }
+            }
+        });
+    }
+
     static boolean check(Context context, boolean requestRecovery) {
+        SettingsGuard.invalidateLockedAppsCache();
+        SettingsGuard.invalidatePowerProcWhitelistCache();
+        SystemPushDiagnostics.invalidateCache();
         EnhancedRuntime.request(context, true);
         refresh(context);
         return probeNetwork(context, requestRecovery);
@@ -202,15 +439,26 @@ final class PushRuntime {
         try { return SettingsGuard.readLockedApps(context); }
         catch (RuntimeException e) { return null; }
     }
-    private static Boolean readGmsAvailable(Context context) {
+    private static SettingsGuard.ProcWhitelistRead readPowerProcWhitelistDirect(Context context) {
+        try { return SettingsGuard.readPowerProcWhitelistDirect(context); }
+        catch (RuntimeException e) { return SettingsGuard.ProcWhitelistRead.EMPTY; }
+    }
+    private record GmsPackageState(Boolean available, Integer uid) { }
+    private static GmsPackageState readGmsPackageState(Context context) {
         try {
-            return context.getPackageManager().getApplicationInfo(
-                    SystemPushPolicy.GMS_PACKAGE, PackageManager.ApplicationInfoFlags.of(0)).enabled;
+            android.content.pm.ApplicationInfo info = context.getPackageManager().getApplicationInfo(
+                    SystemPushPolicy.GMS_PACKAGE, PackageManager.ApplicationInfoFlags.of(0));
+            return info.enabled
+                    ? new GmsPackageState(Boolean.TRUE, info.uid)
+                    : new GmsPackageState(Boolean.FALSE, null);
         } catch (PackageManager.NameNotFoundException e) {
-            return Boolean.FALSE;
+            return new GmsPackageState(Boolean.FALSE, null);
         } catch (RuntimeException e) {
-            return null;
+            return new GmsPackageState(null, null);
         }
+    }
+    private static Boolean readGmsAvailable(Context context) {
+        return readGmsPackageState(context).available();
     }
     private static Boolean readGmsDoze(Context context) {
         try {
@@ -272,10 +520,12 @@ final class PushRuntime {
         initialized = false;
         monitorError = null;
         pendingNetworkProbe = false;
+        clearPrivilegedPolicySignals();
     }
     private static void stopMonitors(Context context) {
         if (observer != null) { observer.stop(); observer = null; }
         if (lockedAppsObserver != null) { lockedAppsObserver.stop(); lockedAppsObserver = null; }
+        if (powerProcWhitelistObserver != null) { powerProcWhitelistObserver.stop(); powerProcWhitelistObserver = null; }
         if (callback != null) {
             try { context.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(callback); }
             catch (RuntimeException ignored) { }
@@ -291,7 +541,7 @@ final class PushRuntime {
     static synchronized void configure(Context context) {
         stopMonitors(context);
         initialized = false; monitorError = null; pendingNetworkProbe = false;
-        SettingsGuard.invalidateLockedAppsCache();
+        clearPrivilegedPolicySignals();
         start(context);
         refresh(context);
     }

@@ -481,6 +481,189 @@ public class PushDashboardTest {
    in.runOnMainSync(activity::renderConnection);
   }
  }
+ @Test public void connectionCardRendersAndClearsOptionalFcmStabilityTelemetry() {
+  try {
+   in.runOnMainSync(() -> {
+    activity.selectTab(R.id.nav_connection);
+    TextView headline = activity.ui(R.id.statusHeadline);
+    TextView stability = activity.ui(R.id.stabilityText);
+    TextView evidence = activity.ui(R.id.evidenceText);
+    long now = android.os.SystemClock.elapsedRealtime();
+
+    GmsConnectionState.Stability withError = new GmsConnectionState.Stability("1:08:52", 16, 1087, "IO_FIN");
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, withError));
+    assertEquals(c.getString(R.string.gms_connected), headline.getText().toString());
+    assertTrue(evidence.getText().toString().contains(c.getString(R.string.direct_evidence)));
+    assertEquals(View.VISIBLE, stability.getVisibility());
+    assertTrue(c.getString(R.string.fcm_stability_24h_error, 16, "IO_FIN", 1087).contains("\n"));
+    assertEquals(
+        c.getString(R.string.fcm_session_uptime, "1:08:52") + "\n"
+            + c.getString(R.string.fcm_stability_24h_error, 16, "IO_FIN", 1087),
+        stability.getText().toString());
+
+    GmsConnectionState.Stability disconnectedStats = new GmsConnectionState.Stability("1:08:52", 3, 120, null);
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.DISCONNECTED, System.currentTimeMillis(), now, disconnectedStats));
+    assertEquals(c.getString(R.string.gms_disconnected), headline.getText().toString());
+    assertEquals(View.VISIBLE, stability.getVisibility());
+    assertEquals(c.getString(R.string.fcm_stability_24h, 3, 120), stability.getText().toString());
+
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now,
+        GmsConnectionState.Stability.NONE));
+    assertEquals(View.GONE, stability.getVisibility());
+    assertEquals("", stability.getText().toString());
+
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now - 15000, withError));
+    assertEquals(c.getString(R.string.connection_unknown), headline.getText().toString());
+    assertEquals(View.GONE, stability.getVisibility());
+
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.NOT_GRANTED, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, withError));
+    assertEquals(c.getString(R.string.connection_unknown), headline.getText().toString());
+    assertEquals(View.GONE, stability.getVisibility());
+   });
+  } finally {
+   in.runOnMainSync(activity::renderConnection);
+  }
+ }
+ @Test public void systemPolicyCardRendersCalibratedGmsFreezerProcWhitelistAndDeepDozeStates() {
+  PushRuntime.PolicySnapshot previousSnapshot = PushRuntime.policySnapshot;
+  try {
+   in.runOnMainSync(() -> {
+    activity.selectTab(R.id.nav_connection);
+    TextView gmsProcList = activity.ui(R.id.gmsProcListText);
+    TextView gmsFreezer = activity.ui(R.id.gmsFreezerText);
+    TextView gmsListHint = activity.ui(R.id.gmsListHint);
+    View deepDozeDivider = activity.ui(R.id.deepDozeDivider);
+    assertTrue(deepDozeDivider instanceof com.google.android.material.divider.MaterialDivider);
+    TextView deepDozeText = activity.ui(R.id.deepDozeText);
+    TextView deepDozeHint = activity.ui(R.id.deepDozeHint);
+    int bodyColor = com.google.android.material.color.MaterialColors.getColor(
+        gmsProcList, com.google.android.material.R.attr.colorOnSurfaceVariant);
+    int emphasisColor = com.google.android.material.color.MaterialColors.getColor(
+        gmsProcList, com.google.android.material.R.attr.colorOnSurface);
+
+    GreezerParser.Report activeFreezer = new GreezerParser.Report(12, 1_093_338L, true);
+    DeviceIdleParser.DeepDozeInfo hyperOsDoze = new DeviceIdleParser.DeepDozeInfo(
+        15_000L, 15_000L, 5_000L, 15_000L);
+    SystemPushPolicy frozenPolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, "com.example.other", Boolean.TRUE, Boolean.TRUE,
+        SystemPushPolicy.GMS_PERSISTENT_PROCESS, activeFreezer, hyperOsDoze);
+
+    activity.renderSystemPolicy(frozenPolicy);
+    assertEquals(View.VISIBLE, gmsProcList.getVisibility());
+    assertEquals(c.getString(R.string.gms_proc_whitelist_label, c.getString(R.string.gms_proc_legacy_only)),
+        gmsProcList.getText().toString());
+    assertEquals(bodyColor, gmsProcList.getCurrentTextColor());
+    assertEquals(View.VISIBLE, gmsFreezer.getVisibility());
+    assertEquals(c.getString(R.string.gms_freezer_count_max, 12,
+        c.getString(R.string.duration_minutes_seconds, 18, 13)),
+        gmsFreezer.getText().toString());
+    assertEquals(emphasisColor, gmsFreezer.getCurrentTextColor());
+    assertEquals(View.VISIBLE, gmsListHint.getVisibility());
+    assertEquals(c.getString(R.string.gms_freezer_active_hint), gmsListHint.getText().toString());
+    assertEquals(View.VISIBLE, deepDozeDivider.getVisibility());
+    assertEquals(View.VISIBLE, deepDozeText.getVisibility());
+    assertEquals(c.getString(R.string.deep_doze_shortened, c.getString(R.string.duration_seconds, 50)),
+        deepDozeText.getText().toString());
+    assertEquals(emphasisColor, deepDozeText.getCurrentTextColor());
+    assertEquals(View.VISIBLE, deepDozeHint.getVisibility());
+    assertEquals(c.getString(R.string.deep_doze_shortened_hint), deepDozeHint.getText().toString());
+
+    GreezerParser.Report zeroFreezer = new GreezerParser.Report(0, null, false);
+    DeviceIdleParser.DeepDozeInfo aospDoze = new DeviceIdleParser.DeepDozeInfo(
+        1_800_000L, 240_000L, 30_000L, 1_800_000L);
+    SystemPushPolicy standardPolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, "com.example.other", Boolean.TRUE, Boolean.TRUE,
+        SystemPushPolicy.GMS_PERSISTENT_PROCESS, zeroFreezer, aospDoze);
+    activity.renderSystemPolicy(standardPolicy);
+    assertEquals(View.VISIBLE, gmsFreezer.getVisibility());
+    assertEquals(c.getString(R.string.gms_freezer_none), gmsFreezer.getText().toString());
+    assertEquals(bodyColor, gmsFreezer.getCurrentTextColor());
+    assertEquals(View.VISIBLE, gmsListHint.getVisibility());
+    assertEquals(c.getString(R.string.gms_proc_legacy_hint), gmsListHint.getText().toString());
+    assertEquals(View.VISIBLE, deepDozeDivider.getVisibility());
+    assertEquals(View.VISIBLE, deepDozeText.getVisibility());
+    assertEquals(c.getString(R.string.deep_doze_standard, c.getString(R.string.duration_hours_minutes, 1, 4)),
+        deepDozeText.getText().toString());
+    assertEquals(bodyColor, deepDozeText.getCurrentTextColor());
+    assertEquals(View.GONE, deepDozeHint.getVisibility());
+
+    SystemPushPolicy countOnlyPolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, SystemPushPolicy.GMS_PACKAGE, Boolean.TRUE, Boolean.TRUE,
+        SystemPushPolicy.GMS_PACKAGE, new GreezerParser.Report(1, null, false), null);
+    activity.renderSystemPolicy(countOnlyPolicy);
+    assertEquals(c.getString(R.string.gms_proc_whitelist_label, c.getString(R.string.gms_proc_main_included)),
+        gmsProcList.getText().toString());
+    assertEquals(c.getString(R.string.gms_freezer_count, 1), gmsFreezer.getText().toString());
+    assertEquals(emphasisColor, gmsFreezer.getCurrentTextColor());
+    assertEquals(View.GONE, deepDozeDivider.getVisibility());
+    assertEquals(View.GONE, deepDozeText.getVisibility());
+    assertEquals(View.GONE, deepDozeHint.getVisibility());
+
+    SystemPushPolicy noGmsPolicy = SystemPushPolicy.evaluate(
+        Boolean.FALSE, SystemPushPolicy.GMS_PACKAGE, Boolean.TRUE, Boolean.TRUE,
+        SystemPushPolicy.GMS_PACKAGE, activeFreezer, hyperOsDoze);
+    activity.renderSystemPolicy(noGmsPolicy);
+    assertEquals(View.GONE, gmsProcList.getVisibility());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals(View.GONE, gmsListHint.getVisibility());
+    assertEquals(View.GONE, deepDozeDivider.getVisibility());
+    assertEquals(View.VISIBLE, deepDozeText.getVisibility());
+    assertEquals(View.VISIBLE, deepDozeHint.getVisibility());
+
+    assertFalse(DirectGmsAccess.isReady(c));
+    activity.renderConnection(new PushRuntime.PolicySnapshot(
+        new PushRuntime.AppPolicy(null, null), frozenPolicy, 1));
+    assertEquals(View.VISIBLE, gmsProcList.getVisibility());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals(View.GONE, deepDozeDivider.getVisibility());
+    assertEquals(View.GONE, deepDozeText.getVisibility());
+    assertEquals(View.GONE, deepDozeHint.getVisibility());
+    assertEquals(View.VISIBLE, gmsListHint.getVisibility());
+    assertEquals(c.getString(R.string.gms_proc_legacy_hint), gmsListHint.getText().toString());
+
+    SystemPushPolicy dumpSourcedFrozenPolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, "com.example.other", Boolean.TRUE, Boolean.TRUE,
+        SystemPushPolicy.GMS_PERSISTENT_PROCESS, true, activeFreezer, hyperOsDoze);
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+        new PushRuntime.AppPolicy(null, null), dumpSourcedFrozenPolicy, 2);
+    assertTrue(PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals());
+
+    activity.renderConnection();
+    assertFalse("Unauthorized renderConnection must strip privileged signals from live runtime snapshot",
+        PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals());
+    assertEquals(SystemPushPolicy.ProcWhitelistState.UNKNOWN,
+        PushRuntime.policySnapshot.systemPolicy().gmsProcWhitelist());
+    assertNull(PushRuntime.policySnapshot.systemPolicy().gmsFreezer());
+    assertNull(PushRuntime.policySnapshot.systemPolicy().deepDoze());
+    assertEquals(View.GONE, gmsProcList.getVisibility());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals(View.GONE, deepDozeDivider.getVisibility());
+    assertEquals(View.GONE, deepDozeText.getVisibility());
+    assertEquals(View.GONE, deepDozeHint.getVisibility());
+    assertEquals(View.VISIBLE, gmsListHint.getVisibility());
+    assertEquals(c.getString(R.string.gms_list_stock_hint), gmsListHint.getText().toString());
+
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+        new PushRuntime.AppPolicy(null, null), dumpSourcedFrozenPolicy, 3);
+    activity.refreshDiagnosticGrantState();
+    assertFalse("refreshDiagnosticGrantState without grant must clear privileged snapshot fields",
+        PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals());
+    assertEquals(SystemPushPolicy.ProcWhitelistState.UNKNOWN,
+        PushRuntime.policySnapshot.systemPolicy().gmsProcWhitelist());
+    assertFalse(PushRuntime.policySnapshot.systemPolicy().gmsProcWhitelistFromDump());
+    assertNull(PushRuntime.policySnapshot.systemPolicy().gmsFreezer());
+    assertNull(PushRuntime.policySnapshot.systemPolicy().deepDoze());
+   });
+  } finally {
+   PushRuntime.policySnapshot = previousSnapshot;
+   in.runOnMainSync(activity::renderConnection);
+  }
+ }
  @Test public void liveSystemPolicyRefreshMatchesPlatformEnvironment() {
   int targetRevision = PushRuntime.refresh(c);
   long deadline = android.os.SystemClock.elapsedRealtime() + 10_000L;

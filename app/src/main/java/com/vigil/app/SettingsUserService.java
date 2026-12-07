@@ -19,12 +19,19 @@ public final class SettingsUserService extends ISettingsService.Stub {
     }
 
     static EnhancedStatus.Result queryGcmState(int userId) {
+        return queryGcmDetailed(userId).result();
+    }
+
+    static GmsConnectionState.QueryResult queryGcmDetailed(int userId) {
         validate(userId);
         try {
-            return GmsConnectionState.parse(runBounded(262144, "/system/bin/dumpsys", "-t", "3", "activity",
+            return GmsConnectionState.parseDetailed(runBounded(262144, "/system/bin/dumpsys", "-t", "3", "activity",
                     "--user", Integer.toString(userId), "service", "com.google.android.gms/.gcm.GcmService"), userId);
-        } catch (CommandFailure e) { return e.result; }
-        catch (RuntimeException e) { return EnhancedStatus.Result.READ_FAILED; }
+        } catch (CommandFailure e) {
+            return new GmsConnectionState.QueryResult(e.result, GmsConnectionState.Stability.NONE);
+        } catch (RuntimeException e) {
+            return new GmsConnectionState.QueryResult(EnhancedStatus.Result.READ_FAILED, GmsConnectionState.Stability.NONE);
+        }
     }
 
     @Override public int runtimeBitness() { return android.os.Process.is64Bit() ? 64 : 32; }

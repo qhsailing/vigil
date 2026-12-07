@@ -1,39 +1,95 @@
 package com.vigil.app;
 
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Only current fields from one GMS service in the requested profile can give a verdict. */
 final class GmsConnectionState {
+    private static final Pattern SERVICE_HEADER = Pattern.compile("(?m)^SERVICE ");
     private static final Pattern SERVICE = Pattern.compile(
             "(?m)^SERVICE com\\.google\\.android\\.gms/(?:\\.|com\\.google\\.android\\.gms\\.)gcm\\.GcmService [0-9a-f]+ pid=([1-9][0-9]*) user=([0-9]+)\\s*$");
     private static final Pattern ENDPOINT = Pattern.compile("(?m)^\\s*connected=([^\\r\\n]+)$");
     private static final Pattern MANAGER = Pattern.compile(
             "(?m)^\\s*ReconnectManager (?:ON|OFF) (Connected|Disconnected|Connecting)\\s*$");
     private static final Pattern CLIENT = Pattern.compile("(?m)^\\s*Is client connected:\\s*(true|false)\\s*$");
+    private static final Pattern CONNECT_TIME_LINE = Pattern.compile("(?m)^[ \\t]*connectTime=([^\\r\\n]*)$");
+    private static final Pattern ACTIVE_CONNECT_TIME = Pattern.compile("^([0-9]{1,5}:[0-9]{2}(?::[0-9]{2})?)/00:00$");
+    private static final Pattern TABLE_SEPARATOR = Pattern.compile("^[|+=-][ \\t|+=-]*$");
+    private static final Pattern HOUR_CELL = Pattern.compile("^(?:\\d{4}-)?\\d{2}-\\d{2}[ \\t]+\\d{2}:\\d{2}$");
+    private static final Pattern HOUR_ROW_PREFIX = Pattern.compile("^\\s*(?:\\d{4}-)?\\d{2}-\\d{2}[ \\t]+\\d{2}:\\d{2}\\b");
+    private static final Pattern TIMESTAMPED_LOG_LINE = Pattern.compile("^(?:\\d{4}-)?\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}\\b.*");
+    private static final Pattern LATENCY_SECONDS = Pattern.compile("^(\\d+)s$");
+    private static final Pattern LATENCY_MILLIS = Pattern.compile("^(\\d+)ms$");
+    private static final Pattern ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.:/-]{1,64}$");
+
+    record Stability(
+            String sessionUptime,
+            Integer totalDrops24h,
+            Integer maxLatencySec24h,
+            String dominantError24h) {
+        static final Stability NONE = new Stability(null, null, null, null);
+
+        boolean hasAny() {
+            return sessionUptime != null || totalDrops24h != null;
+        }
+    }
+
+    record QueryResult(EnhancedStatus.Result result, Stability stability) {
+        QueryResult {
+            result = result == null ? EnhancedStatus.Result.READ_FAILED : result;
+            stability = stability == null ? Stability.NONE : stability;
+        }
+    }
 
     static EnhancedStatus.Result parse(String dump, int userId) {
-        EnhancedStatus.Result failure = CommandOutput.failure(dump);
-        if (failure != null) return failure;
-        if (dump == null || dump.length() > 262144) return EnhancedStatus.Result.NO_DATA;
-        if (dump.contains("No services match:") || dump.contains("pid=(not running)"))
-            return EnhancedStatus.Result.SERVICE_UNAVAILABLE;
-        if (dump.contains("DUMP TIMEOUT") || dump.contains("timed out")) return EnhancedStatus.Result.TIMEOUT;
-        if (dump.contains("Failure while dumping") || dump.contains("RemoteException"))
-            return EnhancedStatus.Result.READ_FAILED;
-        Matcher headers = Pattern.compile("(?m)^SERVICE ").matcher(dump);
-        if (!headers.find() || headers.find()) return EnhancedStatus.Result.FORMAT_UNSUPPORTED;
+        return parseDetailed(dump, userId).result();
+    }
+
+    static QueryResult parseDetailed(String dump, int userId) {
+        if (dump == null || dump.length() > 262144) return new QueryResult(EnhancedStatus.Result.NO_DATA, Stability.NONE);
+        EnhancedStatus.Result failure = detectCommandFailure(dump);
+        if (failure != null) return new QueryResult(failure, Stability.NONE);
+        Matcher headers = SERVICE_HEADER.matcher(dump);
+        if (!headers.find() || headers.find()) return new QueryResult(EnhancedStatus.Result.FORMAT_UNSUPPORTED, Stability.NONE);
         Matcher service = SERVICE.matcher(dump);
-        if (!service.find()) return EnhancedStatus.Result.FORMAT_UNSUPPORTED;
-        if (!Integer.toString(userId).equals(service.group(2))) return EnhancedStatus.Result.FORMAT_UNSUPPORTED;
+        if (!service.find()) return new QueryResult(EnhancedStatus.Result.FORMAT_UNSUPPORTED, Stability.NONE);
+        if (!Integer.toString(userId).equals(service.group(2)))
+            return new QueryResult(EnhancedStatus.Result.FORMAT_UNSUPPORTED, Stability.NONE);
         int start = service.end();
+        String serviceBody = dump.substring(start);
         // Another service/profile must never supply the state for this application.
-        if (service.find() || Pattern.compile("(?m)^SERVICE ").matcher(dump.substring(start)).find())
-            return EnhancedStatus.Result.FORMAT_UNSUPPORTED;
-        String current = dump.substring(start);
+        if (service.find() || SERVICE_HEADER.matcher(serviceBody).find())
+            return new QueryResult(EnhancedStatus.Result.FORMAT_UNSUPPORTED, Stability.NONE);
+        String current = serviceBody;
         int end = current.indexOf("Apps supporting client queue:");
+        int diagStart = findEnhancedDiagnosticsHeadingOffset(current);
+        if (diagStart >= 0 && (end < 0 || diagStart < end)) {
+            end = diagStart;
+        }
         if (end >= 0) current = current.substring(0, end);
-        if (!current.matches("(?s)^\\s*Client:.*")) return EnhancedStatus.Result.FORMAT_UNSUPPORTED;
+        if (!current.matches("(?s)^\\s*Client:.*"))
+            return new QueryResult(EnhancedStatus.Result.FORMAT_UNSUPPORTED, Stability.NONE);
+
+        EnhancedStatus.Result verdict = parseCurrentVerdict(current);
+        if (verdict != EnhancedStatus.Result.CONNECTED && verdict != EnhancedStatus.Result.DISCONNECTED) {
+            return new QueryResult(verdict, Stability.NONE);
+        }
+
+        // Optional stability telemetry must never alter or downgrade a valid live verdict.
+        String sessionUptime = verdict == EnhancedStatus.Result.CONNECTED ? parseSessionUptime(current) : null;
+        TableSummary summary = parseEnhancedDiagnosticsTable(serviceBody);
+        Stability stability = summary == null
+                ? (sessionUptime == null ? Stability.NONE : new Stability(sessionUptime, null, null, null))
+                : new Stability(sessionUptime, summary.totalDrops, summary.maxLatencySec, summary.dominantError);
+        return new QueryResult(verdict, stability);
+    }
+
+    private static EnhancedStatus.Result parseCurrentVerdict(String current) {
         Matcher client = CLIENT.matcher(current);
         if (client.find()) {
             boolean live = Boolean.parseBoolean(client.group(1));
@@ -60,6 +116,286 @@ final class GmsConnectionState {
             return EnhancedStatus.Result.DISCONNECTED;
         return EnhancedStatus.Result.FORMAT_UNSUPPORTED;
     }
+
+    private static String parseSessionUptime(String current) {
+        Matcher line = CONNECT_TIME_LINE.matcher(current);
+        if (!line.find()) return null;
+        String raw = line.group(1).trim();
+        if (line.find()) return null; // Reject duplicate connectTime lines.
+        Matcher active = ACTIVE_CONNECT_TIME.matcher(raw);
+        return active.matches() ? active.group(1) : null;
+    }
+
+    private static final class TableSummary {
+        final int totalDrops;
+        final int maxLatencySec;
+        final String dominantError;
+
+        TableSummary(int totalDrops, int maxLatencySec, String dominantError) {
+            this.totalDrops = totalDrops;
+            this.maxLatencySec = maxLatencySec;
+            this.dominantError = dominantError;
+        }
+    }
+
+    private static final class ErrorAccumulator {
+        long dropsWeight;
+        int lastRowIndex;
+    }
+
+    private static TableSummary parseEnhancedDiagnosticsTable(String serviceBody) {
+        String[] lines = serviceBody.split("\\r?\\n", -1);
+        int headingIndex = -1;
+        for (int i = 0; i < lines.length; i++) {
+            if (isEnhancedDiagnosticsHeading(lines[i])) {
+                headingIndex = i;
+                break;
+            }
+        }
+        if (headingIndex < 0) return null;
+
+        int headerIndex = -1;
+        for (int i = headingIndex + 1; i < lines.length && i <= headingIndex + 5; i++) {
+            String trimmed = lines[i].trim();
+            if (trimmed.isEmpty()) continue;
+            if (trimmed.contains("|")) {
+                headerIndex = i;
+                break;
+            }
+            if (TABLE_SEPARATOR.matcher(trimmed).matches()) continue;
+            break;
+        }
+        if (headerIndex < 0) return null;
+
+        String[] headerParts = lines[headerIndex].split("\\|", -1);
+        if (headerParts.length < 3 || !headerParts[0].trim().startsWith("Hour")) return null;
+
+        int dropsIdx = -1;
+        int maxLatIdx = -1;
+        int errorIdx = -1;
+        for (int col = 1; col < headerParts.length; col++) {
+            String name = headerParts[col].trim();
+            if ("Drops".equals(name)) {
+                if (dropsIdx >= 0) return null;
+                dropsIdx = col;
+            } else if ("MaxLat".equals(name)) {
+                if (maxLatIdx >= 0) return null;
+                maxLatIdx = col;
+            } else if ("Primary Error".equals(name)) {
+                if (errorIdx >= 0) return null;
+                errorIdx = col;
+            }
+        }
+        if (dropsIdx < 0 || maxLatIdx < 0) return null;
+
+        long totalDrops = 0L;
+        int maxLatencySec = 0;
+        int rowCount = 0;
+        Set<String> seenHours = new HashSet<>();
+        Map<String, ErrorAccumulator> errorWeights = new LinkedHashMap<>();
+
+        for (int i = headerIndex + 1; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            if (trimmed.isEmpty()) {
+                if (rowCount > 0) break;
+                continue;
+            }
+            if (TABLE_SEPARATOR.matcher(trimmed).matches()) {
+                if (rowCount > 0) break;
+                continue;
+            }
+            if (!trimmed.contains("|")) {
+                if (HOUR_ROW_PREFIX.matcher(lines[i]).find()) {
+                    return null;
+                }
+                if (rowCount > 0) break;
+                return null;
+            }
+
+            String[] parts = lines[i].split("\\|", -1);
+            if (parts.length != headerParts.length) return null;
+
+            String hourCell = parts[0].trim();
+            if (!HOUR_CELL.matcher(hourCell).matches()) return null;
+            if (!seenHours.add(hourCell.replaceAll("[ \\t]+", " "))) return null;
+
+            Long drops = parseNonNegativeLong(parts[dropsIdx].trim());
+            if (drops == null) return null;
+
+            Integer latSec = parseLatencySeconds(parts[maxLatIdx].trim());
+            if (latSec == null) return null;
+
+            totalDrops = saturatingAdd(totalDrops, drops);
+            if (latSec > maxLatencySec) maxLatencySec = latSec;
+
+            if (errorIdx >= 0 && drops > 0L) {
+                String err = parts[errorIdx].trim();
+                if (!isPlaceholderError(err) && ERROR_CODE.matcher(err).matches()) {
+                    ErrorAccumulator acc = errorWeights.get(err);
+                    if (acc == null) {
+                        acc = new ErrorAccumulator();
+                        errorWeights.put(err, acc);
+                    }
+                    acc.dropsWeight = saturatingAdd(acc.dropsWeight, drops);
+                    acc.lastRowIndex = rowCount;
+                }
+            }
+            rowCount++;
+        }
+
+        if (rowCount == 0) return null;
+
+        String dominantError = null;
+        if (totalDrops > 0L) {
+            long bestWeight = -1L;
+            int bestLastRow = -1;
+            for (Map.Entry<String, ErrorAccumulator> entry : errorWeights.entrySet()) {
+                ErrorAccumulator acc = entry.getValue();
+                if (acc.dropsWeight > bestWeight
+                        || (acc.dropsWeight == bestWeight && acc.lastRowIndex > bestLastRow)) {
+                    bestWeight = acc.dropsWeight;
+                    bestLastRow = acc.lastRowIndex;
+                    dominantError = entry.getKey();
+                }
+            }
+        }
+        int clampedDrops = (int) Math.min(Integer.MAX_VALUE, totalDrops);
+        return new TableSummary(clampedDrops, maxLatencySec, dominantError);
+    }
+
+    private static EnhancedStatus.Result detectCommandFailure(String dump) {
+        if (!SERVICE_HEADER.matcher(dump).find()) {
+            EnhancedStatus.Result cmdFailure = CommandOutput.failure(dump);
+            if (cmdFailure != null) return cmdFailure;
+            if (dump.contains("No services match:") || dump.contains("pid=(not running)"))
+                return EnhancedStatus.Result.SERVICE_UNAVAILABLE;
+            String lowerDump = dump.toLowerCase(Locale.ROOT);
+            if (dump.contains("DUMP TIMEOUT") || lowerDump.contains("timed out"))
+                return EnhancedStatus.Result.TIMEOUT;
+            if (dump.contains("Failure while dumping") || dump.contains("RemoteException"))
+                return EnhancedStatus.Result.READ_FAILED;
+            return null;
+        }
+        boolean seenServiceHeader = false;
+        String[] lines = dump.split("\\r?\\n", -1);
+        for (String rawLine : lines) {
+            String trimmed = rawLine.trim();
+            if (trimmed.isEmpty()) continue;
+            if (!seenServiceHeader) {
+                if (rawLine.startsWith("SERVICE ")) {
+                    seenServiceHeader = true;
+                    if (rawLine.contains("pid=(not running)")) {
+                        return EnhancedStatus.Result.SERVICE_UNAVAILABLE;
+                    }
+                    continue;
+                }
+                EnhancedStatus.Result preFailure = CommandOutput.failure(trimmed);
+                if (preFailure != null) return preFailure;
+            }
+            if (trimmed.contains("***") && trimmed.contains("DUMP TIMEOUT")) {
+                return EnhancedStatus.Result.TIMEOUT;
+            }
+            if (trimmed.contains("|") || TIMESTAMPED_LOG_LINE.matcher(trimmed).matches()) {
+                continue;
+            }
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("permission denial")
+                    || lower.startsWith("permission denied")
+                    || lower.startsWith("securityexception")
+                    || lower.startsWith("java.lang.securityexception")
+                    || lower.startsWith("operation not permitted")) {
+                return EnhancedStatus.Result.SYSTEM_RESTRICTED;
+            }
+            if (lower.startsWith("no services match:")
+                    || (rawLine.startsWith("SERVICE ") && lower.contains("pid=(not running)"))) {
+                return EnhancedStatus.Result.SERVICE_UNAVAILABLE;
+            }
+            if (trimmed.contains("DUMP TIMEOUT")
+                    || lower.startsWith("timed out")
+                    || lower.startsWith("dump timed out")
+                    || lower.startsWith("service dump timed out")) {
+                return EnhancedStatus.Result.TIMEOUT;
+            }
+            if (lower.startsWith("failure while dumping")
+                    || lower.startsWith("error dumping service")
+                    || lower.startsWith("remoteexception")
+                    || lower.startsWith("android.os.remoteexception")
+                    || lower.startsWith("deadobjectexception")
+                    || lower.startsWith("android.os.deadobjectexception")) {
+                return EnhancedStatus.Result.READ_FAILED;
+            }
+        }
+        return null;
+    }
+
+    private static int findEnhancedDiagnosticsHeadingOffset(String text) {
+        int lineStart = 0;
+        int len = text.length();
+        while (lineStart <= len) {
+            int nl = text.indexOf('\n', lineStart);
+            int lineEnd = nl >= 0 ? nl : len;
+            int trimCr = (lineEnd > lineStart && text.charAt(lineEnd - 1) == '\r') ? lineEnd - 1 : lineEnd;
+            if (isEnhancedDiagnosticsHeading(text.substring(lineStart, trimCr))) {
+                return lineStart;
+            }
+            if (nl < 0) break;
+            lineStart = nl + 1;
+        }
+        return -1;
+    }
+
+    private static boolean isEnhancedDiagnosticsHeading(String line) {
+        String s = line.trim();
+        int start = 0;
+        int end = s.length();
+        while (start < end && (s.charAt(start) == '=' || s.charAt(start) == '-' || s.charAt(start) == ' ' || s.charAt(start) == '\t')) {
+            start++;
+        }
+        while (end > start && (s.charAt(end - 1) == '=' || s.charAt(end - 1) == '-' || s.charAt(end - 1) == ' ' || s.charAt(end - 1) == '\t')) {
+            end--;
+        }
+        if (start >= end) return false;
+        return s.substring(start, end).startsWith("Enhanced GcmService Diagnostics");
+    }
+
+    private static Long parseNonNegativeLong(String raw) {
+        if (raw.isEmpty()) return null;
+        try {
+            long value = Long.parseLong(raw);
+            return value >= 0L ? value : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static Integer parseLatencySeconds(String raw) {
+        if (raw.isEmpty() || "-".equals(raw)) return 0;
+        String lower = raw.toLowerCase(Locale.ROOT);
+        if ("none".equals(lower) || "n/a".equals(lower)) return 0;
+        Matcher sec = LATENCY_SECONDS.matcher(raw);
+        if (sec.matches()) {
+            Long parsed = parseNonNegativeLong(sec.group(1));
+            return parsed == null ? null : (int) Math.min(Integer.MAX_VALUE, parsed);
+        }
+        Matcher ms = LATENCY_MILLIS.matcher(raw);
+        if (ms.matches()) {
+            Long parsed = parseNonNegativeLong(ms.group(1));
+            return parsed == null ? null : (int) Math.min(Integer.MAX_VALUE, parsed / 1000L);
+        }
+        return null;
+    }
+
+    private static boolean isPlaceholderError(String err) {
+        if (err.isEmpty() || "-".equals(err)) return true;
+        String lower = err.toLowerCase(Locale.ROOT);
+        return "none".equals(lower) || "n/a".equals(lower) || "null".equals(lower);
+    }
+
+    private static long saturatingAdd(long a, long b) {
+        if (Long.MAX_VALUE - a < b) return Long.MAX_VALUE;
+        return a + b;
+    }
+
     private static boolean isServer(String peer) {
         return peer != null && peer.matches("(?:mtalk|alt[1-8]-mtalk)\\.google\\.com/[^,\\s]+,port=(?:5228|5229|5230|443)");
     }

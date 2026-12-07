@@ -96,4 +96,29 @@ public class EnhancedStatusTest {
         assertEquals(EnhancedStatus.Result.STALE, value.currentResult(16000));
         assertEquals(EnhancedStatus.Result.STALE, value.currentResult(999));
     }
+
+    @Test public void refreshRetainsFreshStabilityAndExpiresWithMonotonicClock() {
+        EnhancedStatus state = new EnhancedStatus();
+        state.access(EnhancedStatus.Access.READY);
+        GmsConnectionState.Stability telemetry = new GmsConnectionState.Stability("1:08:52", 16, 1087, "IO_FIN");
+        assertTrue(state.finish(state.begin(), EnhancedStatus.Result.CONNECTED, telemetry, 42, 1000));
+        state.begin();
+        EnhancedStatus.Snapshot duringRefresh = state.access(EnhancedStatus.Access.READY);
+        assertEquals(telemetry, duringRefresh.currentStability(15999));
+        assertEquals(GmsConnectionState.Stability.NONE, duringRefresh.currentStability(16000));
+    }
+
+    @Test public void revokingGrantOrInvalidatingClearsStabilityImmediately() {
+        EnhancedStatus state = new EnhancedStatus();
+        state.access(EnhancedStatus.Access.READY);
+        GmsConnectionState.Stability telemetry = new GmsConnectionState.Stability("18:56", 3, 268, "IO_FIN");
+        assertTrue(state.finish(state.begin(), EnhancedStatus.Result.CONNECTED, telemetry, 42, 1000));
+
+        state.invalidate();
+        assertEquals(GmsConnectionState.Stability.NONE, state.access(EnhancedStatus.Access.READY).currentStability(1001));
+
+        assertTrue(state.finish(state.begin(), EnhancedStatus.Result.CONNECTED, telemetry, 43, 2000));
+        EnhancedStatus.Snapshot revoked = state.access(EnhancedStatus.Access.NOT_GRANTED);
+        assertEquals(GmsConnectionState.Stability.NONE, revoked.currentStability(2001));
+    }
 }

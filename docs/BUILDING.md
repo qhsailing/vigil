@@ -29,8 +29,8 @@ Keep a private, backed-up JKS/PKCS12 keystore. Never commit or attach the keysto
 For GitHub Actions, configure repository Actions secrets with the last three variable names and `FCMGUARD_KEYSTORE_BASE64` (base64 of the same private keystore). Once **Android checks** pass for the exact source commit, dispatch **Signed APK release** (`release.yml`) using one of three channels:
 
 - `preview` (default): runs from `main` or a verified feature/PR branch and uploads a 7-day `Vigil-preview-<version>-<sha>` Actions artifact signed with the release certificate (no Git tag or GitHub Release). Keeping `versionCode` equal to the current stable release allows in-place testing on a daily-driver phone while still permitting an in-place reinstall back to the current stable APK without uninstalling.
-- `prerelease`: requires a pre-release suffix in `versionName` (such as `1.2.0-rc.1`, with an incremented `versionCode`) and publishes a GitHub **Pre-release**. Stable users checking for updates via `/releases/latest` remain unaffected, and RC testers upgrade cleanly once the final `1.2.0` release is published.
-- `stable`: runs exclusively from `main` with a final `versionName` (no pre-release suffix) and publishes the official **Latest** GitHub Release.
+- `prerelease`: requires a pre-release suffix in `versionName` (such as `1.2.0-beta.1` for wider opt-in testing or `1.2.0-rc.1` for release-candidate sign-off, with an incremented `versionCode` for each tag) and publishes a GitHub **Pre-release**. Stable users checking for updates via `/releases/latest` remain unaffected, and Beta/RC testers follow standard SemVer ordering (`beta` → `rc` → final) and upgrade cleanly once the final `1.2.0` release is published with a higher `versionCode`.
+- `stable`: runs exclusively from `main` with a final `versionName` (no pre-release suffix) and a `versionCode` higher than any preceding `beta`/`rc` release, publishing the official **Latest** GitHub Release.
 
 In all modes, the workflow verifies that the APK uses the release certificate, is non-debuggable, and embeds that exact commit SHA.
 
