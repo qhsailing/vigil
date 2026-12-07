@@ -9,7 +9,13 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-from _smoke_common import dump_ui_nodes, run_adb, tap_node
+from _smoke_common import (
+    dump_ui_nodes,
+    has_allowed_evidence,
+    has_valid_direct_source,
+    run_adb,
+    tap_node,
+)
 
 PACKAGE = 'com.vigil.app'
 MANAGER = 'moe.shizuku.privileged.api'
@@ -199,15 +205,38 @@ try:
     time.sleep(16)
     current = switch_tab('nav_connection')
     for _ in range(3):
-        if find_node(current, PACKAGE+':id/statusHeadline') is not None:
+        if (find_node(current, PACKAGE+':id/statusHeadline') is not None
+                and find_node(current, PACKAGE+':id/connectionSource') is not None
+                and find_node(current, PACKAGE+':id/diagBtn') is not None):
             break
-        swipe(False)
+        if find_node(current, PACKAGE+':id/statusHeadline') is None:
+            swipe(False)
+        else:
+            adb('shell', 'input', 'swipe', str(width//2), str(height*60//100),
+                str(width//2), str(height*50//100), '300')
         current = nodes()
     deadline = time.monotonic()+45
     while time.monotonic() < deadline:
         current = nodes()
-        if (any(n.get('text') == 'FCM connection: Connected' for n in current) and
-                any('Read source: app diagnostic permissions' in n.get('text','') for n in current)):
+        headline_node = find_node(current, PACKAGE+':id/statusHeadline')
+        source_node = find_node(current, PACKAGE+':id/connectionSource')
+        evidence_node = find_node(current, PACKAGE+':id/evidenceText')
+        diag_node = find_node(current, PACKAGE+':id/diagBtn')
+        if headline_node is None:
+            swipe(False)
+            time.sleep(0.5)
+            continue
+        if source_node is None or diag_node is None:
+            adb('shell', 'input', 'swipe', str(width//2), str(height*60//100),
+                str(width//2), str(height*50//100), '300')
+            time.sleep(0.5)
+            continue
+        headline = headline_node.get('text', '')
+        source = source_node.get('text', '')
+        evidence = evidence_node.get('text', '') if evidence_node is not None else ''
+        if (headline == 'FCM connection: Connected'
+                and has_valid_direct_source(source, 'Connected')
+                and has_allowed_evidence(evidence)):
             break
         time.sleep(1)
     else:

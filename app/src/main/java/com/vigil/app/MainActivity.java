@@ -803,47 +803,49 @@ public class MainActivity extends AppCompatActivity {
         set(R.id.statusHeadline, getString(current == EnhancedStatus.Result.CONNECTED ? R.string.gms_connected :
                 current == EnhancedStatus.Result.DISCONNECTED ? R.string.gms_disconnected : R.string.connection_unknown));
         TextView sourceView = ui(R.id.connectionSource);
-        if (status.access == EnhancedStatus.Access.READY && status.checkedAt > 0) {
-            sourceView.setText(getString(R.string.enhanced_checked_at, time(status.checkedAt)));
-            sourceView.setVisibility(View.VISIBLE);
-        } else if (status.access != EnhancedStatus.Access.READY) {
+        if (status.access == EnhancedStatus.Access.READY) {
+            List<String> liveLines = new ArrayList<>();
+            if (status.checkedAt > 0) {
+                liveLines.add(getString(R.string.enhanced_checked_at, time(status.checkedAt)));
+            }
+            if (current == EnhancedStatus.Result.CONNECTED && stability.sessionUptime() != null) {
+                liveLines.add(getString(R.string.fcm_session_uptime, stability.sessionUptime()));
+            }
+            if (liveLines.isEmpty()) {
+                sourceView.setText("");
+                sourceView.setVisibility(View.GONE);
+            } else {
+                sourceView.setText(TextUtils.join("\n", liveLines));
+                sourceView.setVisibility(View.VISIBLE);
+            }
+        } else {
             sourceView.setText(R.string.connection_access_hint);
             sourceView.setVisibility(View.VISIBLE);
-        } else {
-            sourceView.setText("");
-            sourceView.setVisibility(View.GONE);
         }
-        List<String> stabilityLines = new ArrayList<>();
-        if (current == EnhancedStatus.Result.CONNECTED && stability.sessionUptime() != null) {
-            stabilityLines.add(getString(R.string.fcm_session_uptime, stability.sessionUptime()));
-        }
+        // Spacing rule inside the top connection card: 12dp between distinct sections, 6dp within the same status group.
+        TextView stabilityView = ui(R.id.stabilityText);
         if (stability.totalDrops24h() != null && stability.maxLatencySec24h() != null) {
             String maxLatencyText = formatCompactDuration(
                     Math.max(0L, (long) stability.maxLatencySec24h()) * 1000L);
             if (stability.totalDrops24h() > 0 && stability.dominantError24h() != null) {
-                stabilityLines.add(getString(R.string.fcm_stability_24h_error,
+                stabilityView.setText(getString(R.string.fcm_stability_24h_error,
                         stability.totalDrops24h(),
                         formatDisconnectReason(stability.dominantError24h()),
                         maxLatencyText));
             } else {
-                stabilityLines.add(getString(R.string.fcm_stability_24h,
+                stabilityView.setText(getString(R.string.fcm_stability_24h,
                         stability.totalDrops24h(), maxLatencyText));
             }
-        }
-        TextView stabilityView = ui(R.id.stabilityText);
-        if (stabilityLines.isEmpty()) {
+            setTopMarginDp(stabilityView, sourceView.getVisibility() == View.VISIBLE ? 12 : 6);
+            stabilityView.setVisibility(View.VISIBLE);
+        } else {
             stabilityView.setText("");
             stabilityView.setVisibility(View.GONE);
-        } else {
-            stabilityView.setText(TextUtils.join("\n", stabilityLines));
-            stabilityView.setVisibility(View.VISIBLE);
         }
+        // Only surface non-verdict read states (loading, stale, or read failures) and observer warnings.
         List<String> evidenceLines = new ArrayList<>();
-        if (status.access == EnhancedStatus.Access.READY) {
-            evidenceLines.add(getString(R.string.direct_evidence));
-            if (!verdict) {
-                evidenceLines.add(getString(resultLabel(current)));
-            }
+        if (status.access == EnhancedStatus.Access.READY && !verdict) {
+            evidenceLines.add(getString(resultLabel(current)));
         }
         if (PushRuntime.monitorError != null) {
             evidenceLines.add(getString(R.string.diagnostic_observer_unavailable));
@@ -853,6 +855,9 @@ public class MainActivity extends AppCompatActivity {
             evidenceView.setText("");
             evidenceView.setVisibility(View.GONE);
         } else {
+            boolean separateSection = stabilityView.getVisibility() == View.VISIBLE
+                    || (verdict && sourceView.getVisibility() == View.VISIBLE);
+            setTopMarginDp(evidenceView, separateSection ? 12 : 6);
             evidenceView.setText(TextUtils.join("\n", evidenceLines));
             evidenceView.setVisibility(View.VISIBLE);
         }
@@ -1504,6 +1509,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private int dp(int n) { return (int) (n * getResources().getDisplayMetrics().density + .5f); }
+    private void setTopMarginDp(View view, int marginDp) {
+        ViewGroup.LayoutParams raw = view.getLayoutParams();
+        if (raw instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) raw;
+            int px = dp(marginDp);
+            if (lp.topMargin != px) {
+                lp.topMargin = px;
+                view.setLayoutParams(lp);
+            }
+        }
+    }
     private void message(String message) {
         Snackbar snackbar = Snackbar.make(ui(R.id.root), message, Snackbar.LENGTH_LONG);
         View nav = ui(R.id.bottomNav);

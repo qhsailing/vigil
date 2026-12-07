@@ -91,10 +91,10 @@
     <string name="enhanced_timeout">读取 FCM 状态超时</string>
     <string name="enhanced_read_failed">无法读取 FCM 状态</string>
     <string name="enhanced_no_data">未取得 FCM 状态数据</string>
-    <string name="enhanced_checked_at">FCM 检查时间：%1$s</string>
-    <string name="fcm_session_uptime">当前连接时长：%1$s</string>
-    <string name="fcm_stability_24h">近 24 小时断连：%1$d 次\n最大延迟：%2$s</string>
-    <string name="fcm_stability_24h_error">近 24 小时断连：%1$d 次\n最大延迟：%3$s\n主要原因：%2$s</string>
+    <string name="enhanced_checked_at">上次检查：%1$s</string>
+    <string name="fcm_session_uptime">持续在线：%1$s</string>
+    <string name="fcm_stability_24h">近 24 小时统计：\n断连 %1$d 次\n推送最长延迟 %2$s</string>
+    <string name="fcm_stability_24h_error">近 24 小时统计：\n断连 %1$d 次\n推送最长延迟 %3$s\n主要断连原因：%2$s</string>
     <string name="fcm_error_connection_closed">网络或对端关闭连接</string>
     <string name="fcm_error_connection_reset">连接被网络重置</string>
     <string name="fcm_error_connect_failed">建立连接失败</string>
@@ -123,7 +123,6 @@
     <string name="direct_grant_ready_restricted_warning">已就绪 · 受限设置未放行，系统巡检可能会收回权限</string>
     <string name="direct_grant_missing">未授权 · 通过 Shizuku 或电脑 ADB 授权一次即可自动检测</string>
     <string name="direct_grant_missing_no_shizuku">未授权 · 未检测到 Shizuku，可通过电脑 ADB 授权一次，或先安装 Shizuku</string>
-    <string name="direct_evidence">读取来源：应用自身诊断权限</string>
     <string name="adb_grant_title">通过电脑 ADB 授权</string>
     <string name="adb_grant_guide">无需安装 Shizuku。将手机连接电脑并开启 USB 调试，在终端执行以下命令。授权后即可关闭调试，重启或同签名更新后通常保留。</string>
     <string name="adb_grant_copy">复制命令</string>

@@ -470,73 +470,136 @@ public class PushDashboardTest {
   }
  }
  @Test public void connectionCardRendersAndClearsOptionalFcmStabilityTelemetry() {
+  String previousMonitorError = PushRuntime.monitorError;
   try {
    in.runOnMainSync(() -> {
+    PushRuntime.monitorError = null;
     activity.selectTab(R.id.nav_connection);
     TextView headline = activity.ui(R.id.statusHeadline);
+    TextView source = activity.ui(R.id.connectionSource);
     TextView stability = activity.ui(R.id.stabilityText);
     TextView evidence = activity.ui(R.id.evidenceText);
+    long checkedAt = 1_700_000_000_000L;
+    String expectedChecked = c.getString(
+        R.string.enhanced_checked_at,
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+            .format(new Date(checkedAt)));
     long now = android.os.SystemClock.elapsedRealtime();
+    int expectedGap12Px = (int) (12 * activity.getResources().getDisplayMetrics().density + 0.5f);
+    int expectedGap6Px = (int) (6 * activity.getResources().getDisplayMetrics().density + 0.5f);
 
     String subMinute = c.getString(R.string.duration_seconds, 45);
     String closedReason = c.getString(R.string.fcm_error_connection_closed);
     GmsConnectionState.Stability shortLatency = new GmsConnectionState.Stability("0:12:00", 2, 45, "IO_FIN");
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
-        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, shortLatency));
-    assertEquals(
-        c.getString(R.string.fcm_session_uptime, "0:12:00") + "\n"
-            + c.getString(R.string.fcm_stability_24h_error, 2, closedReason, subMinute),
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, checkedAt, now, shortLatency));
+    assertEquals(View.VISIBLE, source.getVisibility());
+    assertEquals(expectedChecked + "\n" + c.getString(R.string.fcm_session_uptime, "0:12:00"),
+        source.getText().toString());
+    assertEquals(View.VISIBLE, stability.getVisibility());
+    assertEquals(c.getString(R.string.fcm_stability_24h_error, 2, closedReason, subMinute),
         stability.getText().toString());
+    assertEquals(expectedGap12Px, ((android.view.ViewGroup.MarginLayoutParams) stability.getLayoutParams()).topMargin);
+    assertEquals(View.GONE, evidence.getVisibility());
+    assertEquals("", evidence.getText().toString());
 
     String minSec = c.getString(R.string.duration_minutes_seconds, 18, 7);
     String heartbeatReason = c.getString(R.string.fcm_error_heartbeat_timeout);
     GmsConnectionState.Stability withError = new GmsConnectionState.Stability("1:08:52", 16, 1087, "HEARTBEAT_ACK_TIMEOUT");
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
-        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, withError));
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, checkedAt, now, withError));
     assertEquals(c.getString(R.string.gms_connected), headline.getText().toString());
-    assertTrue(evidence.getText().toString().contains(c.getString(R.string.direct_evidence)));
+    assertEquals(expectedChecked + "\n" + c.getString(R.string.fcm_session_uptime, "1:08:52"),
+        source.getText().toString());
+    assertEquals(View.GONE, evidence.getVisibility());
+    assertEquals("", evidence.getText().toString());
     assertEquals(View.VISIBLE, stability.getVisibility());
     assertTrue(c.getString(R.string.fcm_stability_24h_error, 16, heartbeatReason, minSec).contains("\n"));
-    assertEquals(
-        c.getString(R.string.fcm_session_uptime, "1:08:52") + "\n"
-            + c.getString(R.string.fcm_stability_24h_error, 16, heartbeatReason, minSec),
+    assertEquals(c.getString(R.string.fcm_stability_24h_error, 16, heartbeatReason, minSec),
         stability.getText().toString());
 
     String multiHour = c.getString(R.string.duration_hours_minutes, 10, 49);
     GmsConnectionState.Stability largeLatency = new GmsConnectionState.Stability("24:15", 180, 38955, "CUSTOM_GMS_CODE");
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
-        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, largeLatency));
-    assertEquals(
-        c.getString(R.string.fcm_session_uptime, "24:15") + "\n"
-            + c.getString(R.string.fcm_stability_24h_error, 180, "CUSTOM_GMS_CODE", multiHour),
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, checkedAt, now, largeLatency));
+    assertEquals(expectedChecked + "\n" + c.getString(R.string.fcm_session_uptime, "24:15"),
+        source.getText().toString());
+    assertEquals(c.getString(R.string.fcm_stability_24h_error, 180, "CUSTOM_GMS_CODE", multiHour),
         stability.getText().toString());
+
+    String zeroDropDelay = c.getString(R.string.duration_minutes_seconds, 27, 41);
+    GmsConnectionState.Stability zeroDropStats = new GmsConnectionState.Stability("2:10:18", 0, 1661, null);
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, checkedAt, now, zeroDropStats));
+    assertEquals(expectedChecked + "\n" + c.getString(R.string.fcm_session_uptime, "2:10:18"),
+        source.getText().toString());
+    assertEquals(c.getString(R.string.fcm_stability_24h, 0, zeroDropDelay), stability.getText().toString());
+    assertEquals(View.GONE, evidence.getVisibility());
+
+    GmsConnectionState.Stability uptimeOnly = new GmsConnectionState.Stability("0:45:00", null, null, null);
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, checkedAt, now, uptimeOnly));
+    assertEquals(expectedChecked + "\n" + c.getString(R.string.fcm_session_uptime, "0:45:00"),
+        source.getText().toString());
+    assertEquals(View.GONE, stability.getVisibility());
+    assertEquals(View.GONE, evidence.getVisibility());
 
     String twoMinutes = c.getString(R.string.duration_minutes, 2);
     GmsConnectionState.Stability disconnectedStats = new GmsConnectionState.Stability("1:08:52", 3, 120, null);
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
-        EnhancedStatus.Access.READY, EnhancedStatus.Result.DISCONNECTED, System.currentTimeMillis(), now, disconnectedStats));
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.DISCONNECTED, checkedAt, now, disconnectedStats));
     assertEquals(c.getString(R.string.gms_disconnected), headline.getText().toString());
+    assertEquals(expectedChecked, source.getText().toString());
     assertEquals(View.VISIBLE, stability.getVisibility());
     assertEquals(c.getString(R.string.fcm_stability_24h, 3, twoMinutes), stability.getText().toString());
+    assertEquals(View.GONE, evidence.getVisibility());
+
+    PushRuntime.monitorError = "observer-unavailable";
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, checkedAt, now, zeroDropStats));
+    assertEquals(View.VISIBLE, evidence.getVisibility());
+    assertEquals(c.getString(R.string.diagnostic_observer_unavailable), evidence.getText().toString());
+    assertEquals(expectedGap12Px, ((android.view.ViewGroup.MarginLayoutParams) evidence.getLayoutParams()).topMargin);
+    PushRuntime.monitorError = null;
 
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
-        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now,
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, checkedAt, now,
         GmsConnectionState.Stability.NONE));
+    assertEquals(expectedChecked, source.getText().toString());
     assertEquals(View.GONE, stability.getVisibility());
     assertEquals("", stability.getText().toString());
+    assertEquals(View.GONE, evidence.getVisibility());
 
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
-        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now - 15000, withError));
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, checkedAt, now - 15000, withError));
     assertEquals(c.getString(R.string.connection_unknown), headline.getText().toString());
+    assertEquals(expectedChecked, source.getText().toString());
     assertEquals(View.GONE, stability.getVisibility());
+    assertEquals(View.VISIBLE, evidence.getVisibility());
+    assertEquals(c.getString(R.string.gms_state_stale), evidence.getText().toString());
+    assertEquals(expectedGap6Px, ((android.view.ViewGroup.MarginLayoutParams) evidence.getLayoutParams()).topMargin);
 
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
-        EnhancedStatus.Access.NOT_GRANTED, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, withError));
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CHECKING, 0L, 0L, GmsConnectionState.Stability.NONE));
     assertEquals(c.getString(R.string.connection_unknown), headline.getText().toString());
+    assertEquals(View.GONE, source.getVisibility());
     assertEquals(View.GONE, stability.getVisibility());
+    assertEquals(View.VISIBLE, evidence.getVisibility());
+    assertEquals(c.getString(R.string.enhanced_checking), evidence.getText().toString());
+    assertEquals(expectedGap6Px, ((android.view.ViewGroup.MarginLayoutParams) evidence.getLayoutParams()).topMargin);
+
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.NOT_GRANTED, EnhancedStatus.Result.CONNECTED, checkedAt, now, withError));
+    assertEquals(c.getString(R.string.connection_unknown), headline.getText().toString());
+    assertEquals(c.getString(R.string.connection_access_hint), source.getText().toString());
+    assertEquals(View.GONE, stability.getVisibility());
+    assertEquals(View.GONE, evidence.getVisibility());
    });
   } finally {
-   in.runOnMainSync(activity::renderConnection);
+   in.runOnMainSync(() -> {
+    PushRuntime.monitorError = previousMonitorError;
+    activity.renderConnection();
+   });
   }
  }
  @Test public void systemPolicyCardRendersSystemAnomaliesAndClearsPrivilegedSignalsOnRevocation() throws Exception {
@@ -1223,27 +1286,54 @@ public class PushDashboardTest {
   } finally { in.removeMonitor(monitor); }
  }
  @Test public void authorizedButSystemRestrictedNeverReportsMissingGrant() throws Exception {
+  String previousError = PushRuntime.monitorError;
   in.runOnMainSync(() -> {
-   activity.renderEnhanced(new EnhancedStatus.Snapshot(EnhancedStatus.Access.READY,
-       EnhancedStatus.Result.SYSTEM_RESTRICTED, 1234567890000L));
-   String top = ((TextView)activity.ui(R.id.evidenceText)).getText().toString();
-   TextView source = activity.ui(R.id.connectionSource);
-   assertEquals(c.getString(R.string.connection_unknown), ((TextView)activity.ui(R.id.statusHeadline)).getText().toString());
-   assertEquals(View.VISIBLE, source.getVisibility());
-   assertNotEquals(c.getString(R.string.connection_access_hint), source.getText().toString());
-   assertTrue(top.contains(c.getString(R.string.direct_evidence)));
-   assertTrue(top.contains(c.getString(R.string.enhanced_restricted)));
+   PushRuntime.monitorError = null;
+   try {
+    long checkedAt = 1234567890000L;
+    String expectedChecked = c.getString(
+        R.string.enhanced_checked_at,
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+            .format(new Date(checkedAt)));
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(EnhancedStatus.Access.READY,
+        EnhancedStatus.Result.SYSTEM_RESTRICTED, checkedAt));
+    TextView evidence = activity.ui(R.id.evidenceText);
+    TextView source = activity.ui(R.id.connectionSource);
+    assertEquals(c.getString(R.string.connection_unknown), ((TextView)activity.ui(R.id.statusHeadline)).getText().toString());
+    assertEquals(View.VISIBLE, source.getVisibility());
+    assertEquals(expectedChecked, source.getText().toString());
+    assertNotEquals(c.getString(R.string.connection_access_hint), source.getText().toString());
+    assertEquals(View.VISIBLE, evidence.getVisibility());
+    assertEquals(c.getString(R.string.enhanced_restricted), evidence.getText().toString());
+   } finally {
+    PushRuntime.monitorError = previousError;
+   }
   });
  }
  @Test public void directEvidenceDoesNotClaimShizukuIsRunning() {
+  String previousError = PushRuntime.monitorError;
   in.runOnMainSync(() -> {
-   long now = android.os.SystemClock.elapsedRealtime();
-   activity.renderEnhanced(new EnhancedStatus.Snapshot(EnhancedStatus.Access.READY,
-       EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now));
-   assertEquals(c.getString(R.string.gms_connected), ((TextView)activity.ui(R.id.statusHeadline)).getText().toString());
-   String top = ((TextView)activity.ui(R.id.evidenceText)).getText().toString();
-   assertTrue(top.contains(c.getString(R.string.direct_evidence)));
-   assertFalse(top.toLowerCase(Locale.ROOT).contains("shizuku"));
+   PushRuntime.monitorError = null;
+   try {
+    long now = android.os.SystemClock.elapsedRealtime();
+    long checkedAt = 1_700_000_000_000L;
+    String expectedChecked = c.getString(
+        R.string.enhanced_checked_at,
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+            .format(new Date(checkedAt)));
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(EnhancedStatus.Access.READY,
+        EnhancedStatus.Result.CONNECTED, checkedAt, now));
+    assertEquals(c.getString(R.string.gms_connected), ((TextView)activity.ui(R.id.statusHeadline)).getText().toString());
+    TextView source = activity.ui(R.id.connectionSource);
+    TextView evidence = activity.ui(R.id.evidenceText);
+    assertEquals(View.VISIBLE, source.getVisibility());
+    assertEquals(expectedChecked, source.getText().toString());
+    assertFalse(source.getText().toString().toLowerCase(Locale.ROOT).contains("shizuku"));
+    assertEquals(View.GONE, evidence.getVisibility());
+    assertEquals("", evidence.getText().toString());
+   } finally {
+    PushRuntime.monitorError = previousError;
+   }
   });
  }
  @Test public void openingTilePreservesInFlightShizukuSetup() {
@@ -1854,6 +1944,7 @@ public class PushDashboardTest {
     assertEquals(0, c.getResources().getIdentifier("observe_events", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("appearance_title_v3", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("helper_evidence", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("direct_evidence", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("gms_doze_label", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("gms_list_label", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("gms_proc_whitelist_label", "string", pkg));

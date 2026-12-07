@@ -6,7 +6,15 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 
-from _smoke_common import dump_ui_nodes, run_adb, tap_node, wait_until
+from _smoke_common import (
+    CONNECTION_ACCESS_HINT,
+    dump_ui_nodes,
+    has_allowed_evidence,
+    has_valid_direct_source,
+    run_adb,
+    tap_node,
+    wait_until,
+)
 
 PACKAGE = 'com.vigil.app'
 COMPONENT = PACKAGE + '/.GuardTileService'
@@ -53,8 +61,8 @@ def tap(node):
 
 def swipe_small():
     width, height = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
-    adb('shell', 'input', 'swipe', str(width // 2), str(height * 65 // 100),
-        str(width // 2), str(height * 35 // 100), '300')
+    adb('shell', 'input', 'swipe', str(width // 2), str(height * 60 // 100),
+        str(width // 2), str(height * 50 // 100), '300')
 
 
 def ensure_connection_tab(current=None):
@@ -75,6 +83,20 @@ def main():
     ensure_connection_tab()
 
 
+def _node_text(current, view_id):
+    return next((n.get('text', '') for n in current if n.get('resource-id') == PACKAGE + ':id/' + view_id), '')
+
+
+def _card_snapshot(current):
+    return (
+        _node_text(current, 'statusHeadline'),
+        _node_text(current, 'connectionSource'),
+        _node_text(current, 'stabilityText'),
+        _node_text(current, 'evidenceText'),
+        any(n.get('resource-id') == PACKAGE + ':id/diagBtn' for n in current),
+    )
+
+
 def dashboard(state, direct=True, relaunch_state=None):
     current = ensure_connection_tab()
     if not any(n.get('package') == PACKAGE for n in current):
@@ -84,13 +106,17 @@ def dashboard(state, direct=True, relaunch_state=None):
                 relaunch_state['last'] = now
             main()
             current = ensure_connection_tab()
-    headline = next((n.get('text', '') for n in current if n.get('resource-id') == PACKAGE + ':id/statusHeadline'), '')
-    evidence = next((n.get('text', '') for n in current if n.get('resource-id') == PACKAGE + ':id/evidenceText'), '')
-    if headline.casefold() == ('FCM connection: ' + state).casefold() and direct and not evidence:
+    expected_headline = ('FCM connection: ' + state).casefold()
+    headline, source, stability, evidence, has_diag_btn = _card_snapshot(current)
+    if headline.casefold() == expected_headline and (not source or not has_diag_btn):
         swipe_small()
         current = nodes()
-        evidence = next((n.get('text', '') for n in current if n.get('resource-id') == PACKAGE + ':id/evidenceText'), '')
-    return headline.casefold() == ('FCM connection: ' + state).casefold() and (not direct or 'Read source: app diagnostic permissions' in evidence)
+        headline, source, stability, evidence, has_diag_btn = _card_snapshot(current)
+    if headline.casefold() != expected_headline or not has_diag_btn:
+        return False
+    if direct:
+        return has_valid_direct_source(source, state) and has_allowed_evidence(evidence)
+    return source == CONNECTION_ACCESS_HINT and stability == '' and has_allowed_evidence(evidence)
 
 
 def unknown(label):

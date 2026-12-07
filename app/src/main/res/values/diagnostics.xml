@@ -91,10 +91,10 @@
     <string name="enhanced_timeout">FCM read timed out</string>
     <string name="enhanced_read_failed">Could not read FCM state</string>
     <string name="enhanced_no_data">No FCM status data</string>
-    <string name="enhanced_checked_at">FCM checked: %1$s</string>
+    <string name="enhanced_checked_at">Last checked: %1$s</string>
     <string name="fcm_session_uptime">Session uptime: %1$s</string>
-    <string name="fcm_stability_24h">24h drops: %1$d · Max latency: %2$s</string>
-    <string name="fcm_stability_24h_error">24h drops: %1$d · Max latency: %3$s\nTop reason: %2$s</string>
+    <string name="fcm_stability_24h">Last 24 hours:\nDisconnects: %1$d\nMax push delay: %2$s</string>
+    <string name="fcm_stability_24h_error">Last 24 hours:\nDisconnects: %1$d\nMax push delay: %3$s\nMain disconnect reason: %2$s</string>
     <string name="fcm_error_connection_closed">Connection closed by network or server</string>
     <string name="fcm_error_connection_reset">Connection reset by network</string>
     <string name="fcm_error_connect_failed">Could not establish connection</string>
@@ -123,7 +123,6 @@
     <string name="direct_grant_ready_restricted_warning">Ready · restricted settings still blocked; OEM sync may revoke access later</string>
     <string name="direct_grant_missing">Not granted · grant once via Shizuku or ADB for automatic FCM and lock checks</string>
     <string name="direct_grant_missing_no_shizuku">Not granted · Shizuku not detected; grant once via ADB or install Shizuku first</string>
-    <string name="direct_evidence">Read source: app diagnostic permissions</string>
     <string name="adb_grant_title">Grant via ADB</string>
     <string name="adb_grant_guide">No Shizuku required. Connect your phone to a computer with USB debugging enabled and run these commands. You can turn off debugging afterward; grants usually survive reboots and same-signature updates.</string>
     <string name="adb_grant_copy">Copy commands</string>
