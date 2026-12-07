@@ -453,16 +453,31 @@ final class UpdateChecker {
     static String buildEnvironmentSummary(String versionName, int versionCode, String packageName,
             String androidRelease, int sdkInt, String manufacturer, String model,
             boolean is64Bit, boolean directAccessReady) {
+        return buildEnvironmentSummary(versionName, versionCode, packageName,
+                androidRelease, sdkInt, null, manufacturer, model, is64Bit, directAccessReady);
+    }
+
+    static String buildEnvironmentSummary(String versionName, int versionCode, String packageName,
+            String androidRelease, int sdkInt, HyperOsVersion.Info osInfo,
+            String manufacturer, String model, boolean is64Bit, boolean directAccessReady) {
         String safeVersion = nonEmptyOrFallback(versionName, "unknown");
         String safePackage = nonEmptyOrFallback(packageName, "com.vigil.app");
         String safeAndroid = nonEmptyOrFallback(androidRelease, "unknown");
         String device = formatDeviceName(manufacturer, model);
-        return "App: Vigil " + safeVersion + " (" + versionCode + ")\n"
-                + "Package: " + safePackage + "\n"
-                + "Android: " + safeAndroid + " (API " + sdkInt + ")\n"
-                + "Device: " + device + "\n"
-                + "Architecture: " + (is64Bit ? "64-bit" : "32-bit") + "\n"
-                + "Direct diagnostic access: " + (directAccessReady ? "Ready" : "Not granted");
+        StringBuilder summary = new StringBuilder();
+        summary.append("App: Vigil ").append(safeVersion).append(" (").append(versionCode).append(")\n")
+                .append("Package: ").append(safePackage).append('\n')
+                .append("Android: ").append(safeAndroid).append(" (API ").append(sdkInt).append(")\n");
+        if (osInfo != null) {
+            String osLine = osInfo.formatLine();
+            if (osLine != null && !osLine.trim().isEmpty()) {
+                summary.append(osLine).append('\n');
+            }
+        }
+        summary.append("Device: ").append(device).append('\n')
+                .append("Architecture: ").append(is64Bit ? "64-bit" : "32-bit").append('\n')
+                .append("Direct diagnostic access: ").append(directAccessReady ? "Ready" : "Not granted");
+        return summary.toString();
     }
 
     private static String formatDeviceName(String manufacturer, String model) {

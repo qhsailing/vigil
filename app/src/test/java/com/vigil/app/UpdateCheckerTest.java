@@ -249,18 +249,27 @@ public class UpdateCheckerTest {
         assertEquals(UpdateChecker.DOCS_URL_EN, UpdateChecker.docsUrlForLanguage(null));
 
         String xiaomi = UpdateChecker.buildEnvironmentSummary(
-                "3.8.1", 52, "com.vigil.app", "17", 37, "Xiaomi", "Xiaomi 15", true, true);
+                "3.8.1", 52, "com.vigil.app", "17", 37,
+                new HyperOsVersion.Info("HyperOS", "4.0.5.0.XOCCNXM.D02"),
+                "Xiaomi", "Xiaomi 15", true, true);
         assertTrue(xiaomi.contains("App: Vigil 3.8.1 (52)"));
         assertTrue(xiaomi.contains("Package: com.vigil.app"));
-        assertTrue(xiaomi.contains("Android: 17 (API 37)"));
-        assertTrue(xiaomi.contains("Device: Xiaomi 15"));
+        assertTrue(xiaomi.contains("Android: 17 (API 37)\nHyperOS: 4.0.5.0.XOCCNXM.D02\nDevice: Xiaomi 15"));
         assertFalse(xiaomi.contains("Xiaomi Xiaomi"));
         assertTrue(xiaomi.contains("Architecture: 64-bit"));
         assertTrue(xiaomi.contains("Direct diagnostic access: Ready"));
 
+        String miui = UpdateChecker.buildEnvironmentSummary(
+                "3.8.1", 52, "com.vigil.app", "13", 33,
+                new HyperOsVersion.Info("MIUI", "V14.0.8.0.TMCCNXM"),
+                "Xiaomi", "2211133C", true, false);
+        assertTrue(miui.contains("Android: 13 (API 33)\nMIUI: V14.0.8.0.TMCCNXM\nDevice: Xiaomi 2211133C"));
+
         String pixel = UpdateChecker.buildEnvironmentSummary(
                 "3.8.1", 52, "com.vigil.app", "15", 35, "Google", "Pixel 8", false, false);
-        assertTrue(pixel.contains("Device: Google Pixel 8"));
+        assertTrue(pixel.contains("Android: 15 (API 35)\nDevice: Google Pixel 8"));
+        assertFalse(pixel.contains("HyperOS:"));
+        assertFalse(pixel.contains("MIUI:"));
         assertTrue(pixel.contains("Architecture: 32-bit"));
         assertTrue(pixel.contains("Direct diagnostic access: Not granted"));
     }
