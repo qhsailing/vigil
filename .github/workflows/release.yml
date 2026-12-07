@@ -86,6 +86,7 @@ jobs:
             echo "short_sha=$SHORT_SHA"
           } >> "$GITHUB_OUTPUT"
       - name: Require successful Android checks for this exact commit
+        if: steps.meta.outputs.mode != 'preview'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
