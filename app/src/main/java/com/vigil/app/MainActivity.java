@@ -59,22 +59,22 @@ public class MainActivity extends AppCompatActivity {
     private long ownedGrantSessionId;
     private boolean resumed;
     private final Runnable stalePermissionCheck = ShizukuBridge::clearStalePermissionRequest;
-    private PushRuntime.AppPolicy observedAppPolicy = PushRuntime.appPolicy;
+    private PushRuntime.AppPolicy observedAppPolicy = PushRuntime.policySnapshot.appPolicy();
     private volatile boolean awaitingAppPolicy;
     private volatile int targetPolicyRevision;
     private final Object connectionSurface = new Object();
     private final Handler connectionHandler = new Handler(Looper.getMainLooper());
     private final Runnable stateListener = () -> {
         if (isDestroyed()) return;
-        renderConnection();
-        PushRuntime.AppPolicy policy = PushRuntime.appPolicy;
-        if (policy != observedAppPolicy) {
-            boolean reachedTarget = PushRuntime.completedPolicyRevision >= targetPolicyRevision;
-            boolean rescan = (awaitingAppPolicy && reachedTarget) || !policy.equals(observedAppPolicy);
-            observedAppPolicy = policy;
-            if (reachedTarget) awaitingAppPolicy = false;
-            if (rescan) refreshApps();
-        }
+        PushRuntime.PolicySnapshot snapshot = PushRuntime.policySnapshot;
+        renderConnection(snapshot);
+        PushRuntime.PolicySnapshot current = PushRuntime.policySnapshot;
+        PushRuntime.AppPolicy policy = current.appPolicy();
+        boolean reachedTarget = current.revision() >= targetPolicyRevision;
+        boolean rescan = (awaitingAppPolicy && reachedTarget) || !policy.equals(observedAppPolicy);
+        observedAppPolicy = policy;
+        if (reachedTarget) awaitingAppPolicy = false;
+        if (rescan) refreshApps();
     };
 
     private final SharedPreferences.OnSharedPreferenceChangeListener tileSettingsListener = (preferences, key) -> {
@@ -232,10 +232,14 @@ public class MainActivity extends AppCompatActivity {
         });
         ui(R.id.checkBtn).setOnClickListener(v -> check(false));
         ui(R.id.reconnectBtn).setOnClickListener(v -> check(true));
+        ui(R.id.syncSettingsBtn).setOnClickListener(v -> {
+            if (!HyperOsSettings.openSyncSettings(this)) message(getString(R.string.page_missing));
+        });
         ui(R.id.chooseAppsBtn).setOnClickListener(v -> chooseApps());
         ui(R.id.scanFcmAppsBtn).setOnClickListener(v -> {
             FcmAppScanner.invalidate();
             SettingsGuard.invalidateLockedAppsCache();
+            SystemPushDiagnostics.invalidateCache();
             requestAppRefresh();
         });
         ui(R.id.showAllBtn).setOnClickListener(v -> { showAll = !showAll; restoredListState = null; renderApps(); });
@@ -315,6 +319,7 @@ public class MainActivity extends AppCompatActivity {
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         bars.setAppearanceLightStatusBars(!ThemeHelper.isDark(this)); bars.setAppearanceLightNavigationBars(!ThemeHelper.isDark(this));
         SettingsGuard.invalidateLockedAppsCache();
+        if (!DirectGmsAccess.isReady(this)) clearPrivilegedRowSignals();
         if (appsLoaded || !rows.isEmpty()) renderApps();
         requestAppRefresh();
         if (ownedGrantSessionId != 0L && ShizukuBridge.isGrantSessionActive(ownedGrantSessionId)) {
@@ -393,6 +398,9 @@ public class MainActivity extends AppCompatActivity {
     private String time(long date) { return date <= 0 ? getString(R.string.network_none) : DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(date)); }
     private void set(int id, String value) { ((TextView) ui(id)).setText(value); }
     void renderConnection() {
+        renderConnection(PushRuntime.policySnapshot);
+    }
+    void renderConnection(PushRuntime.PolicySnapshot snapshot) {
         int network = PushRuntime.network == NetworkProbe.State.REACHABLE ? R.string.network_reachable :
                 PushRuntime.network == NetworkProbe.State.OFFLINE ? R.string.network_offline :
                 PushRuntime.network == NetworkProbe.State.UNREACHABLE ? R.string.network_failed :
@@ -400,19 +408,122 @@ public class MainActivity extends AppCompatActivity {
         List<String> networkLines = new ArrayList<>();
         if (PushRuntime.busy()) networkLines.add(getString(R.string.checking));
         networkLines.add(getString(network));
-        if (PushRuntime.gmsAvailable != null) {
-            networkLines.add(getString(PushRuntime.gmsAvailable ? R.string.gms_present : R.string.gms_missing));
+        Boolean gmsAvailable = snapshot.systemPolicy().gmsAvailable();
+        if (gmsAvailable != null) {
+            networkLines.add(getString(gmsAvailable ? R.string.gms_present : R.string.gms_missing));
         }
         long checked = PushRuntime.checkedAt;
         if (checked > 0) networkLines.add(getString(R.string.last_check, time(checked)));
         long request = DiagnosticPreferences.prefs(this).getLong("request_time", 0);
         if (request > 0) networkLines.add(getString(R.string.request_time, time(request)));
         set(R.id.networkText, TextUtils.join("\n", networkLines));
+        boolean ownAccess = DirectGmsAccess.isReady(this);
+        if (!ownAccess) {
+            if (PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals()
+                    || PushRuntime.policySnapshot.appPolicy().lockedAppsFromDump()) {
+                PushRuntime.clearPrivilegedPolicySignals();
+            }
+            clearPrivilegedRowSignals();
+        }
+        SystemPushPolicy policy = ownAccess
+                ? snapshot.systemPolicy()
+                : snapshot.systemPolicy().withoutDiagnosticDumpSignals();
+        renderSystemPolicy(policy);
         renderEnhanced(EnhancedRuntime.snapshot(this));
         continuePendingShizukuGrant();
     }
+    void renderSystemPolicy(SystemPushPolicy policy) {
+        TextView autoSync = ui(R.id.autoSyncText);
+        View divider = ui(R.id.systemPolicyDivider);
+        TextView gmsDoze = ui(R.id.gmsDozeText);
+        TextView gmsFreezer = ui(R.id.gmsFreezerText);
+        TextView deepDozeText = ui(R.id.deepDozeText);
+        int errorColor = MaterialColors.getColor(autoSync, androidx.appcompat.R.attr.colorError);
+        int emphasisColor = MaterialColors.getColor(autoSync, com.google.android.material.R.attr.colorOnSurface);
+        int bodyColor = MaterialColors.getColor(autoSync, com.google.android.material.R.attr.colorOnSurfaceVariant);
+
+        autoSync.setText(getString(R.string.auto_sync_label,
+                flag(policy.autoSyncEnabled(), R.string.enabled_state, R.string.disabled_state)));
+        autoSync.setTextColor(policy.autoSyncNeedsAttention() ? errorColor : bodyColor);
+
+        divider.setVisibility(policy.hasAnySystemAnomaly() ? View.VISIBLE : View.GONE);
+
+        if (policy.hasGmsDozeAnomaly()) {
+            gmsDoze.setText(R.string.gms_doze_restricted_anomaly);
+            gmsDoze.setTextColor(emphasisColor);
+            gmsDoze.setVisibility(View.VISIBLE);
+        } else {
+            gmsDoze.setText("");
+            gmsDoze.setVisibility(View.GONE);
+        }
+
+        if (policy.hasGmsFreezerAnomaly()) {
+            GreezerParser.Report freezer = policy.gmsFreezer();
+            Long longestMs = freezer.maxFreezeDurationMs();
+            if (longestMs != null && longestMs > 0L) {
+                gmsFreezer.setText(getString(R.string.gms_freezer_anomaly_max,
+                        freezer.freezeCount(), formatCompactDuration(longestMs)));
+            } else {
+                gmsFreezer.setText(getString(R.string.gms_freezer_anomaly, freezer.freezeCount()));
+            }
+            gmsFreezer.setTextColor(emphasisColor);
+            gmsFreezer.setVisibility(View.VISIBLE);
+        } else {
+            gmsFreezer.setText("");
+            gmsFreezer.setVisibility(View.GONE);
+        }
+
+        if (policy.hasDeepDozeAnomaly()) {
+            String delayText = formatCompactDuration(policy.deepDoze().entryDelayMs());
+            deepDozeText.setText(getString(R.string.deep_doze_shortened_anomaly, delayText));
+            deepDozeText.setTextColor(emphasisColor);
+            deepDozeText.setVisibility(View.VISIBLE);
+        } else {
+            deepDozeText.setText("");
+            deepDozeText.setVisibility(View.GONE);
+        }
+    }
+    private String formatCompactDuration(long durationMs) {
+        long totalSeconds = durationMs <= 0L ? 0L : Math.max(1L, durationMs / 1000L);
+        if (totalSeconds < 60L) {
+            return getString(R.string.duration_seconds, (int) totalSeconds);
+        }
+        long totalMinutes = totalSeconds / 60L;
+        long remSeconds = totalSeconds % 60L;
+        if (totalMinutes < 60L) {
+            return remSeconds == 0L
+                    ? getString(R.string.duration_minutes, (int) totalMinutes)
+                    : getString(R.string.duration_minutes_seconds, (int) totalMinutes, (int) remSeconds);
+        }
+        long hours = totalMinutes / 60L;
+        long remMinutes = totalMinutes % 60L;
+        int clampedHours = (int) Math.min(Integer.MAX_VALUE, hours);
+        return remMinutes == 0L
+                ? getString(R.string.duration_hours, clampedHours)
+                : getString(R.string.duration_hours_minutes, clampedHours, (int) remMinutes);
+    }
+    private String formatDisconnectReason(String rawError) {
+        GmsConnectionState.DisconnectReason reason = GmsConnectionState.classifyDisconnectReason(rawError);
+        if (reason == null) return rawError;
+        switch (reason) {
+            case CONNECTION_CLOSED: return getString(R.string.fcm_error_connection_closed);
+            case CONNECTION_RESET: return getString(R.string.fcm_error_connection_reset);
+            case CONNECT_FAILED: return getString(R.string.fcm_error_connect_failed);
+            case HEARTBEAT_TIMEOUT: return getString(R.string.fcm_error_heartbeat_timeout);
+            case CONNECTION_REFUSED: return getString(R.string.fcm_error_connection_refused);
+            case NETWORK_TIMEOUT: return getString(R.string.fcm_error_timeout);
+            case NETWORK_UNAVAILABLE: return getString(R.string.fcm_error_network_unavailable);
+            case TLS_FAILED: return getString(R.string.fcm_error_tls_failed);
+            case DNS_FAILED: return getString(R.string.fcm_error_dns_failed);
+            case AUTH_FAILED: return getString(R.string.fcm_error_auth_failed);
+            case IO_INTERRUPTED: return getString(R.string.fcm_error_io);
+            default: return rawError;
+        }
+    }
     void renderEnhanced(EnhancedStatus.Snapshot status) {
-        EnhancedStatus.Result current = status.currentResult(SystemClock.elapsedRealtime());
+        long nowElapsed = SystemClock.elapsedRealtime();
+        EnhancedStatus.Result current = status.currentResult(nowElapsed);
+        GmsConnectionState.Stability stability = status.currentStability(nowElapsed);
         boolean verdict = current == EnhancedStatus.Result.CONNECTED || current == EnhancedStatus.Result.DISCONNECTED;
         set(R.id.statusHeadline, getString(current == EnhancedStatus.Result.CONNECTED ? R.string.gms_connected :
                 current == EnhancedStatus.Result.DISCONNECTED ? R.string.gms_disconnected : R.string.connection_unknown));
@@ -426,6 +537,31 @@ public class MainActivity extends AppCompatActivity {
         } else {
             sourceView.setText("");
             sourceView.setVisibility(View.GONE);
+        }
+        List<String> stabilityLines = new ArrayList<>();
+        if (current == EnhancedStatus.Result.CONNECTED && stability.sessionUptime() != null) {
+            stabilityLines.add(getString(R.string.fcm_session_uptime, stability.sessionUptime()));
+        }
+        if (stability.totalDrops24h() != null && stability.maxLatencySec24h() != null) {
+            String maxLatencyText = formatCompactDuration(
+                    Math.max(0L, (long) stability.maxLatencySec24h()) * 1000L);
+            if (stability.totalDrops24h() > 0 && stability.dominantError24h() != null) {
+                stabilityLines.add(getString(R.string.fcm_stability_24h_error,
+                        stability.totalDrops24h(),
+                        formatDisconnectReason(stability.dominantError24h()),
+                        maxLatencyText));
+            } else {
+                stabilityLines.add(getString(R.string.fcm_stability_24h,
+                        stability.totalDrops24h(), maxLatencyText));
+            }
+        }
+        TextView stabilityView = ui(R.id.stabilityText);
+        if (stabilityLines.isEmpty()) {
+            stabilityView.setText("");
+            stabilityView.setVisibility(View.GONE);
+        } else {
+            stabilityView.setText(TextUtils.join("\n", stabilityLines));
+            stabilityView.setVisibility(View.VISIBLE);
         }
         List<String> evidenceLines = new ArrayList<>();
         if (status.access == EnhancedStatus.Access.READY) {
@@ -475,8 +611,11 @@ public class MainActivity extends AppCompatActivity {
             if (snapshot.currentResult(SystemClock.elapsedRealtime()) == EnhancedStatus.Result.NOT_CHECKED) {
                 EnhancedRuntime.invalidate(this);
                 SettingsGuard.invalidateLockedAppsCache();
+                SystemPushDiagnostics.invalidateCache();
                 requestAppRefresh();
             }
+        } else {
+            PushRuntime.clearPrivilegedPolicySignals();
         }
         renderConnection();
     }
@@ -688,10 +827,14 @@ public class MainActivity extends AppCompatActivity {
         grantingDiagnosticAccess = false;
         EnhancedRuntime.invalidate(getApplicationContext());
         SettingsGuard.invalidateLockedAppsCache();
+        SystemPushDiagnostics.invalidateCache();
         if (isFinishing() || isDestroyed()) return;
 
         // Verify the actual grants in this app, including when the helper dies before replying.
         boolean ready = DirectGmsAccess.isReady(this);
+        if (!ready) {
+            PushRuntime.clearPrivilegedPolicySignals();
+        }
         boolean restrictedDenied = ready && DirectGmsAccess.isRestrictedSettingsDenied(this);
         renderConnection();
         requestAppRefresh();
@@ -746,7 +889,7 @@ public class MainActivity extends AppCompatActivity {
         } catch (RuntimeException e) { return false; }
     }
     private void requestAppRefresh() {
-        observedAppPolicy = PushRuntime.appPolicy;
+        observedAppPolicy = PushRuntime.policySnapshot.appPolicy();
         awaitingAppPolicy = true;
         targetPolicyRevision = PushRuntime.refresh(this);
     }
@@ -755,21 +898,36 @@ public class MainActivity extends AppCompatActivity {
         if (worker.isShutdown()) return;
         if (scanning) { scanPending = true; return; }
         scanning = true;
-        PushRuntime.AppPolicy policy = PushRuntime.appPolicy;
+        PushRuntime.AppPolicy policy = PushRuntime.policySnapshot.appPolicy();
+        if (policy.lockedAppsFromDump() && !DirectGmsAccess.isReady(this)) {
+            PushRuntime.clearPrivilegedPolicySignals();
+            clearPrivilegedRowSignals();
+            policy = PushRuntime.policySnapshot.appPolicy();
+            observedAppPolicy = policy;
+        }
+        final PushRuntime.AppPolicy scanPolicy = policy;
         worker.execute(() -> {
           try {
             List<FcmAppScanner.AppEntry> found = FcmAppScanner.scanAllAndPruneSelected(
                     this, () -> !isDestroyed() && !Thread.currentThread().isInterrupted()).apps;
-            String list = policy.whitelist();
+            String list = scanPolicy.whitelist();
             Set<String> packages = list == null ? null : PackageList.parse(list);
             List<AppDiagnostics> result = new ArrayList<>();
             for (FcmAppScanner.AppEntry app : found) {
-                result.add(new AppDiagnostics(this, app, packages, policy.lockedApps()));
+                result.add(new AppDiagnostics(
+                        this, app, packages, scanPolicy.lockedApps(), scanPolicy.lockedAppsFromDump()));
             }
             runOnUiThread(() -> {
                 scanning = false;
                 if (isDestroyed()) return;
-                if (scanPending || !policy.equals(PushRuntime.appPolicy)) {
+                if (scanPolicy.lockedAppsFromDump() && !DirectGmsAccess.isReady(this)) {
+                    PushRuntime.clearPrivilegedPolicySignals();
+                    clearPrivilegedRowSignals();
+                    scanPending = false;
+                    refreshApps();
+                    return;
+                }
+                if (scanPending || !scanPolicy.equals(PushRuntime.policySnapshot.appPolicy())) {
                     scanPending = false;
                     refreshApps();
                     return;
@@ -780,7 +938,7 @@ public class MainActivity extends AppCompatActivity {
           } catch (RuntimeException e) {
             runOnUiThread(() -> {
                 scanning = false;
-                boolean retry = scanPending || !policy.equals(PushRuntime.appPolicy);
+                boolean retry = scanPending || !scanPolicy.equals(PushRuntime.policySnapshot.appPolicy());
                 scanPending = false;
                 if (!isDestroyed()) {
                     message(getString(R.string.scan_failed));
@@ -790,6 +948,21 @@ public class MainActivity extends AppCompatActivity {
           }
         });
     }
+    private void clearPrivilegedRowSignals() {
+        if (rows.isEmpty()) return;
+        boolean changed = false;
+        List<AppDiagnostics> sanitized = new ArrayList<>(rows.size());
+        for (AppDiagnostics row : rows) {
+            AppDiagnostics cleaned = row.withoutPrivilegedLockedState();
+            if (cleaned != row) changed = true;
+            sanitized.add(cleaned);
+        }
+        if (changed) {
+            rows = sanitized;
+            renderApps();
+        }
+    }
+
     void renderApps() {
         Set<String> chosen = DiagnosticPreferences.selected(this);
         List<AppDiagnostics> visible = new ArrayList<>();
@@ -970,8 +1143,13 @@ public class MainActivity extends AppCompatActivity {
         listStatus.setText(getString(R.string.list_label, flag(row.inSystemList, R.string.listed, R.string.not_listed)));
         listStatus.setTextColor(Boolean.FALSE.equals(row.inSystemList) ? errorColor : titleColor);
 
-        ((TextView) sheet.findViewById(R.id.detailDoze)).setText(
-                getString(R.string.doze_label, flag(row.ignoresDoze, R.string.enabled_state, R.string.disabled_state)));
+        // High-priority FCM wakes apps without per-app Doze exemption, so keep this row neutral
+        // and show the normal-priority deferral note only when exemption is off.
+        TextView doze = sheet.findViewById(R.id.detailDoze);
+        doze.setText(getString(R.string.doze_label, flag(row.ignoresDoze, R.string.enabled_state, R.string.disabled_state)));
+        doze.setTextColor(titleColor);
+        sheet.findViewById(R.id.detailDozeHint).setVisibility(
+                Boolean.FALSE.equals(row.ignoresDoze) ? View.VISIBLE : View.GONE);
 
         TextView stopped = sheet.findViewById(R.id.detailStopped);
         stopped.setText(row.stopped == null ? getString(R.string.stopped_unknown) :

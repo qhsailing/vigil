@@ -68,15 +68,18 @@ final class EnhancedRuntime {
         if (ticket == null) return;
         busy = true;
         WORKER.execute(() -> {
-            EnhancedStatus.Result result;
-            try { result = DirectGmsAccess.query(); }
-            catch (Exception e) { result = EnhancedStatus.Result.READ_FAILED; }
-            final EnhancedStatus.Result measured = result;
+            GmsConnectionState.QueryResult result;
+            try { result = DirectGmsAccess.queryDetailed(); }
+            catch (Exception e) {
+                result = new GmsConnectionState.QueryResult(
+                        EnhancedStatus.Result.READ_FAILED, GmsConnectionState.Stability.NONE);
+            }
+            final GmsConnectionState.QueryResult measured = result;
             final long measuredElapsed = android.os.SystemClock.elapsedRealtime();
             final long measuredAt = System.currentTimeMillis();
             MAIN.post(() -> {
                 snapshot(app); // Re-evaluate own diagnostic grant before accepting the reply.
-                boolean accepted = STATUS.finish(ticket, measured, measuredAt, measuredElapsed);
+                boolean accepted = STATUS.finish(ticket, measured.result(), measured.stability(), measuredAt, measuredElapsed);
                 boolean again;
                 synchronized (EnhancedRuntime.class) {
                     busy = false;

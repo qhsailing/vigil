@@ -141,6 +141,7 @@ final class LockedAppsParser {
         private final String targetHeader;
         private final String settingName;
         private boolean inTargetSection;
+        private boolean matchedRow;
         String foundValue;
 
         DumpScanner(int userId, String settingName) {
@@ -174,7 +175,8 @@ final class LockedAppsParser {
             int valIdx = line.indexOf(" value:", start);
             int headerEnd = valIdx >= 0 ? valIdx : line.length();
             if (!matchesSettingName(line, start, headerEnd, settingName)) return true;
-            if (overflow || valIdx < 0 || foundValue != null) return false;
+            if (overflow || valIdx < 0 || matchedRow) return false;
+            matchedRow = true;
             String extracted = extractJsonArrayValue(line, valIdx + " value:".length());
             if (extracted == null) return false;
             foundValue = extracted;

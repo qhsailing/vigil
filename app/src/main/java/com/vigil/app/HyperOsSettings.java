@@ -24,6 +24,14 @@ public final class HyperOsSettings {
         return launch(context, intent);
     }
 
+    static Intent createSyncSettingsIntent() {
+        return new Intent(Settings.ACTION_SYNC_SETTINGS).addCategory(Intent.CATEGORY_DEFAULT);
+    }
+
+    public static boolean openSyncSettings(Context context) {
+        return launch(context, createSyncSettingsIntent());
+    }
+
     /**
      * Opens the selected application's own settings, including the vendor battery,
      * notifications and Autostart controls when that ROM exposes them there.

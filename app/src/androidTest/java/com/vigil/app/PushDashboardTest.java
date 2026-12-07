@@ -359,6 +359,532 @@ public class PushDashboardTest {
   in.waitForIdleSync();
   assertEquals(NetworkProbe.State.REACHABLE,PushRuntime.network);
  }
+ @Test public void replacedSyncListenersCannotTriggerRefresh() throws Exception {
+  awaitApps(activity);
+  in.waitForIdleSync();
+  AtomicReference<android.content.SyncStatusObserver> old = new AtomicReference<>();
+  java.util.concurrent.atomic.AtomicInteger revAfterDisable = new java.util.concurrent.atomic.AtomicInteger();
+  in.runOnMainSync(() -> {
+   PushRuntime.setMonitoringEnabledForTest(c, true);
+   try {
+    Field f = PushRuntime.class.getDeclaredField("syncCallback");
+    f.setAccessible(true);
+    old.set((android.content.SyncStatusObserver) f.get(null));
+   } catch (Exception e) { throw new AssertionError(e); }
+   assertNotNull("Expected active sync observer while monitoring is enabled", old.get());
+   // Queue a main-thread refresh callback before unregistering the observer.
+   old.get().onStatusChanged(ContentResolver.SYNC_OBSERVER_TYPE_SETTINGS);
+   PushRuntime.setMonitoringEnabledForTest(c, false);
+   revAfterDisable.set(PushRuntime.requestedPolicyRevisionForTest());
+  });
+  in.waitForIdleSync();
+  assertEquals("Queued callback from replaced sync listener must not trigger refresh",
+      revAfterDisable.get(), PushRuntime.requestedPolicyRevisionForTest());
+  in.runOnMainSync(() -> old.get().onStatusChanged(ContentResolver.SYNC_OBSERVER_TYPE_SETTINGS));
+  in.waitForIdleSync();
+  assertEquals("Subsequent callback from replaced sync listener must not trigger refresh",
+      revAfterDisable.get(), PushRuntime.requestedPolicyRevisionForTest());
+ }
+ @Test public void systemPolicyCardDisplaysNeutralGmsListNoteAndHighlightsDozeOrSyncIssues() {
+  List<Intent> opened = new ArrayList<>();
+  Instrumentation.ActivityMonitor syncMonitor = new Instrumentation.ActivityMonitor() {
+   @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+    if (android.provider.Settings.ACTION_SYNC_SETTINGS.equals(intent.getAction())) {
+     opened.add(new Intent(intent));
+     return new Instrumentation.ActivityResult(0, null);
+    }
+    return null;
+   }
+  };
+  in.addMonitor(syncMonitor);
+  try {
+   in.runOnMainSync(() -> {
+    activity.selectTab(R.id.nav_connection);
+    assertTrue(activity.ui(R.id.systemPolicyCard).isShown());
+    TextView autoSync = activity.ui(R.id.autoSyncText);
+    View divider = activity.ui(R.id.systemPolicyDivider);
+    TextView gmsDoze = activity.ui(R.id.gmsDozeText);
+    TextView gmsFreezer = activity.ui(R.id.gmsFreezerText);
+    TextView deepDoze = activity.ui(R.id.deepDozeText);
+    View syncBtn = activity.ui(R.id.syncSettingsBtn);
+    int errorColor = com.google.android.material.color.MaterialColors.getColor(
+        autoSync, androidx.appcompat.R.attr.colorError);
+    int bodyColor = com.google.android.material.color.MaterialColors.getColor(
+        autoSync, com.google.android.material.R.attr.colorOnSurfaceVariant);
+    int emphasisColor = com.google.android.material.color.MaterialColors.getColor(
+        autoSync, com.google.android.material.R.attr.colorOnSurface);
+    assertNotEquals(errorColor, bodyColor);
+
+    activity.renderSystemPolicy(SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE));
+    assertEquals(c.getString(R.string.auto_sync_label, c.getString(R.string.enabled_state)),
+        autoSync.getText().toString());
+    assertEquals(bodyColor, autoSync.getCurrentTextColor());
+    assertEquals(View.GONE, divider.getVisibility());
+    assertEquals(View.GONE, gmsDoze.getVisibility());
+    assertEquals("", gmsDoze.getText().toString());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals(View.GONE, deepDoze.getVisibility());
+
+    activity.renderSystemPolicy(SystemPushPolicy.evaluate(Boolean.TRUE, null, null));
+    assertEquals(c.getString(R.string.auto_sync_label, c.getString(R.string.unknown_state)),
+        autoSync.getText().toString());
+    assertEquals(bodyColor, autoSync.getCurrentTextColor());
+    assertEquals(View.GONE, divider.getVisibility());
+    assertEquals(View.GONE, gmsDoze.getVisibility());
+
+    activity.renderSystemPolicy(SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.FALSE, Boolean.FALSE));
+    assertEquals(c.getString(R.string.auto_sync_label, c.getString(R.string.disabled_state)),
+        autoSync.getText().toString());
+    assertEquals(errorColor, autoSync.getCurrentTextColor());
+    assertEquals(View.VISIBLE, divider.getVisibility());
+    assertEquals(View.VISIBLE, gmsDoze.getVisibility());
+    assertEquals(c.getString(R.string.gms_doze_restricted_anomaly), gmsDoze.getText().toString());
+    assertEquals(emphasisColor, gmsDoze.getCurrentTextColor());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals(View.GONE, deepDoze.getVisibility());
+
+    activity.renderSystemPolicy(SystemPushPolicy.evaluate(Boolean.FALSE, Boolean.FALSE, Boolean.FALSE));
+    assertEquals(errorColor, autoSync.getCurrentTextColor());
+    assertEquals(View.GONE, divider.getVisibility());
+    assertEquals(View.GONE, gmsDoze.getVisibility());
+    assertEquals("", gmsDoze.getText().toString());
+
+    activity.renderSystemPolicy(SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE));
+    assertEquals(View.GONE, divider.getVisibility());
+    assertEquals(View.GONE, gmsDoze.getVisibility());
+
+    assertTrue(syncBtn.isShown());
+    syncBtn.performClick();
+   });
+   in.waitForIdleSync();
+   assertEquals(1, opened.size());
+   assertEquals(android.provider.Settings.ACTION_SYNC_SETTINGS, opened.get(0).getAction());
+  } finally {
+   in.removeMonitor(syncMonitor);
+   in.runOnMainSync(activity::renderConnection);
+  }
+ }
+ @Test public void connectionCardRendersAndClearsOptionalFcmStabilityTelemetry() {
+  try {
+   in.runOnMainSync(() -> {
+    activity.selectTab(R.id.nav_connection);
+    TextView headline = activity.ui(R.id.statusHeadline);
+    TextView stability = activity.ui(R.id.stabilityText);
+    TextView evidence = activity.ui(R.id.evidenceText);
+    long now = android.os.SystemClock.elapsedRealtime();
+
+    String subMinute = c.getString(R.string.duration_seconds, 45);
+    String closedReason = c.getString(R.string.fcm_error_connection_closed);
+    GmsConnectionState.Stability shortLatency = new GmsConnectionState.Stability("0:12:00", 2, 45, "IO_FIN");
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, shortLatency));
+    assertEquals(
+        c.getString(R.string.fcm_session_uptime, "0:12:00") + "\n"
+            + c.getString(R.string.fcm_stability_24h_error, 2, closedReason, subMinute),
+        stability.getText().toString());
+
+    String minSec = c.getString(R.string.duration_minutes_seconds, 18, 7);
+    String heartbeatReason = c.getString(R.string.fcm_error_heartbeat_timeout);
+    GmsConnectionState.Stability withError = new GmsConnectionState.Stability("1:08:52", 16, 1087, "HEARTBEAT_ACK_TIMEOUT");
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, withError));
+    assertEquals(c.getString(R.string.gms_connected), headline.getText().toString());
+    assertTrue(evidence.getText().toString().contains(c.getString(R.string.direct_evidence)));
+    assertEquals(View.VISIBLE, stability.getVisibility());
+    assertTrue(c.getString(R.string.fcm_stability_24h_error, 16, heartbeatReason, minSec).contains("\n"));
+    assertEquals(
+        c.getString(R.string.fcm_session_uptime, "1:08:52") + "\n"
+            + c.getString(R.string.fcm_stability_24h_error, 16, heartbeatReason, minSec),
+        stability.getText().toString());
+
+    String multiHour = c.getString(R.string.duration_hours_minutes, 10, 49);
+    GmsConnectionState.Stability largeLatency = new GmsConnectionState.Stability("24:15", 180, 38955, "CUSTOM_GMS_CODE");
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, largeLatency));
+    assertEquals(
+        c.getString(R.string.fcm_session_uptime, "24:15") + "\n"
+            + c.getString(R.string.fcm_stability_24h_error, 180, "CUSTOM_GMS_CODE", multiHour),
+        stability.getText().toString());
+
+    String twoMinutes = c.getString(R.string.duration_minutes, 2);
+    GmsConnectionState.Stability disconnectedStats = new GmsConnectionState.Stability("1:08:52", 3, 120, null);
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.DISCONNECTED, System.currentTimeMillis(), now, disconnectedStats));
+    assertEquals(c.getString(R.string.gms_disconnected), headline.getText().toString());
+    assertEquals(View.VISIBLE, stability.getVisibility());
+    assertEquals(c.getString(R.string.fcm_stability_24h, 3, twoMinutes), stability.getText().toString());
+
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now,
+        GmsConnectionState.Stability.NONE));
+    assertEquals(View.GONE, stability.getVisibility());
+    assertEquals("", stability.getText().toString());
+
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now - 15000, withError));
+    assertEquals(c.getString(R.string.connection_unknown), headline.getText().toString());
+    assertEquals(View.GONE, stability.getVisibility());
+
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.NOT_GRANTED, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now, withError));
+    assertEquals(c.getString(R.string.connection_unknown), headline.getText().toString());
+    assertEquals(View.GONE, stability.getVisibility());
+   });
+  } finally {
+   in.runOnMainSync(activity::renderConnection);
+  }
+ }
+ @Test public void systemPolicyCardRendersSystemAnomaliesAndClearsPrivilegedSignalsOnRevocation() throws Exception {
+  awaitApps(activity);
+  PushRuntime.PolicySnapshot previousSnapshot = PushRuntime.policySnapshot;
+  Field rowsField = MainActivity.class.getDeclaredField("rows");
+  rowsField.setAccessible(true);
+  AtomicReference<List<AppDiagnostics>> previousRows = new AtomicReference<>();
+  try {
+   in.runOnMainSync(() -> {
+    try {
+     @SuppressWarnings("unchecked")
+     List<AppDiagnostics> existing = (List<AppDiagnostics>) rowsField.get(activity);
+     previousRows.set(new ArrayList<>(existing));
+    } catch (IllegalAccessException e) {
+     throw new AssertionError(e);
+    }
+    activity.selectTab(R.id.nav_connection);
+    View divider = activity.ui(R.id.systemPolicyDivider);
+    assertTrue(divider instanceof com.google.android.material.divider.MaterialDivider);
+    TextView gmsDoze = activity.ui(R.id.gmsDozeText);
+    TextView gmsFreezer = activity.ui(R.id.gmsFreezerText);
+    TextView deepDozeText = activity.ui(R.id.deepDozeText);
+    int emphasisColor = com.google.android.material.color.MaterialColors.getColor(
+        gmsFreezer, com.google.android.material.R.attr.colorOnSurface);
+
+    GreezerParser.Report activeFreezer = new GreezerParser.Report(12, 1_093_338L, true);
+    DeviceIdleParser.DeepDozeInfo hyperOsDoze = new DeviceIdleParser.DeepDozeInfo(
+        15_000L, 15_000L, 5_000L, 15_000L);
+    SystemPushPolicy dualAnomaly = SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, activeFreezer, hyperOsDoze);
+
+    activity.renderSystemPolicy(dualAnomaly);
+    assertEquals(View.VISIBLE, divider.getVisibility());
+    assertEquals(View.GONE, gmsDoze.getVisibility());
+    assertEquals(View.VISIBLE, gmsFreezer.getVisibility());
+    assertEquals(c.getString(R.string.gms_freezer_anomaly_max, 12,
+        c.getString(R.string.duration_minutes_seconds, 18, 13)),
+        gmsFreezer.getText().toString());
+    assertEquals(emphasisColor, gmsFreezer.getCurrentTextColor());
+    assertEquals(View.VISIBLE, deepDozeText.getVisibility());
+    assertEquals(c.getString(R.string.deep_doze_shortened_anomaly, c.getString(R.string.duration_seconds, 50)),
+        deepDozeText.getText().toString());
+    assertEquals(emphasisColor, deepDozeText.getCurrentTextColor());
+
+    GreezerParser.Report zeroFreezer = new GreezerParser.Report(0, null, false);
+    DeviceIdleParser.DeepDozeInfo aospDoze = new DeviceIdleParser.DeepDozeInfo(
+        1_800_000L, 240_000L, 30_000L, 1_800_000L);
+    SystemPushPolicy healthyPolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreezer, aospDoze);
+    activity.renderSystemPolicy(healthyPolicy);
+    assertEquals(View.GONE, divider.getVisibility());
+    assertEquals(View.GONE, gmsDoze.getVisibility());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals("", gmsFreezer.getText().toString());
+    assertEquals(View.GONE, deepDozeText.getVisibility());
+    assertEquals("", deepDozeText.getText().toString());
+
+    SystemPushPolicy countOnlyPolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, new GreezerParser.Report(1, null, false), null);
+    activity.renderSystemPolicy(countOnlyPolicy);
+    assertEquals(View.VISIBLE, divider.getVisibility());
+    assertEquals(View.VISIBLE, gmsFreezer.getVisibility());
+    assertEquals(c.getString(R.string.gms_freezer_anomaly, 1), gmsFreezer.getText().toString());
+    assertEquals(emphasisColor, gmsFreezer.getCurrentTextColor());
+    assertEquals(View.GONE, deepDozeText.getVisibility());
+
+    SystemPushPolicy noGmsAggressiveDoze = SystemPushPolicy.evaluate(
+        Boolean.FALSE, Boolean.FALSE, Boolean.TRUE, activeFreezer, hyperOsDoze);
+    activity.renderSystemPolicy(noGmsAggressiveDoze);
+    assertEquals(View.VISIBLE, divider.getVisibility());
+    assertEquals(View.GONE, gmsDoze.getVisibility());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals(View.VISIBLE, deepDozeText.getVisibility());
+    assertEquals(c.getString(R.string.deep_doze_shortened_anomaly, c.getString(R.string.duration_seconds, 50)),
+        deepDozeText.getText().toString());
+
+    assertFalse(DirectGmsAccess.isReady(c));
+    activity.renderConnection(new PushRuntime.PolicySnapshot(
+        new PushRuntime.AppPolicy(null, null), dualAnomaly, 1));
+    assertEquals(View.GONE, divider.getVisibility());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals(View.GONE, deepDozeText.getVisibility());
+
+    FcmAppScanner.AppEntry dumpEntry = new FcmAppScanner.AppEntry("com.example.locked.dump", "Dump App", true);
+    FcmAppScanner.AppEntry directEntry = new FcmAppScanner.AppEntry("com.example.locked.direct", "Direct App", true);
+    AppDiagnostics dumpRow = new AppDiagnostics(
+        c, dumpEntry, null, Collections.singleton(dumpEntry.packageName), true);
+    AppDiagnostics directRow = new AppDiagnostics(
+        c, directEntry, null, Collections.singleton(directEntry.packageName), false);
+    assertEquals(Boolean.TRUE, dumpRow.lockedInRecents);
+    assertTrue(dumpRow.lockedFromDump);
+    assertEquals(Boolean.TRUE, directRow.lockedInRecents);
+    assertFalse(directRow.lockedFromDump);
+    try {
+     rowsField.set(activity, new ArrayList<>(Arrays.asList(dumpRow, directRow)));
+    } catch (IllegalAccessException e) {
+     throw new AssertionError(e);
+    }
+    activity.showApp(dumpRow);
+    assertNotNull(activity.activeAppSheet);
+    assertTrue(activity.activeAppSheet.isShowing());
+    TextView detailLocked = activity.activeAppSheet.findViewById(R.id.detailLocked);
+    assertEquals(c.getString(R.string.recents_lock_label, c.getString(R.string.recents_locked)),
+        detailLocked.getText().toString());
+
+    SystemPushPolicy restrictedAndDumped = SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, activeFreezer, hyperOsDoze);
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+        new PushRuntime.AppPolicy(null, Collections.singleton("com.example.locked.dump"), true),
+        restrictedAndDumped, 2);
+    assertTrue(PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals());
+    assertTrue(PushRuntime.policySnapshot.appPolicy().lockedAppsFromDump());
+
+    activity.renderConnection();
+    assertFalse("Unauthorized renderConnection must strip privileged signals from live runtime snapshot",
+        PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals());
+    assertFalse("Unauthorized renderConnection must strip DUMP-sourced lockedApps",
+        PushRuntime.policySnapshot.appPolicy().lockedAppsFromDump());
+    assertNull(PushRuntime.policySnapshot.appPolicy().lockedApps());
+    assertNull(PushRuntime.policySnapshot.systemPolicy().gmsFreezer());
+    assertNull(PushRuntime.policySnapshot.systemPolicy().deepDoze());
+    try {
+     @SuppressWarnings("unchecked")
+     List<AppDiagnostics> strippedRows = (List<AppDiagnostics>) rowsField.get(activity);
+     assertNull("DUMP-sourced row lock state must clear immediately without waiting for rescan",
+         strippedRows.get(0).lockedInRecents);
+     assertFalse(strippedRows.get(0).lockedFromDump);
+     assertEquals("Direct unprivileged row lock state must stay intact",
+         Boolean.TRUE, strippedRows.get(1).lockedInRecents);
+    } catch (IllegalAccessException e) {
+     throw new AssertionError(e);
+    }
+    assertEquals(c.getString(R.string.recents_lock_label, c.getString(R.string.unknown_state)),
+        detailLocked.getText().toString());
+    activity.activeAppSheet.dismiss();
+    assertEquals(View.VISIBLE, divider.getVisibility());
+    assertEquals(View.VISIBLE, gmsDoze.getVisibility());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals(View.GONE, deepDozeText.getVisibility());
+
+    Set<String> directLocked = Collections.singleton("com.example.locked.direct");
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+        new PushRuntime.AppPolicy(null, directLocked, false), dualAnomaly, 3);
+    activity.refreshDiagnosticGrantState();
+    assertFalse("refreshDiagnosticGrantState without grant must clear privileged snapshot fields",
+        PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals());
+    assertEquals("Direct unprivileged lockedApps must survive diagnostic grant revocation",
+        directLocked, PushRuntime.policySnapshot.appPolicy().lockedApps());
+    assertFalse(PushRuntime.policySnapshot.appPolicy().lockedAppsFromDump());
+    assertNull(PushRuntime.policySnapshot.systemPolicy().gmsFreezer());
+    assertNull(PushRuntime.policySnapshot.systemPolicy().deepDoze());
+    assertEquals(View.GONE, divider.getVisibility());
+    assertEquals(View.GONE, gmsFreezer.getVisibility());
+    assertEquals(View.GONE, deepDozeText.getVisibility());
+   });
+  } finally {
+   PushRuntime.policySnapshot = previousSnapshot;
+   in.runOnMainSync(() -> {
+    if (activity.activeAppSheet != null && activity.activeAppSheet.isShowing()) {
+     activity.activeAppSheet.dismiss();
+    }
+    if (previousRows.get() != null) {
+     try {
+      rowsField.set(activity, previousRows.get());
+     } catch (IllegalAccessException e) {
+      throw new AssertionError(e);
+     }
+    }
+    activity.renderApps();
+    activity.renderConnection();
+   });
+  }
+ }
+ @Test public void liveSystemPolicyRefreshMatchesPlatformEnvironment() {
+  int targetRevision = PushRuntime.refresh(c);
+  long deadline = android.os.SystemClock.elapsedRealtime() + 10_000L;
+  while (PushRuntime.policySnapshot.revision() < targetRevision
+      && android.os.SystemClock.elapsedRealtime() < deadline) {
+   android.os.SystemClock.sleep(25L);
+  }
+  assertTrue("Expected live policy snapshot revision to reach " + targetRevision,
+      PushRuntime.policySnapshot.revision() >= targetRevision);
+  in.waitForIdleSync();
+  boolean expectedGmsEnabled;
+  try {
+   expectedGmsEnabled = c.getPackageManager().getApplicationInfo(
+       SystemPushPolicy.GMS_PACKAGE,
+       android.content.pm.PackageManager.ApplicationInfoFlags.of(0)).enabled;
+  } catch (android.content.pm.PackageManager.NameNotFoundException absent) {
+   expectedGmsEnabled = false;
+  }
+  android.os.PowerManager power = c.getSystemService(android.os.PowerManager.class);
+  final boolean expectedGmsDozeAnomaly = expectedGmsEnabled && power != null
+      && !power.isIgnoringBatteryOptimizations(SystemPushPolicy.GMS_PACKAGE);
+  boolean expectedAutoSync = ContentResolver.getMasterSyncAutomatically();
+  in.runOnMainSync(() -> {
+   activity.selectTab(R.id.nav_connection);
+   activity.renderConnection();
+   TextView autoSync = activity.ui(R.id.autoSyncText);
+   View divider = activity.ui(R.id.systemPolicyDivider);
+   TextView gmsDoze = activity.ui(R.id.gmsDozeText);
+   TextView gmsFreezer = activity.ui(R.id.gmsFreezerText);
+   TextView deepDoze = activity.ui(R.id.deepDozeText);
+   assertEquals(c.getString(R.string.auto_sync_label,
+       c.getString(expectedAutoSync ? R.string.enabled_state : R.string.disabled_state)),
+       autoSync.getText().toString());
+   assertFalse(DirectGmsAccess.isReady(c));
+   assertEquals(View.GONE, gmsFreezer.getVisibility());
+   assertEquals(View.GONE, deepDoze.getVisibility());
+   assertEquals(expectedGmsDozeAnomaly ? View.VISIBLE : View.GONE, gmsDoze.getVisibility());
+   assertEquals(expectedGmsDozeAnomaly ? View.VISIBLE : View.GONE, divider.getVisibility());
+  });
+ }
+ @Test public void resumingActivityRescansAppsEvenWhenSystemListsStayUnchanged() throws Exception {
+  awaitApps(activity);
+  Field workerField = PushRuntime.class.getDeclaredField("SETTINGS_WORKER");
+  workerField.setAccessible(true);
+  ExecutorService settingsWorker = (ExecutorService) workerField.get(null);
+  Field appsLoadedField = MainActivity.class.getDeclaredField("appsLoaded");
+  Field rowsField = MainActivity.class.getDeclaredField("rows");
+  Field awaitingField = MainActivity.class.getDeclaredField("awaitingAppPolicy");
+  appsLoadedField.setAccessible(true);
+  rowsField.setAccessible(true);
+  awaitingField.setAccessible(true);
+
+  CountDownLatch workerBlocked = new CountDownLatch(1);
+  CountDownLatch releaseWorker = new CountDownLatch(1);
+  CountDownLatch workerExited = new CountDownLatch(1);
+  AtomicReference<PushRuntime.AppPolicy> policyBefore = new AtomicReference<>();
+  AtomicReference<Integer> rowCountBefore = new AtomicReference<>(0);
+  try {
+   settingsWorker.execute(() -> {
+    workerBlocked.countDown();
+    try {
+     releaseWorker.await();
+    } catch (InterruptedException e) {
+     Thread.currentThread().interrupt();
+    } finally {
+     workerExited.countDown();
+    }
+   });
+   assertTrue("Settings worker should block before resuming", workerBlocked.await(10, TimeUnit.SECONDS));
+
+   in.runOnMainSync(() -> {
+    try {
+     policyBefore.set(PushRuntime.policySnapshot.appPolicy());
+     rowCountBefore.set(((List<?>) rowsField.get(activity)).size());
+     appsLoadedField.setBoolean(activity, false);
+     rowsField.set(activity, Collections.emptyList());
+     in.callActivityOnPause(activity);
+     in.callActivityOnResume(activity);
+     assertTrue("Resuming should wait for its target policy revision", awaitingField.getBoolean(activity));
+     // Interleave an unrelated signal before the target policy revision finishes.
+     PushRuntime.signal();
+    } catch (IllegalAccessException e) { throw new AssertionError(e); }
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    try {
+     assertTrue("Interleaved signal must not clear awaitingAppPolicy before target revision",
+         awaitingField.getBoolean(activity));
+     assertFalse("Apps must not rescan before target policy revision arrives",
+         appsLoadedField.getBoolean(activity));
+    } catch (IllegalAccessException e) { throw new AssertionError(e); }
+   });
+
+   releaseWorker.countDown();
+   assertTrue("Blocked worker task should exit cleanly", workerExited.await(10, TimeUnit.SECONDS));
+   awaitApps(activity);
+   in.waitForIdleSync();
+
+   in.runOnMainSync(() -> {
+    try {
+     assertEquals("System lists stayed unchanged during resume",
+         policyBefore.get(), PushRuntime.policySnapshot.appPolicy());
+     assertFalse(awaitingField.getBoolean(activity));
+     assertTrue("Apps should rescan on resume even with unchanged system lists",
+         appsLoadedField.getBoolean(activity));
+     assertEquals("Rescan should restore scanned app count",
+         rowCountBefore.get().intValue(), ((List<?>) rowsField.get(activity)).size());
+    } catch (IllegalAccessException e) { throw new AssertionError(e); }
+   });
+  } finally {
+   releaseWorker.countDown();
+   workerExited.await(10, TimeUnit.SECONDS);
+  }
+ }
+ @Test public void appDetailsSheetDisplaysConditionalDozeHintImmediatelyBelowDozeRow() {
+  in.runOnMainSync(() -> {
+   try {
+    FcmAppScanner.AppEntry app = new FcmAppScanner.AppEntry("com.example.mail", "Mail App", true);
+    Set<String> whitelist = Collections.singleton(app.packageName);
+    Field dozeField = AppDiagnostics.class.getDeclaredField("ignoresDoze");
+    dozeField.setAccessible(true);
+
+    AppDiagnostics notExempt = healthyRow(activity, app, whitelist, Collections.emptySet());
+    dozeField.set(notExempt, Boolean.FALSE);
+    assertFalse("Per-app Doze exemption off must not mark app as needing attention", notExempt.needsAttention());
+
+    activity.showApp(notExempt);
+    assertNotNull(activity.activeAppSheet);
+    assertTrue(activity.activeAppSheet.isShowing());
+    View detailRoot = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    TextView detailDoze = detailRoot.findViewById(R.id.detailDoze);
+    TextView detailDozeHint = detailRoot.findViewById(R.id.detailDozeHint);
+    TextView detailStopped = detailRoot.findViewById(R.id.detailStopped);
+    assertTrue(detailDoze.getParent() instanceof android.view.ViewGroup);
+    android.view.ViewGroup backgroundContainer = (android.view.ViewGroup) detailDoze.getParent();
+    assertSame(backgroundContainer, detailDozeHint.getParent());
+    assertSame(backgroundContainer, detailStopped.getParent());
+    int dozeIndex = backgroundContainer.indexOfChild(detailDoze);
+    assertEquals(dozeIndex + 1, backgroundContainer.indexOfChild(detailDozeHint));
+    assertEquals(dozeIndex + 2, backgroundContainer.indexOfChild(detailStopped));
+
+    int titleColor = com.google.android.material.color.MaterialColors.getColor(
+        detailDoze, com.google.android.material.R.attr.colorOnSurface);
+    int errorColor = com.google.android.material.color.MaterialColors.getColor(
+        detailDoze, androidx.appcompat.R.attr.colorError);
+    assertEquals(c.getString(R.string.doze_label, c.getString(R.string.disabled_state)),
+        detailDoze.getText().toString());
+    assertEquals(titleColor, detailDoze.getCurrentTextColor());
+    assertNotEquals(errorColor, detailDoze.getCurrentTextColor());
+    assertEquals(View.VISIBLE, detailDozeHint.getVisibility());
+    assertEquals(c.getString(R.string.doze_normal_priority_hint), detailDozeHint.getText().toString());
+    activity.activeAppSheet.dismiss();
+
+    AppDiagnostics exempt = healthyRow(activity, app, whitelist, Collections.emptySet());
+    dozeField.set(exempt, Boolean.TRUE);
+    activity.showApp(exempt);
+    detailRoot = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    detailDoze = detailRoot.findViewById(R.id.detailDoze);
+    detailDozeHint = detailRoot.findViewById(R.id.detailDozeHint);
+    assertEquals(c.getString(R.string.doze_label, c.getString(R.string.enabled_state)),
+        detailDoze.getText().toString());
+    assertEquals(titleColor, detailDoze.getCurrentTextColor());
+    assertEquals(View.GONE, detailDozeHint.getVisibility());
+    activity.activeAppSheet.dismiss();
+
+    AppDiagnostics unknown = healthyRow(activity, app, whitelist, Collections.emptySet());
+    dozeField.set(unknown, null);
+    activity.showApp(unknown);
+    detailRoot = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    detailDoze = detailRoot.findViewById(R.id.detailDoze);
+    detailDozeHint = detailRoot.findViewById(R.id.detailDozeHint);
+    assertEquals(c.getString(R.string.doze_label, c.getString(R.string.unknown_state)),
+        detailDoze.getText().toString());
+    assertEquals(titleColor, detailDoze.getCurrentTextColor());
+    assertEquals(View.GONE, detailDozeHint.getVisibility());
+    activity.activeAppSheet.dismiss();
+   } catch (Exception e) { throw new AssertionError(e); }
+  });
+ }
  @Test public void backgroundNetworkChangesDeferProbeUntilForegroundOrLoss() {
   for(int i=0;i<200 && PushRuntime.busy();i++) android.os.SystemClock.sleep(100);
   assertFalse("Previous network checks must settle before testing background deferral", PushRuntime.busy());
@@ -1302,10 +1828,29 @@ public class PushDashboardTest {
     assertEquals(0, c.getResources().getIdentifier("runtimeInfoText", "id", pkg));
     assertEquals(0, c.getResources().getIdentifier("currentValueText", "id", pkg));
     assertEquals(0, c.getResources().getIdentifier("observeSwitch", "id", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gmsListText", "id", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gmsProcListText", "id", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gmsListHint", "id", pkg));
+    assertEquals(0, c.getResources().getIdentifier("deepDozeDivider", "id", pkg));
+    assertEquals(0, c.getResources().getIdentifier("deepDozeHint", "id", pkg));
     assertEquals(0, c.getResources().getIdentifier("settings_title", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("observe_events", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("appearance_title_v3", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("helper_evidence", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_doze_label", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_list_label", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_proc_whitelist_label", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_proc_main_included", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_proc_legacy_only", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_freezer_none", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_freezer_count", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_freezer_count_max", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_list_stock_hint", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_proc_legacy_hint", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("gms_freezer_active_hint", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("deep_doze_standard", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("deep_doze_shortened", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("deep_doze_shortened_hint", "string", pkg));
 
     TextView source = activity.ui(R.id.connectionSource);
     assertEquals(View.VISIBLE, source.getVisibility());

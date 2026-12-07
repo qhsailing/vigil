@@ -36,6 +36,9 @@ final class DirectGmsAccess {
         }
     }
 
-    static EnhancedStatus.Result query() { return SettingsUserService.queryGcmState(Process.myUid() / 100000); }
+    static EnhancedStatus.Result query() { return queryDetailed().result(); }
+    static GmsConnectionState.QueryResult queryDetailed() {
+        return SettingsUserService.queryGcmDetailed(Process.myUid() / 100000);
+    }
     private DirectGmsAccess() { }
 }

@@ -13,6 +13,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** Read-only access: no key editor, package injection or settings writes. */
 public final class SettingsGuard {
@@ -20,6 +21,7 @@ public final class SettingsGuard {
     public static final String LOCKED_APPS_KEY = "locked_apps";
     private static final long DUMP_CACHE_TTL_MS = 5000L;
     private static final Object DUMP_LOCK = new Object();
+    private static long dumpGeneration;
     private static Set<String> cachedDumpResult;
     private static int cachedDumpUser = -1;
     private static long cachedDumpAtMs;
@@ -27,6 +29,7 @@ public final class SettingsGuard {
 
     static void invalidateLockedAppsCache() {
         synchronized (DUMP_LOCK) {
+            dumpGeneration++;
             clearDumpCacheLocked();
         }
     }
@@ -43,34 +46,66 @@ public final class SettingsGuard {
         catch (RuntimeException e) { return null; }
     }
 
+    record LockedAppsRead(Set<String> packages, boolean fromPrivilegedDump, boolean needsPrivilegedFallback) {
+        static final LockedAppsRead EMPTY = new LockedAppsRead(null, false, false);
+    }
+
     public static Set<String> readLockedApps(Context context) {
+        return readLockedAppsWithSource(context, () -> true).packages();
+    }
+
+    static LockedAppsRead readLockedAppsWithSource(Context context, BooleanSupplier isForeground) {
+        if (context == null) return LockedAppsRead.EMPTY;
         int userId = android.os.Process.myUid() / 100000;
         try {
             String raw = Settings.System.getString(context.getContentResolver(), LOCKED_APPS_KEY);
-            if (raw != null) return LockedAppsParser.parse(raw, userId);
+            if (raw != null) return new LockedAppsRead(LockedAppsParser.parse(raw, userId), false, false);
         } catch (RuntimeException ignored) { }
         if (!DirectGmsAccess.isReady(context)) {
             invalidateLockedAppsCache();
-            return null;
+            return LockedAppsRead.EMPTY;
         }
+        long startGeneration;
         synchronized (DUMP_LOCK) {
             long now = SystemClock.elapsedRealtime();
-            if (hasCachedDump && cachedDumpUser == userId && now - cachedDumpAtMs >= 0L
-                    && now - cachedDumpAtMs < DUMP_CACHE_TTL_MS && DirectGmsAccess.isReady(context)) {
-                return cachedDumpResult;
+            if (hasCachedDump && cachedDumpUser == userId && now >= cachedDumpAtMs
+                    && now - cachedDumpAtMs < DUMP_CACHE_TTL_MS) {
+                return new LockedAppsRead(cachedDumpResult, true, false);
             }
-            String dumped = dumpLockedApps(userId);
-            if (!DirectGmsAccess.isReady(context)) {
-                clearDumpCacheLocked();
-                return null;
+            startGeneration = dumpGeneration;
+        }
+        if (isForeground == null || !isForeground.getAsBoolean()) {
+            return new LockedAppsRead(null, false, true);
+        }
+        if (!DirectGmsAccess.isReady(context)) {
+            invalidateLockedAppsCache();
+            return LockedAppsRead.EMPTY;
+        }
+        if (!isForeground.getAsBoolean()) {
+            return new LockedAppsRead(null, false, true);
+        }
+        String dumped = dumpLockedApps(userId);
+        if (Thread.currentThread().isInterrupted()) return LockedAppsRead.EMPTY;
+        if (!DirectGmsAccess.isReady(context)) {
+            invalidateLockedAppsCache();
+            return LockedAppsRead.EMPTY;
+        }
+        Set<String> parsed = LockedAppsParser.parse(dumped, userId);
+        long measuredAt = SystemClock.elapsedRealtime();
+        synchronized (DUMP_LOCK) {
+            if (dumpGeneration != startGeneration) {
+                return LockedAppsRead.EMPTY;
             }
-            Set<String> parsed = LockedAppsParser.parse(dumped, userId);
             cachedDumpResult = parsed;
             cachedDumpUser = userId;
-            cachedDumpAtMs = SystemClock.elapsedRealtime();
+            cachedDumpAtMs = measuredAt;
             hasCachedDump = true;
-            return parsed;
         }
+        if (!DirectGmsAccess.isReady(context)) {
+            invalidateLockedAppsCache();
+            return LockedAppsRead.EMPTY;
+        }
+        return new LockedAppsRead(parsed, true, false);
     }
 
     private static String dumpLockedApps(int userId) {
