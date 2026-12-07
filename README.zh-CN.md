@@ -96,5 +96,6 @@
   - [构建、签名与 Android 17 CI 验证指南](docs/BUILDING.md)
   - [一次性诊断授权、撤销与验证范围](docs/DIRECT_DIAGNOSTIC_ACCESS.md)
   - [HyperOS 4 实机核对清单](docs/HYPEROS_CHECKS.md)
+  - [常见问题：国行小米 / HyperOS 收不到 Muse 后台通知的原因与自查方法](https://github.com/qhsailing/vigil/discussions/46)
 
 采用 MIT 许可协议开源，详见 [LICENSE](LICENSE)。HyperOS 系统策略研究参考 [dingwen07/hyperos-fcm-fix](https://github.com/dingwen07/hyperos-fcm-fix)。
