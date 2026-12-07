@@ -2288,6 +2288,17 @@ public class PushDashboardTest {
      awaitIconRotationZero();
      awaitToolbarRefreshStatus(View.GONE, null);
 
+     // 4b2. Instant offline completion (< 1 VSync frame) still plays one clean 360deg turn and settles at 0f.
+     PushRuntime.probeRunnerForTest = ctx -> NetworkProbe.State.OFFLINE;
+     in.runOnMainSync(() -> {
+      activity.refreshStatusDurationOverrideMs = 800L;
+      activity.ui(R.id.toolbarRefreshBtn).performClick();
+     });
+     awaitIconRotationNonZero();
+     awaitToolbarRefreshStatus(View.VISIBLE, c.getString(R.string.refresh_succeeded));
+     awaitIconRotationZero();
+     awaitToolbarRefreshStatus(View.GONE, null);
+
      // 4c. animator_duration_scale = 0 keeps rotation at 0f and never blocks waitForIdleSync().
      readShellCommand("settings put global animator_duration_scale 0");
      awaitAnimatorsEnabled(false);

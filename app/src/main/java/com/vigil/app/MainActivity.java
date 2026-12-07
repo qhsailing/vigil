@@ -13,7 +13,9 @@ import android.os.*;
 import android.text.TextUtils;
 import android.view.*;
 import android.view.accessibility.AccessibilityManager;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.Interpolator;
 import android.view.animation.LinearInterpolator;
 import android.widget.*;
 import androidx.appcompat.app.*;
@@ -44,6 +46,7 @@ public class MainActivity extends AppCompatActivity {
     static final long DEFAULT_REFRESH_FAILURE_DURATION_MS = 3500L;
     private static final long REFRESH_SPIN_DURATION_MS = 750L;
     private static final long REFRESH_SETTLE_MAX_DURATION_MS = 650L;
+    private static final long REFRESH_SINGLE_TURN_DURATION_MS = 500L;
     // The system can return a tile result after the activity that requested it is gone.
     private static WeakReference<MainActivity> tileFeedbackActivity = new WeakReference<>(null);
     private static int pendingTileFeedback;
@@ -75,6 +78,7 @@ public class MainActivity extends AppCompatActivity {
     private ValueAnimator refreshSpinAnimator;
     private ValueAnimator refreshSettleAnimator;
     private float refreshIconRotationDegrees;
+    private boolean refreshSpinMoved;
     private boolean reconnectRowVisible;
     private final Runnable stalePermissionCheck = ShizukuBridge::clearStalePermissionRequest;
     private final Runnable hideRefreshStatusRunnable = () -> {
@@ -488,6 +492,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         float startAngle = normalizeAngle(refreshIconRotationDegrees);
+        refreshSpinMoved = false;
         ValueAnimator animator = ValueAnimator.ofFloat(startAngle, startAngle + 360f);
         animator.setDuration(REFRESH_SPIN_DURATION_MS);
         animator.setInterpolator(new LinearInterpolator());
@@ -498,7 +503,11 @@ public class MainActivity extends AppCompatActivity {
                 cancelRefreshSpinAnimator(true);
                 return;
             }
-            setRefreshIconRotation((Float) anim.getAnimatedValue());
+            float value = (Float) anim.getAnimatedValue();
+            if (Math.abs(value - startAngle) > 1f) {
+                refreshSpinMoved = true;
+            }
+            setRefreshIconRotation(value);
         });
         refreshSpinAnimator = animator;
         animator.start();
@@ -511,32 +520,42 @@ public class MainActivity extends AppCompatActivity {
         cancelRefreshSpinAnimator(false);
         cancelRefreshSettleAnimator(false);
         if (!ValueAnimator.areAnimatorsEnabled()) {
+            refreshSpinMoved = false;
             setRefreshIconRotation(0f);
             return;
         }
         float current = normalizeAngle(refreshIconRotationDegrees);
-        if (current <= 1f || current >= 359f) {
+        boolean completedBeforeFirstFrame = !refreshSpinMoved && (current <= 1f || current >= 359f);
+        refreshSpinMoved = false;
+        if (!completedBeforeFirstFrame && (current <= 1f || current >= 359f)) {
             setRefreshIconRotation(0f);
             return;
         }
-        float remaining = 360f - current;
-        float spinVelocityDegPerMs = 360f / REFRESH_SPIN_DURATION_MS;
-        // DecelerateInterpolator(f) starts with derivative 2 * f. Choose duration and factor jointly
-        // so the initial settle angular velocity matches spinVelocityDegPerMs exactly without speeding up.
-        float linearDurationMs = remaining / spinVelocityDegPerMs;
-        float defaultDecelDurationMs = 2f * linearDurationMs;
+        float startAngle = completedBeforeFirstFrame ? 0f : current;
+        float remaining = 360f - startAngle;
         long duration;
-        float decelFactor;
-        if (defaultDecelDurationMs <= REFRESH_SETTLE_MAX_DURATION_MS) {
-            duration = Math.max(80L, Math.round(defaultDecelDurationMs));
-            decelFactor = Math.max(0.5f, (spinVelocityDegPerMs * duration) / (2f * remaining));
+        Interpolator interpolator;
+        if (completedBeforeFirstFrame) {
+            // Instant/offline checks can finish before the first VSync tick; still play one clean turn.
+            duration = REFRESH_SINGLE_TURN_DURATION_MS;
+            interpolator = new AccelerateDecelerateInterpolator();
         } else {
-            duration = Math.max(REFRESH_SETTLE_MAX_DURATION_MS, Math.round(linearDurationMs));
-            decelFactor = Math.max(0.5f, (spinVelocityDegPerMs * duration) / (2f * remaining));
+            float spinVelocityDegPerMs = 360f / REFRESH_SPIN_DURATION_MS;
+            // DecelerateInterpolator(f) starts with derivative 2 * f. Choose duration and factor jointly
+            // so the initial settle angular velocity matches spinVelocityDegPerMs exactly without speeding up.
+            float linearDurationMs = remaining / spinVelocityDegPerMs;
+            float defaultDecelDurationMs = 2f * linearDurationMs;
+            if (defaultDecelDurationMs <= REFRESH_SETTLE_MAX_DURATION_MS) {
+                duration = Math.max(80L, Math.round(defaultDecelDurationMs));
+            } else {
+                duration = Math.max(REFRESH_SETTLE_MAX_DURATION_MS, Math.round(linearDurationMs));
+            }
+            float decelFactor = Math.max(0.5f, (spinVelocityDegPerMs * duration) / (2f * remaining));
+            interpolator = new DecelerateInterpolator(decelFactor);
         }
-        ValueAnimator settle = ValueAnimator.ofFloat(current, 360f);
+        ValueAnimator settle = ValueAnimator.ofFloat(startAngle, 360f);
         settle.setDuration(duration);
-        settle.setInterpolator(new DecelerateInterpolator(decelFactor));
+        settle.setInterpolator(interpolator);
         settle.addUpdateListener(anim -> {
             if (!ValueAnimator.areAnimatorsEnabled()) {
                 cancelRefreshSettleAnimator(true);
@@ -586,6 +605,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void clearToolbarRefreshUiState() {
         activeManualRefreshTicket = null;
+        refreshSpinMoved = false;
         connectionHandler.removeCallbacks(hideRefreshStatusRunnable);
         cancelRefreshSpinAnimator(false);
         cancelRefreshSettleAnimator(false);
