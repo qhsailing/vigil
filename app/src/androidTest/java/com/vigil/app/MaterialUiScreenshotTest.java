@@ -59,13 +59,52 @@ public class MaterialUiScreenshotTest {
         SystemClock.sleep(400);
         if ("03-compact-320dp".equals(name) || "04-compact-large-font".equals(name)) {
             instrumentation.runOnMainSync(() -> {
+                android.widget.TextView refreshStatus = activity.ui(R.id.toolbarRefreshStatus);
+                refreshStatus.setText(R.string.refresh_failed);
+                refreshStatus.setTextColor(com.google.android.material.color.MaterialColors.getColor(
+                        refreshStatus, androidx.appcompat.R.attr.colorError));
+                refreshStatus.setVisibility(android.view.View.VISIBLE);
+                activity.ui(R.id.toolbarContainer).requestLayout();
+            });
+            instrumentation.waitForIdleSync();
+            SystemClock.sleep(250);
+            instrumentation.runOnMainSync(() -> {
                 android.view.View nav = activity.ui(R.id.bottomNav);
                 android.graphics.Rect visible = new android.graphics.Rect();
                 assertTrue("Bottom navigation must be visible", nav.isShown() && nav.getGlobalVisibleRect(visible));
                 assertTrue("Bottom navigation must have non-zero size", nav.getWidth() > 0 && nav.getHeight() > 0);
                 assertEquals("Bottom navigation must not be clipped horizontally", nav.getWidth(), visible.width());
                 assertEquals("Bottom navigation must not be clipped vertically", nav.getHeight(), visible.height());
+
+                android.widget.TextView title = activity.ui(R.id.toolbarTitle);
+                android.widget.TextView refreshStatus = activity.ui(R.id.toolbarRefreshStatus);
+                android.view.View refreshBtn = activity.ui(R.id.toolbarRefreshBtn);
+                android.graphics.Rect titleRect = new android.graphics.Rect();
+                android.graphics.Rect statusRect = new android.graphics.Rect();
+                android.graphics.Rect btnRect = new android.graphics.Rect();
+                assertTrue("Toolbar title must be visible", title.isShown() && title.getGlobalVisibleRect(titleRect));
+                assertEquals("Toolbar title must not clip horizontally", title.getWidth(), titleRect.width());
+                assertEquals("Toolbar title must not clip vertically", title.getHeight(), titleRect.height());
+                assertTrue("Toolbar refresh status must be visible", refreshStatus.isShown() && refreshStatus.getGlobalVisibleRect(statusRect));
+                assertEquals("Toolbar refresh status must not clip horizontally", refreshStatus.getWidth(), statusRect.width());
+                assertEquals("Toolbar refresh status must not clip vertically", refreshStatus.getHeight(), statusRect.height());
+                android.text.Layout statusLayout = refreshStatus.getLayout();
+                assertNotNull("Toolbar refresh status layout must be measured", statusLayout);
+                assertEquals("Toolbar refresh status must stay single-line", 1, statusLayout.getLineCount());
+                assertEquals("Toolbar refresh status must not ellipsize", 0, statusLayout.getEllipsisCount(0));
+                assertTrue("Toolbar refresh button must be visible", refreshBtn.isShown() && refreshBtn.getGlobalVisibleRect(btnRect));
+                assertEquals("Toolbar refresh button must not clip horizontally", refreshBtn.getWidth(), btnRect.width());
+                assertEquals("Toolbar refresh button must not clip vertically", refreshBtn.getHeight(), btnRect.height());
+                assertFalse("Toolbar title and refresh status must not overlap", android.graphics.Rect.intersects(titleRect, statusRect));
+                assertFalse("Toolbar refresh status and button must not overlap", android.graphics.Rect.intersects(statusRect, btnRect));
             });
+            saveScreenshot(instrumentation, context, name + "-refresh-status");
+            instrumentation.runOnMainSync(() -> {
+                android.widget.TextView refreshStatus = activity.ui(R.id.toolbarRefreshStatus);
+                refreshStatus.setText("");
+                refreshStatus.setVisibility(android.view.View.GONE);
+            });
+            instrumentation.waitForIdleSync();
             saveScreenshot(instrumentation, context, name);
             instrumentation.runOnMainSync(() -> {
                 activity.selectTab(R.id.nav_settings);

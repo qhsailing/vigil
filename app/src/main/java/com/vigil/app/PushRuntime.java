@@ -34,7 +34,10 @@ final class PushRuntime {
     private static Integer pendingDiagnosticsGmsUid;
     private static Integer latestPolicyGmsUid;
     private static long privilegedEpoch;
+    private static long testResetGeneration;
+    private static long activeProbeGeneration;
     private static int requestedPolicyRevision;
+    private static int requestedProbeSequence;
     private static volatile int networkRevision;
     private static SettingsChangeMonitor observer;
     private static SettingsChangeMonitor lockedAppsObserver;
@@ -56,10 +59,21 @@ final class PushRuntime {
                 new SystemPushPolicy(null, null, null),
                 0);
     }
+    record ProbeSnapshot(int sequence, int networkRevision, NetworkProbe.State state, long checkedAt) {
+        static final ProbeSnapshot INITIAL = new ProbeSnapshot(0, 0, NetworkProbe.State.NOT_CHECKED, 0L);
+    }
+    record RefreshTicket(int policyRevision, int probeSequence, int enhancedSequence) { }
+    interface ProbeRunner {
+        NetworkProbe.State check(Context context);
+    }
     static volatile PolicySnapshot policySnapshot = PolicySnapshot.INITIAL;
+    static volatile ProbeSnapshot probeSnapshot = ProbeSnapshot.INITIAL;
+    static volatile ProbeRunner probeRunnerForTest;
     static volatile String monitorError;
-    static volatile NetworkProbe.State network = NetworkProbe.State.NOT_CHECKED;
-    static volatile long checkedAt;
+
+    static int currentNetworkRevision() {
+        return networkRevision;
+    }
     static void add(Runnable listener) { LISTENERS.add(listener); }
     static void addForeground(Context context, Runnable listener) {
         LISTENERS.add(listener);
@@ -438,48 +452,136 @@ final class PushRuntime {
         });
     }
 
-    static boolean check(Context context, boolean requestRecovery) {
+    static void check(Context context, boolean requestRecovery) {
+        checkWithTicket(context, requestRecovery);
+    }
+
+    static RefreshTicket checkWithTicket(Context context, boolean requestRecovery) {
+        int policyRev;
         synchronized (PushRuntime.class) {
             SettingsGuard.invalidateLockedAppsCache();
             SystemPushDiagnostics.invalidateCache();
-            refresh(context);
+            policyRev = refresh(context);
         }
-        EnhancedRuntime.request(context, true);
-        return probeNetwork(context, requestRecovery);
+        int enhancedSeq = EnhancedRuntime.request(context, true);
+        int probeSeq = probeNetwork(context, requestRecovery);
+        return new RefreshTicket(policyRev, probeSeq, enhancedSeq);
     }
-    private static synchronized boolean probeNetwork(Context context, boolean requestRecovery) {
+
+    private static synchronized int probeNetwork(Context context, boolean requestRecovery) {
         pendingNetworkProbe = false;
+        int targetSeq = ++requestedProbeSequence;
         if (busy) {
             pendingCheck = true;
             pendingRecovery |= requestRecovery;
-            return false;
+            return targetSeq;
         }
         busy = true;
+        activeProbeGeneration = testResetGeneration;
         Context c = context.getApplicationContext();
-        int revision = networkRevision;
+        runProbeLoop(c, requestRecovery, targetSeq, activeProbeGeneration);
+        changed();
+        return targetSeq;
+    }
+
+    private static void runProbeLoop(Context c, boolean initialRecovery, int initialTargetSeq, long runGeneration) {
         NETWORK_WORKER.execute(() -> {
+            boolean recovery = initialRecovery;
+            int targetSeq = initialTargetSeq;
+            boolean completedCleanly = false;
             try {
-                if (requestRecovery && Boolean.TRUE.equals(readGmsAvailable(c)) && NetworkProbe.online(c) && DiagnosticPreferences.requestAllowed(c)) {
-                    FcmReconnect.requestHeartbeat(c);
-                    DiagnosticPreferences.prefs(c).edit().putLong("request_time", System.currentTimeMillis()).apply();
+                while (true) {
+                    final int revision;
+                    final ProbeRunner runner;
+                    synchronized (PushRuntime.class) {
+                        if (runGeneration != testResetGeneration) {
+                            if (activeProbeGeneration == runGeneration) busy = false;
+                            completedCleanly = true;
+                            return;
+                        }
+                        if (probeSnapshot.sequence() >= targetSeq
+                                && probeSnapshot.networkRevision() == networkRevision
+                                && probeSnapshot.state() == NetworkProbe.State.OFFLINE
+                                && !pendingCheck) {
+                            if (activeProbeGeneration == runGeneration) busy = false;
+                            completedCleanly = true;
+                            return;
+                        }
+                        revision = networkRevision;
+                        runner = probeRunnerForTest;
+                    }
+                    if (recovery && Boolean.TRUE.equals(readGmsAvailable(c)) && NetworkProbe.online(c)
+                            && DiagnosticPreferences.requestAllowed(c)) {
+                        FcmReconnect.requestHeartbeat(c);
+                        DiagnosticPreferences.prefs(c).edit().putLong("request_time", System.currentTimeMillis()).apply();
+                    }
+                    NetworkProbe.State measured = runner != null ? runner.check(c) : NetworkProbe.check(c);
+                    long measuredAt = System.currentTimeMillis();
+
+                    boolean again;
+                    synchronized (PushRuntime.class) {
+                        if (runGeneration != testResetGeneration) {
+                            if (activeProbeGeneration == runGeneration) busy = false;
+                            completedCleanly = true;
+                            return;
+                        }
+                        // A result for an old network must never overwrite a newer loss/capability event
+                        // or a ticket already settled as OFFLINE.
+                        if (revision == networkRevision
+                                && (targetSeq > probeSnapshot.sequence()
+                                        || probeSnapshot.state() == NetworkProbe.State.NOT_CHECKED)) {
+                            probeSnapshot = new ProbeSnapshot(targetSeq, revision, measured, measuredAt);
+                        }
+                        boolean networkChangedWhileProbing = revision != networkRevision
+                                && !FOREGROUND_LISTENERS.isEmpty()
+                                && probeSnapshot.state() != NetworkProbe.State.OFFLINE;
+                        again = pendingCheck || networkChangedWhileProbing;
+                        if (again) {
+                            recovery = pendingRecovery;
+                            targetSeq = requestedProbeSequence;
+                            pendingCheck = false;
+                            pendingRecovery = false;
+                        } else {
+                            if (probeSnapshot.sequence() < requestedProbeSequence
+                                    && probeSnapshot.state() != NetworkProbe.State.NOT_CHECKED) {
+                                probeSnapshot = new ProbeSnapshot(
+                                        requestedProbeSequence,
+                                        networkRevision,
+                                        probeSnapshot.state(),
+                                        probeSnapshot.checkedAt());
+                            }
+                            if (activeProbeGeneration == runGeneration) busy = false;
+                            completedCleanly = true;
+                        }
+                    }
+                    changed();
+                    if (!again) return;
                 }
-                NetworkProbe.State measured = NetworkProbe.check(c);
-                long measuredAt = System.currentTimeMillis();
-                // A result for an old network must never overwrite a newer loss/capability event.
-                MAIN.post(() -> {
-                    if (revision == networkRevision) { network = measured; checkedAt = measuredAt; }
-                });
             } finally {
-                boolean again, recovery;
-                synchronized (PushRuntime.class) {
-                    busy = false; again = pendingCheck || revision != networkRevision; recovery = pendingRecovery;
-                    pendingCheck = false; pendingRecovery = false;
+                if (!completedCleanly) {
+                    boolean notify = false;
+                    synchronized (PushRuntime.class) {
+                        if (runGeneration == testResetGeneration) {
+                            if (probeSnapshot.sequence() < requestedProbeSequence
+                                    || probeSnapshot.state() == NetworkProbe.State.NOT_CHECKED) {
+                                probeSnapshot = new ProbeSnapshot(
+                                        Math.max(probeSnapshot.sequence(), requestedProbeSequence),
+                                        networkRevision,
+                                        NetworkProbe.State.UNAVAILABLE,
+                                        probeSnapshot.checkedAt());
+                            }
+                            if (activeProbeGeneration == runGeneration) busy = false;
+                            pendingCheck = false;
+                            pendingRecovery = false;
+                            notify = true;
+                        } else if (activeProbeGeneration == runGeneration) {
+                            busy = false;
+                        }
+                    }
+                    if (notify) changed();
                 }
-                changed();
-                if (again) MAIN.post(() -> probeNetwork(c, recovery));
             }
         });
-        changed(); return true;
     }
     private static String readWhitelist(Context context) {
         try { return SettingsGuard.read(context); }
@@ -525,6 +627,11 @@ final class PushRuntime {
     static synchronized boolean busy() { return busy; }
     static synchronized int requestedPolicyRevisionForTest() { return requestedPolicyRevision; }
     static synchronized boolean hasPendingNetworkProbeForTest() { return pendingNetworkProbe; }
+    static synchronized void setProbeStateForTest(NetworkProbe.State state) {
+        ProbeSnapshot current = probeSnapshot;
+        probeSnapshot = new ProbeSnapshot(
+                current.sequence(), networkRevision, state, current.checkedAt());
+    }
     static void handleNetworkCapabilitiesChangedForTest(Context context) {
         applyNetworkCapabilitiesChanged(context, null);
     }
@@ -536,11 +643,13 @@ final class PushRuntime {
         boolean probeNow;
         synchronized (PushRuntime.class) {
             if (source != null && callback != source) return;
-            networkRevision++;
-            network = NetworkProbe.State.NOT_CHECKED;
+            int netRev = ++networkRevision;
             probeNow = !FOREGROUND_LISTENERS.isEmpty();
             pendingNetworkProbe = !probeNow;
+            probeSnapshot = new ProbeSnapshot(
+                    probeSnapshot.sequence(), netRev, NetworkProbe.State.NOT_CHECKED, 0L);
         }
+        changed();
         EnhancedRuntime.invalidate(c);
         refresh(c);
         if (probeNow) probeNetwork(c, false);
@@ -549,24 +658,37 @@ final class PushRuntime {
         Context c = context.getApplicationContext();
         synchronized (PushRuntime.class) {
             if (source != null && callback != source) return;
-            networkRevision++;
+            int netRev = ++networkRevision;
             pendingNetworkProbe = false;
-            network = NetworkProbe.State.OFFLINE;
-            checkedAt = System.currentTimeMillis();
+            pendingCheck = false;
+            pendingRecovery = false;
+            long now = System.currentTimeMillis();
+            int settledSeq = Math.max(probeSnapshot.sequence(), requestedProbeSequence);
+            probeSnapshot = new ProbeSnapshot(settledSeq, netRev, NetworkProbe.State.OFFLINE, now);
         }
         EnhancedRuntime.invalidate(c);
         changed();
+    }
+    static void awaitProbeWorkerIdleForTest() {
+        try {
+            NETWORK_WORKER.submit(() -> { }).get(5, TimeUnit.SECONDS);
+        } catch (Exception ignored) { }
     }
     static synchronized void setMonitoringEnabledForTest(Context context, boolean enabled) {
         monitoringEnabled = enabled;
         configure(context);
     }
     static synchronized void resetMonitoringForTest(Context context) {
+        testResetGeneration++;
         stopMonitors(context);
         monitoringEnabled = true;
         initialized = false;
         monitorError = null;
+        pendingCheck = false;
+        pendingRecovery = false;
         pendingNetworkProbe = false;
+        probeRunnerForTest = null;
+        EnhancedRuntime.resetForTest();
         clearPrivilegedPolicySignals();
     }
     private static void stopMonitors(Context context) {

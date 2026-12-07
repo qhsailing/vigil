@@ -150,31 +150,12 @@
                 android:orientation="vertical"
                 android:padding="16dp">
 
-                <LinearLayout
+                <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:accessibilityHeading="true"
-                        android:text="@string/network_label"
-                        android:textAppearance="@style/SectionTitle" />
-
-                    <TextView
-                        android:id="@+id/networkCheckingText"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:text="@string/checking"
-                        android:textAppearance="@style/BodyText"
-                        android:visibility="invisible" />
-                </LinearLayout>
+                    android:accessibilityHeading="true"
+                    android:text="@string/network_label"
+                    android:textAppearance="@style/SectionTitle" />
 
                 <TextView
                     android:id="@+id/networkText"
@@ -185,16 +166,10 @@
                     android:textAppearance="@style/BodyText" />
 
                 <com.vigil.app.ActionRowLayout
+                    android:id="@+id/networkActionsRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/checkBtn"
-                        style="@style/VigilSecondaryButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/check_now" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/reconnectBtn"

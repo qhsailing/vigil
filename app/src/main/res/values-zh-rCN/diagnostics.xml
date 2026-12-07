@@ -2,8 +2,10 @@
 <resources>
     <string name="connection_unknown">FCM 连接：未知</string>
     <string name="connection_access_hint">前往「设置」完成诊断授权后可自动检测</string>
-    <string name="check_now">立即检查</string>
-    <string name="request_reconnect">尝试发送心跳</string>
+    <string name="refresh_connection">刷新连接状态</string>
+    <string name="refresh_succeeded">已刷新</string>
+    <string name="refresh_failed">刷新失败</string>
+    <string name="request_reconnect">尝试重连</string>
     <string name="network_label">网络检查</string>
     <string name="network_none">尚未探测</string>
     <string name="network_offline">无可用网络</string>
@@ -14,7 +16,7 @@
     <string name="last_check">上次检查：%1$s</string>
     <string name="gms_present">Google Play 服务：已启用</string>
     <string name="gms_missing">Google Play 服务：不可用或已停用</string>
-    <string name="request_time">上次尝试发送心跳：%1$s</string>
+    <string name="request_time">上次尝试重连：%1$s</string>
     <string name="system_policy_title">系统推送环境</string>
     <string name="auto_sync_label">系统自动同步：%1$s</string>
     <string name="gms_doze_restricted_anomaly">Google Play 服务未豁免系统电池优化，息屏后推送连接可能被限制。</string>
@@ -80,7 +82,7 @@
     <string name="tile_added_to_quick_settings">磁贴已添加到快捷设置</string>
     <string name="tile_add_failed">磁贴未添加。可在快捷设置的编辑页手动添加 Vigil。</string>
     <string name="tile_add_in_progress">正在等待系统确认…</string>
-    <string name="diagnostic_observer_unavailable">自动刷新受限，请点按「立即检查」。</string>
+    <string name="diagnostic_observer_unavailable">自动刷新受限，请点按顶栏的「刷新」图标。</string>
     <string name="enhanced_checking">正在读取 FCM 状态…</string>
     <string name="enhanced_not_checked">等待检查</string>
     <string name="enhanced_restricted">系统限制读取 FCM 状态</string>
@@ -232,6 +234,6 @@
     <string name="about_upstream_summary">基于 ReedGAOOO/FCMGuard-HyperOS 开发</string>
     <string name="about_privacy_title">隐私与运行边界</string>
     <string name="about_privacy_summary">严格只读、零后台常驻、无任何数据收集</string>
-    <string name="about_privacy_body">Vigil 是一款严格只读的诊断工具，不申请后台常驻或前台服务权限，不展示常驻通知，也不收集或上传任何使用数据。\n\n诊断状态仅保存在本地。仅在前台使用且网络切换、或你主动点击「立即检查」「尝试发送心跳」时，应用才会探测 mtalk.google.com 连通性；仅在你主动点击「检查更新」或「下载并安装」时，才会请求 GitHub Releases。</string>
+    <string name="about_privacy_body">Vigil 是一款严格只读的诊断工具，不申请后台常驻或前台服务权限，不展示常驻通知，也不收集或上传任何使用数据。\n\n诊断状态仅保存在本地。仅在前台使用且网络切换、或你主动点击「刷新」「尝试重连」时，应用才会探测 mtalk.google.com 连通性；仅在你主动点击「检查更新」或「下载并安装」时，才会请求 GitHub Releases。</string>
     <string name="about_close_action">关闭</string>
 </resources>

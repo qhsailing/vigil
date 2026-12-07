@@ -2,8 +2,10 @@
 <resources>
     <string name="connection_unknown">FCM connection: unknown</string>
     <string name="connection_access_hint">Grant diagnostic access in Settings for automatic checks.</string>
-    <string name="check_now">Check now</string>
-    <string name="request_reconnect">Try heartbeat</string>
+    <string name="refresh_connection">Refresh connection status</string>
+    <string name="refresh_succeeded">Refreshed</string>
+    <string name="refresh_failed">Refresh failed</string>
+    <string name="request_reconnect">Try reconnect</string>
     <string name="network_label">Network check</string>
     <string name="network_none">Probe not run</string>
     <string name="network_offline">No active network</string>
@@ -14,7 +16,7 @@
     <string name="last_check">Last check: %1$s</string>
     <string name="gms_present">Google Play services: enabled</string>
     <string name="gms_missing">Google Play services: unavailable or disabled</string>
-    <string name="request_time">Last heartbeat attempt: %1$s</string>
+    <string name="request_time">Last reconnect attempt: %1$s</string>
     <string name="system_policy_title">System push environment</string>
     <string name="auto_sync_label">System auto-sync: %1$s</string>
     <string name="gms_doze_restricted_anomaly">Google Play services is not exempt from battery optimization; push connections may be restricted after the screen turns off.</string>
@@ -80,7 +82,7 @@
     <string name="tile_added_to_quick_settings">Tile added to Quick Settings</string>
     <string name="tile_add_failed">Tile wasn’t added. Edit Quick Settings to add Vigil.</string>
     <string name="tile_add_in_progress">Waiting for system confirmation…</string>
-    <string name="diagnostic_observer_unavailable">Auto-refresh is limited. Tap Check now.</string>
+    <string name="diagnostic_observer_unavailable">Auto-refresh is limited. Tap Refresh in the top bar.</string>
     <string name="enhanced_checking">Reading FCM state…</string>
     <string name="enhanced_not_checked">Waiting for a check</string>
     <string name="enhanced_restricted">System blocked the FCM read</string>
@@ -232,6 +234,6 @@
     <string name="about_upstream_summary">Based on ReedGAOOO/FCMGuard-HyperOS</string>
     <string name="about_privacy_title">Privacy &amp; operating boundaries</string>
     <string name="about_privacy_summary">Strictly read-only, zero background services, no telemetry</string>
-    <string name="about_privacy_body">Vigil is a strictly read-only diagnostic tool with zero background services, no persistent notifications, and no telemetry or analytics.\n\nDiagnostic observations stay local on your device. Vigil probes mtalk.google.com only on foreground network changes or when you tap Check now / Try heartbeat, and contacts GitHub Releases only when you tap Check for updates or Install update.</string>
+    <string name="about_privacy_body">Vigil is a strictly read-only diagnostic tool with zero background services, no persistent notifications, and no telemetry or analytics.\n\nDiagnostic observations stay local on your device. Vigil probes mtalk.google.com only on foreground network changes or when you tap Refresh / Try reconnect, and contacts GitHub Releases only when you tap Check for updates or Install update.</string>
     <string name="about_close_action">Close</string>
 </resources>
