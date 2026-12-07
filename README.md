@@ -96,5 +96,6 @@ Once verified, Vigil executes its fixed read-only queries under **its own UID**,
   - [Building, Signing & Android 17 CI Validation](docs/BUILDING.md)
   - [One-Time Diagnostic Grants & Validation Scope](docs/DIRECT_DIAGNOSTIC_ACCESS.md)
   - [HyperOS 4 On-Device Verification Checklist](docs/HYPEROS_CHECKS.md)
+  - [FAQ: Why Muse (`com.facebook.aura`) background notifications fail on Xiaomi / HyperOS](https://github.com/qhsailing/vigil/discussions/46)
 
 Licensed under MIT — see [LICENSE](LICENSE). HyperOS system-policy research informed by [dingwen07/hyperos-fcm-fix](https://github.com/dingwen07/hyperos-fcm-fix).
