@@ -877,14 +877,12 @@ public class MainActivity extends AppCompatActivity {
         EnvironmentUiModel.Evaluation eval = lastEnvEval;
         if (lastEnvPolicyRevision >= 0) {
             PushRuntime.PolicySnapshot latest = PushRuntime.policySnapshot;
-            if (latest.revision() != lastEnvPolicyRevision) {
-                eval = EnvironmentUiModel.evaluate(
-                        PushRuntime.probeSnapshot.state(),
-                        latest.systemPolicy(),
-                        true,
-                        PushRuntime.busy(),
-                        PushRuntime.isDiagnosticsBusy());
-            }
+            eval = EnvironmentUiModel.evaluate(
+                    PushRuntime.probeSnapshot.state(),
+                    latest.systemPolicy(),
+                    true,
+                    PushRuntime.busy(),
+                    PushRuntime.isDiagnosticsBusy());
         }
         if (kind == EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG) {
             return eval.keepAliveAction() == kind;
@@ -1263,9 +1261,18 @@ public class MainActivity extends AppCompatActivity {
     private String formatFreezerAnomaly(GreezerParser.Report freezer) {
         if (freezer == null) return "";
         Long longestMs = freezer.maxFreezeDurationMs();
-        if (longestMs != null && longestMs > 0L) {
+        boolean hasMax = longestMs != null && longestMs > 0L;
+        boolean hasNet = freezer.netFreezeObserved();
+        if (hasMax && hasNet) {
+            return getString(R.string.gms_freezer_anomaly_max_net,
+                    freezer.freezeCount(), formatCompactDuration(longestMs));
+        }
+        if (hasMax) {
             return getString(R.string.gms_freezer_anomaly_max,
                     freezer.freezeCount(), formatCompactDuration(longestMs));
+        }
+        if (hasNet) {
+            return getString(R.string.gms_freezer_anomaly_net, freezer.freezeCount());
         }
         return getString(R.string.gms_freezer_anomaly, freezer.freezeCount());
     }

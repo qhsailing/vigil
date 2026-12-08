@@ -4,19 +4,22 @@ import java.io.IOException;
 import java.io.Reader;
 import java.time.DateTimeException;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Dependency-free streaming parser for HyperOS {@code dumpsys greezer} output.
- * Extracts freeze counts, longest paired FZ->THAW duration, and socket/chain network freezes
- * for a target UID without buffering the full dump in memory.
+ * Extracts rolling 24-hour freeze counts, longest paired FZ->THAW duration clamped to the
+ * 24-hour window, and socket/chain network freezes for a target UID without buffering the full
+ * dump in memory.
  */
 final class GreezerParser {
     static final int MAX_LINE_CHARS = 4096;
     static final int MAX_LINES = 200_000;
+    static final long WINDOW_24H_MS = 24L * 60L * 60L * 1000L;
+    static final long FUTURE_SKEW_TOLERANCE_MS = 5L * 60_000L;
 
     private static final Pattern EVENT_LINE = Pattern.compile(
             "^[ \\t]*(?:(\\d{4})-(\\d{2})-(\\d{2})[T ](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?[ \\t]+-[ \\t]+)?(FZ|THAW)[ \\t]+uid[ \\t]*=[ \\t]*(\\d+)\\b(.*)$");
@@ -26,9 +29,14 @@ final class GreezerParser {
     private GreezerParser() { }
 
     static Report parse(Reader reader, int gmsUid) throws IOException {
+        return parse(reader, gmsUid, System.currentTimeMillis(), ZoneId.systemDefault());
+    }
+
+    static Report parse(Reader reader, int gmsUid, long nowEpochMs, ZoneId zone) throws IOException {
         if (reader == null || gmsUid < 0) return null;
+        ZoneId effectiveZone = zone != null ? zone : ZoneId.systemDefault();
         String uidStr = Integer.toString(gmsUid);
-        Scanner scanner = new Scanner(gmsUid, uidStr);
+        Scanner scanner = new Scanner(gmsUid, uidStr, nowEpochMs, effectiveZone);
 
         char[] chunk = new char[4096];
         StringBuilder lineBuf = new StringBuilder(256);
@@ -73,17 +81,36 @@ final class GreezerParser {
     private static final class Scanner {
         private final int gmsUid;
         private final String uidStr;
+        private final ZoneId zone;
+        private final long windowStartMs;
+        private final long upperBoundMs;
+        private final long preWindowFloorMs;
         private int totalLines;
         private int nonEmptyLines;
         private boolean recognizedGreezer;
+        private boolean seenTimestampedForUid;
+        private int untimestampedFreezeCount;
+        private boolean untimestampedNetFreeze;
         private int freezeCount;
         private Long activeStartMs;
+        private boolean activeCountedInWindow;
+        private boolean activePreWindowNet;
         private Long maxFreezeDurationMs;
         private boolean netFreezeObserved;
 
-        Scanner(int gmsUid, String uidStr) {
+        Scanner(int gmsUid, String uidStr, long nowEpochMs, ZoneId zone) {
             this.gmsUid = gmsUid;
             this.uidStr = uidStr;
+            this.zone = zone;
+            this.windowStartMs = nowEpochMs <= Long.MIN_VALUE + WINDOW_24H_MS
+                    ? Long.MIN_VALUE
+                    : nowEpochMs - WINDOW_24H_MS;
+            this.upperBoundMs = nowEpochMs >= Long.MAX_VALUE - FUTURE_SKEW_TOLERANCE_MS
+                    ? Long.MAX_VALUE
+                    : nowEpochMs + FUTURE_SKEW_TOLERANCE_MS;
+            this.preWindowFloorMs = windowStartMs <= Long.MIN_VALUE + WINDOW_24H_MS
+                    ? Long.MIN_VALUE
+                    : windowStartMs - WINDOW_24H_MS;
         }
 
         boolean onLine(String line) {
@@ -109,33 +136,105 @@ final class GreezerParser {
             if (parsedUid == null || parsedUid != gmsUid) return true;
 
             recognizedGreezer = true;
-            Long tsMs = parseTimestampMillis(matcher);
             String event = matcher.group(8);
+            String rest = matcher.group(10);
+            boolean hasNet = "FZ".equals(event)
+                    && rest != null
+                    && (rest.contains("NET_SOCKET") || rest.contains("NET_CHAIN"));
+            boolean hasTimestamp = matcher.group(1) != null;
+
+            if (!hasTimestamp) {
+                if (!seenTimestampedForUid && "FZ".equals(event)) {
+                    untimestampedFreezeCount++;
+                    if (hasNet) untimestampedNetFreeze = true;
+                }
+                return true;
+            }
+
+            Long tsMs = parseTimestampMillis(matcher, zone);
+            if (tsMs == null) {
+                return true;
+            }
+            seenTimestampedForUid = true;
+
+            if (tsMs > upperBoundMs) {
+                return true;
+            }
+
+            if (tsMs < windowStartMs) {
+                if ("FZ".equals(event)) {
+                    if (tsMs >= preWindowFloorMs) {
+                        if (activeStartMs == null) {
+                            activeStartMs = tsMs;
+                            activeCountedInWindow = false;
+                            activePreWindowNet = hasNet;
+                        } else {
+                            if (tsMs < activeStartMs) {
+                                activeStartMs = tsMs;
+                            }
+                            if (hasNet) {
+                                activePreWindowNet = true;
+                            }
+                        }
+                    }
+                } else if ("THAW".equals(event)) {
+                    clearActiveState();
+                }
+                return true;
+            }
+
+            // Event falls within [windowStartMs, upperBoundMs].
             if ("FZ".equals(event)) {
                 freezeCount++;
-                String rest = matcher.group(10);
-                if (rest != null && (rest.contains("NET_SOCKET") || rest.contains("NET_CHAIN"))) {
+                if (hasNet || activePreWindowNet) {
                     netFreezeObserved = true;
                 }
-                if (tsMs != null && (activeStartMs == null || tsMs < activeStartMs)) {
+                activeCountedInWindow = true;
+                activePreWindowNet = false;
+                if (activeStartMs == null || tsMs < activeStartMs) {
                     activeStartMs = tsMs;
                 }
             } else if ("THAW".equals(event)) {
                 if (activeStartMs != null) {
-                    if (tsMs != null && tsMs >= activeStartMs) {
-                        long duration = tsMs - activeStartMs;
-                        if (maxFreezeDurationMs == null || duration > maxFreezeDurationMs) {
-                            maxFreezeDurationMs = duration;
+                    if (!activeCountedInWindow) {
+                        if (tsMs > windowStartMs) {
+                            freezeCount++;
+                            if (activePreWindowNet) {
+                                netFreezeObserved = true;
+                            }
+                            long effectiveStart = Math.max(activeStartMs, windowStartMs);
+                            recordDuration(tsMs - effectiveStart);
                         }
+                    } else if (tsMs >= activeStartMs && tsMs > windowStartMs) {
+                        if (activePreWindowNet) {
+                            netFreezeObserved = true;
+                        }
+                        long effectiveStart = Math.max(activeStartMs, windowStartMs);
+                        recordDuration(tsMs - effectiveStart);
                     }
-                    activeStartMs = null;
+                    clearActiveState();
                 }
             }
             return true;
         }
 
+        private void clearActiveState() {
+            activeStartMs = null;
+            activeCountedInWindow = false;
+            activePreWindowNet = false;
+        }
+
+        private void recordDuration(long duration) {
+            if (maxFreezeDurationMs == null || duration > maxFreezeDurationMs) {
+                maxFreezeDurationMs = duration;
+            }
+        }
+
         Report finish() {
             if (nonEmptyLines == 0 || !recognizedGreezer) return null;
+            if (!seenTimestampedForUid) {
+                return new Report(untimestampedFreezeCount, null, untimestampedNetFreeze);
+            }
             return new Report(freezeCount, maxFreezeDurationMs, netFreezeObserved);
         }
 
@@ -161,7 +260,7 @@ final class GreezerParser {
                     || lower.contains("thaw uid");
         }
 
-        private static Long parseTimestampMillis(Matcher m) {
+        private static Long parseTimestampMillis(Matcher m, ZoneId zone) {
             String yearStr = m.group(1);
             if (yearStr == null) return null;
             try {
@@ -173,7 +272,8 @@ final class GreezerParser {
                 int second = Integer.parseInt(m.group(6));
                 int millis = parseFractionMillis(m.group(7));
                 long epochSec = LocalDateTime.of(year, month, day, hour, minute, second)
-                        .toEpochSecond(ZoneOffset.UTC);
+                        .atZone(zone)
+                        .toEpochSecond();
                 return Math.addExact(Math.multiplyExact(epochSec, 1000L), millis);
             } catch (NumberFormatException | DateTimeException | ArithmeticException invalid) {
                 return null;

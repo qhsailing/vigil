@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -20,6 +21,7 @@ import java.util.function.BooleanSupplier;
  */
 final class SystemPushDiagnostics {
     private static final long GREEZER_CACHE_TTL_MS = 10_000L;
+    private static final long GREEZER_WALL_CLOCK_DRIFT_TOLERANCE_MS = 2_000L;
     private static final long DEVICE_IDLE_CACHE_TTL_MS = 30_000L;
     private static final long PROCESS_TIMEOUT_MS = 4_500L;
     private static final Object CACHE_LOCK = new Object();
@@ -28,6 +30,8 @@ final class SystemPushDiagnostics {
     private static boolean hasGreezerCache;
     private static int cachedGmsUid = -1;
     private static long cachedGreezerAtMs;
+    private static long cachedGreezerWallMs;
+    private static ZoneId cachedGreezerZone;
     private static GreezerParser.Report cachedGreezer;
 
     private static boolean hasDeepDozeCache;
@@ -71,10 +75,43 @@ final class SystemPushDiagnostics {
         hasGreezerCache = false;
         cachedGmsUid = -1;
         cachedGreezerAtMs = 0L;
+        cachedGreezerWallMs = 0L;
+        cachedGreezerZone = null;
         cachedGreezer = null;
         hasDeepDozeCache = false;
         cachedDeepDozeAtMs = 0L;
         cachedDeepDoze = null;
+    }
+
+    static boolean isClockAndZoneConsistent(
+            long baseMono, long baseWall, ZoneId baseZone,
+            long nowMono, long nowWall, ZoneId nowZone) {
+        if (baseZone == null || !baseZone.equals(nowZone) || nowMono < baseMono) {
+            return false;
+        }
+        try {
+            long monoDelta = Math.subtractExact(nowMono, baseMono);
+            long wallDelta = Math.subtractExact(nowWall, baseWall);
+            long drift = Math.subtractExact(wallDelta, monoDelta);
+            return drift >= -GREEZER_WALL_CLOCK_DRIFT_TOLERANCE_MS
+                    && drift <= GREEZER_WALL_CLOCK_DRIFT_TOLERANCE_MS;
+        } catch (ArithmeticException overflow) {
+            return false;
+        }
+    }
+
+    private static boolean isGreezerCacheFreshLocked(
+            int targetUid, long nowMono, long nowWall, ZoneId nowZone) {
+        if (targetUid < 0
+                || !hasGreezerCache
+                || cachedGmsUid != targetUid
+                || nowMono < cachedGreezerAtMs
+                || nowMono - cachedGreezerAtMs >= GREEZER_CACHE_TTL_MS) {
+            return false;
+        }
+        return isClockAndZoneConsistent(
+                cachedGreezerAtMs, cachedGreezerWallMs, cachedGreezerZone,
+                nowMono, nowWall, nowZone);
     }
 
     static Peek peekFresh(Context context, Integer gmsUid) {
@@ -89,11 +126,9 @@ final class SystemPushDiagnostics {
         int targetUid = gmsUid != null && gmsUid >= 0 ? gmsUid : -1;
         synchronized (CACHE_LOCK) {
             long now = SystemClock.elapsedRealtime();
-            boolean greezerFresh = targetUid >= 0
-                    && hasGreezerCache
-                    && cachedGmsUid == targetUid
-                    && now >= cachedGreezerAtMs
-                    && now - cachedGreezerAtMs < GREEZER_CACHE_TTL_MS;
+            long nowWall = System.currentTimeMillis();
+            ZoneId nowZone = ZoneId.systemDefault();
+            boolean greezerFresh = isGreezerCacheFreshLocked(targetUid, now, nowWall, nowZone);
             boolean dozeFresh = hasDeepDozeCache
                     && now >= cachedDeepDozeAtMs
                     && now - cachedDeepDozeAtMs < DEVICE_IDLE_CACHE_TTL_MS;
@@ -122,12 +157,10 @@ final class SystemPushDiagnostics {
 
         synchronized (CACHE_LOCK) {
             long now = SystemClock.elapsedRealtime();
+            long nowWall = System.currentTimeMillis();
+            ZoneId nowZone = ZoneId.systemDefault();
             startGeneration = cacheGeneration;
-            boolean greezerFresh = targetUid >= 0
-                    && hasGreezerCache
-                    && cachedGmsUid == targetUid
-                    && now >= cachedGreezerAtMs
-                    && now - cachedGreezerAtMs < GREEZER_CACHE_TTL_MS;
+            boolean greezerFresh = isGreezerCacheFreshLocked(targetUid, now, nowWall, nowZone);
             boolean dozeFresh = hasDeepDozeCache
                     && now >= cachedDeepDozeAtMs
                     && now - cachedDeepDozeAtMs < DEVICE_IDLE_CACHE_TTL_MS;
@@ -165,7 +198,10 @@ final class SystemPushDiagnostics {
                     return Result.EMPTY;
                 }
             }
-            GreezerParser.Report measured = readGreezer(context, targetUid);
+            long queryMono = SystemClock.elapsedRealtime();
+            long queryWall = System.currentTimeMillis();
+            ZoneId queryZone = ZoneId.systemDefault();
+            GreezerParser.Report measured = readGreezer(context, targetUid, queryWall, queryZone);
             if (Thread.currentThread().isInterrupted()) {
                 return Result.EMPTY;
             }
@@ -173,14 +209,21 @@ final class SystemPushDiagnostics {
                 invalidateCache();
                 return Result.EMPTY;
             }
-            long measuredAt = SystemClock.elapsedRealtime();
+            long postMono = SystemClock.elapsedRealtime();
+            long postWall = System.currentTimeMillis();
+            ZoneId postZone = ZoneId.systemDefault();
+            if (!isClockAndZoneConsistent(queryMono, queryWall, queryZone, postMono, postWall, postZone)) {
+                return Result.EMPTY;
+            }
             synchronized (CACHE_LOCK) {
                 if (cacheGeneration != startGeneration) {
                     return Result.EMPTY;
                 }
                 hasGreezerCache = true;
                 cachedGmsUid = targetUid;
-                cachedGreezerAtMs = measuredAt;
+                cachedGreezerAtMs = queryMono;
+                cachedGreezerWallMs = queryWall;
+                cachedGreezerZone = queryZone;
                 cachedGreezer = measured;
             }
             freezer = measured;
@@ -231,7 +274,8 @@ final class SystemPushDiagnostics {
         return new Result(freezer, deepDoze, true, startGeneration);
     }
 
-    private static GreezerParser.Report readGreezer(Context context, int gmsUid) {
+    private static GreezerParser.Report readGreezer(
+            Context context, int gmsUid, long nowWallMs, ZoneId zone) {
         java.lang.Process process = null;
         try {
             process = new ProcessBuilder("/system/bin/dumpsys", "-t", "3", "greezer")
@@ -243,7 +287,7 @@ final class SystemPushDiagnostics {
             final CountDownLatch drained = new CountDownLatch(1);
             Thread reader = new Thread(() -> {
                 try (Reader r = new InputStreamReader(input, StandardCharsets.UTF_8)) {
-                    parsed.set(GreezerParser.parse(r, gmsUid));
+                    parsed.set(GreezerParser.parse(r, gmsUid, nowWallMs, zone));
                 } catch (IOException ignored) {
                     readFailed.set(true);
                 } finally {

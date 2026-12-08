@@ -7,7 +7,10 @@ import android.provider.Settings;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
@@ -113,19 +116,25 @@ public class AppSettingsNavigationTest {
         RecordingContext direct = new RecordingContext(false);
         assertTrue(HyperOsSettings.openWirelessSettings(direct));
         assertEquals(1, direct.attempts.size());
-        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, direct.attempts.get(0).getAction());
+        assertEquals(Settings.Panel.ACTION_INTERNET_CONNECTIVITY, direct.attempts.get(0).getAction());
         assertTrue(direct.attempts.get(0).hasCategory(Intent.CATEGORY_DEFAULT));
 
-        RecordingContext fallback = new RecordingContext(false, Settings.ACTION_WIRELESS_SETTINGS);
-        assertTrue(HyperOsSettings.openWirelessSettings(fallback));
-        assertEquals(2, fallback.attempts.size());
-        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, fallback.attempts.get(0).getAction());
-        assertEquals(Settings.ACTION_WIFI_SETTINGS, fallback.attempts.get(1).getAction());
+        RecordingContext wifiFallback = new RecordingContext(false, Settings.Panel.ACTION_INTERNET_CONNECTIVITY);
+        assertTrue(HyperOsSettings.openWirelessSettings(wifiFallback));
+        assertEquals(2, wifiFallback.attempts.size());
+        assertEquals(Settings.Panel.ACTION_INTERNET_CONNECTIVITY, wifiFallback.attempts.get(0).getAction());
+        assertEquals(Settings.ACTION_WIFI_SETTINGS, wifiFallback.attempts.get(1).getAction());
+
+        RecordingContext wirelessFallback = new RecordingContext(
+                false, Settings.Panel.ACTION_INTERNET_CONNECTIVITY, Settings.ACTION_WIFI_SETTINGS);
+        assertTrue(HyperOsSettings.openWirelessSettings(wirelessFallback));
+        assertEquals(3, wirelessFallback.attempts.size());
+        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, wirelessFallback.attempts.get(2).getAction());
 
         RecordingContext unavailable = new RecordingContext(true);
         assertFalse(HyperOsSettings.openWirelessSettings(unavailable));
-        assertEquals(2, unavailable.attempts.size());
-        assertEquals(Settings.ACTION_WIFI_SETTINGS, unavailable.attempts.get(1).getAction());
+        assertEquals(3, unavailable.attempts.size());
+        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, unavailable.attempts.get(2).getAction());
     }
 
     @Test public void vpnSettingsRoutePrefersVpnAndFallsBackToWirelessSettings() {
@@ -138,14 +147,15 @@ public class AppSettingsNavigationTest {
         assertTrue(HyperOsSettings.openVpnSettings(fallback));
         assertEquals(2, fallback.attempts.size());
         assertEquals(Settings.ACTION_VPN_SETTINGS, fallback.attempts.get(0).getAction());
-        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, fallback.attempts.get(1).getAction());
+        assertEquals(Settings.Panel.ACTION_INTERNET_CONNECTIVITY, fallback.attempts.get(1).getAction());
 
         RecordingContext unavailable = new RecordingContext(true);
         assertFalse(HyperOsSettings.openVpnSettings(unavailable));
-        assertEquals(3, unavailable.attempts.size());
+        assertEquals(4, unavailable.attempts.size());
         assertEquals(Settings.ACTION_VPN_SETTINGS, unavailable.attempts.get(0).getAction());
-        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, unavailable.attempts.get(1).getAction());
+        assertEquals(Settings.Panel.ACTION_INTERNET_CONNECTIVITY, unavailable.attempts.get(1).getAction());
         assertEquals(Settings.ACTION_WIFI_SETTINGS, unavailable.attempts.get(2).getAction());
+        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, unavailable.attempts.get(3).getAction());
     }
 
     @Test public void gmsSettingsAndBatteryRoutesFallBackToSyncSettingsWhenPackageAbsentOrBlocked() {
@@ -180,22 +190,18 @@ public class AppSettingsNavigationTest {
     private static final class RecordingContext extends ContextWrapper {
         final List<Intent> attempts = new ArrayList<>();
         final boolean rejectFallback;
-        final String rejectAction;
+        final Set<String> rejectActions;
 
-        RecordingContext(boolean rejectFallback) {
-            this(rejectFallback, null);
-        }
-
-        RecordingContext(boolean rejectFallback, String rejectAction) {
+        RecordingContext(boolean rejectFallback, String... rejectActions) {
             super(InstrumentationRegistry.getInstrumentation().getTargetContext());
             this.rejectFallback = rejectFallback;
-            this.rejectAction = rejectAction;
+            this.rejectActions = new HashSet<>(Arrays.asList(rejectActions));
         }
 
         @Override public void startActivity(Intent intent) {
             attempts.add(new Intent(intent));
             if (intent.getComponent() != null) throw new SecurityException("OEM page is not exported");
-            if (rejectFallback || (rejectAction != null && rejectAction.equals(intent.getAction()))) {
+            if (rejectFallback || rejectActions.contains(intent.getAction())) {
                 throw new ActivityNotFoundException("No matching settings page");
             }
         }

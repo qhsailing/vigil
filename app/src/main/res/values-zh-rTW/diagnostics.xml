@@ -39,7 +39,7 @@
     <string name="env_a11y_open_gms_battery">開啟 Play 服務電池設定</string>
     <string name="env_a11y_open_settings_tab">前往診斷權限設定</string>
     <string name="env_gms_freezer_dialog_title">Play 服務背景凍結說明</string>
-    <string name="env_gms_freezer_dialog_body">Google Play 服務已豁免 Android 電池最佳化。請點選下方按鈕進入電池設定，確認省電策略為「無限制」。\n\n若已是「無限制」，螢幕關閉待機期間偶發的短暫背景凍結由 HyperOS 系統排程控制，免 Root 裝置無法徹底關閉；清單中的凍結次數僅作排查推播斷線時的參考。</string>
+    <string name="env_gms_freezer_dialog_body">Google Play 服務已豁免 Android 電池最佳化。部分 HyperOS 機型（如陸版 HyperOS 4）不會在 Play 服務電量詳情中提供「省電策略 / 無限制」開關，看不到該項屬正常系統表現；如果你的系統提供此選項，可點選下方進入確認設為「無限制」。\n\n螢幕關閉待機期間的背景凍結由 HyperOS 系統底層排程觸發，免 Root 裝置無法徹底關閉（標註「凍結時暫停網路」代表凍結期間網路連線也被暫停）。建議結合連線頁頂部的「近 24 小時統計」對照判斷：若斷線少、最長延遲短，短暫凍結通常不影響收信；若頻繁斷線或延遲過長，可前往「設定 → 關於 → 使用文件與指南」查看排查指南。</string>
     <string name="env_deep_doze_dialog_title">系統深度休眠說明</string>
     <string name="env_deep_doze_dialog_body">Android 與 HyperOS 未提供深度休眠閾值的系統設定開關（恢復預設閾值僅能透過電腦 ADB 調整）。深度休眠期間，一般優先順序推播（如部分郵件）可能延後送達，高優先順序推播仍可正常喚醒。\n\n應對建議：點選下方前往「應用程式」頁，選擇需要保活的應用程式並進入系統「電池設定」放寬背景限制（一般優先順序 FCM 在深度休眠中仍可能被系統延遲合併）。</string>
     <string name="env_deep_doze_info_dialog_body">系統深度休眠（Deep Doze）是 Android 螢幕關閉待機後的省電機制。深度休眠期間，高優先順序推播仍可正常喚醒應用程式，一般優先順序通知（如部分郵件）可能會被延後合併投遞。\n\n如需檢查特定應用程式的背景電池策略，可點選下方前往「應用程式」頁，在應用程式詳情中進入系統「電池設定」查看並放寬限制（一般優先順序 FCM 在深度休眠中仍可能被延遲）。</string>
@@ -51,7 +51,7 @@
     <string name="env_autosync_disabled">未開啟 · 部分帳號同步與推播可能延遲</string>
     <string name="env_item_gms_keepalive_title">Play 服務背景常駐與凍結</string>
     <string name="env_gms_keepalive_ok_doze">已豁免電池最佳化</string>
-    <string name="env_gms_keepalive_ok_full">已豁免電池最佳化 · 近期無背景凍結</string>
+    <string name="env_gms_keepalive_ok_full">已豁免電池最佳化 · 24 小時無凍結</string>
     <string name="env_gms_keepalive_ungranted">已豁免電池最佳化 · 需診斷權限才可查凍結記錄</string>
     <string name="env_gms_keepalive_doze_unknown">電池最佳化豁免狀態未知</string>
     <string name="env_item_deep_doze_title">系統深度休眠</string>
@@ -63,8 +63,10 @@
     <string name="env_state_expanded">已展開</string>
     <string name="env_state_collapsed">已收起</string>
     <string name="gms_doze_restricted_anomaly">Google Play 服務未豁免系統電池最佳化，螢幕關閉後推播連線可能受限。</string>
-    <string name="gms_freezer_anomaly">Google Play 服務近期在背景被凍結 %1$d 次，凍結期間推播長連線可能中斷。</string>
-    <string name="gms_freezer_anomaly_max">Google Play 服務近期在背景被凍結 %1$d 次（最長 %2$s），凍結期間推播長連線可能中斷。</string>
+    <string name="gms_freezer_anomaly">近 24 小時背景凍結 %1$d 次</string>
+    <string name="gms_freezer_anomaly_net">近 24 小時背景凍結 %1$d 次（凍結時暫停網路）</string>
+    <string name="gms_freezer_anomaly_max">近 24 小時背景凍結 %1$d 次（最長 %2$s）</string>
+    <string name="gms_freezer_anomaly_max_net">近 24 小時背景凍結 %1$d 次（最長 %2$s · 凍結時暫停網路）</string>
     <string name="deep_doze_shortened_anomaly">系統深度休眠閾值已縮短至螢幕關閉後約 %1$s，郵件等一般優先順序通知可能延遲送達。</string>
     <string name="duration_seconds">%1$d&#160;秒</string>
     <string name="duration_minutes">%1$d&#160;分&#8288;鐘</string>
@@ -257,7 +259,7 @@
     <string name="about_issues_title">問題回報與建議</string>
     <string name="about_issues_summary">在 GitHub Issues 回報問題或提交建議</string>
     <string name="about_docs_title">使用文件與指南</string>
-    <string name="about_docs_summary">查看一次性診斷授權說明與 HyperOS 核對指南</string>
+    <string name="about_docs_summary">一次性診斷授權、背景凍結與推播延遲排查指南</string>
     <string name="about_section_tools">應用程式資訊與操作</string>
     <string name="about_copy_env_title">複製環境資訊</string>
     <string name="about_copy_env_summary">複製版本號、系統版本與裝置型號，方便回報問題</string>
