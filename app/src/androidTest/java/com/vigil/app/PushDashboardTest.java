@@ -451,7 +451,7 @@ public class PushDashboardTest {
     assertEquals(View.GONE, summary.getVisibility());
     assertEquals(View.VISIBLE, items.getVisibility());
     assertEquals(View.VISIBLE, rowAutoSync.getVisibility());
-    assertEquals(c.getString(R.string.disabled_state), autoSyncStatus.getText().toString());
+    assertEquals(c.getString(R.string.env_autosync_disabled), autoSyncStatus.getText().toString());
     assertEquals(emphasisColor, autoSyncStatus.getCurrentTextColor());
     assertEquals(View.VISIBLE, rowKeepAlive.getVisibility());
     assertEquals(c.getString(R.string.gms_doze_restricted_anomaly), keepAliveStatus.getText().toString());
@@ -459,13 +459,18 @@ public class PushDashboardTest {
     assertEquals(View.GONE, rowDeepDoze.getVisibility());
     assertEquals(View.VISIBLE, actionsRow.getVisibility());
 
-    // Only GMS Doze anomaly (auto-sync enabled) must keep Sync settings hidden while collapsed.
+    // Only GMS Doze anomaly (auto-sync enabled) shows GMS battery button while keeping Sync settings hidden.
     activity.renderEnvironment(NetworkProbe.State.REACHABLE,
         SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.FALSE, Boolean.TRUE), false);
     assertEquals(c.getString(R.string.env_badge_attention_one), badge.getText().toString());
     assertEquals(View.VISIBLE, rowKeepAlive.getVisibility());
     assertEquals(View.GONE, rowAutoSync.getVisibility());
-    assertEquals(View.GONE, actionsRow.getVisibility());
+    assertEquals(View.VISIBLE, actionsRow.getVisibility());
+    assertEquals(View.GONE, syncBtn.getVisibility());
+    assertEquals(View.VISIBLE, activity.ui(R.id.envKeepAliveActionBtn).getVisibility());
+    LinearLayout itemsLayout = (LinearLayout) items;
+    assertEquals(itemsLayout.indexOfChild(rowKeepAlive) + 1, itemsLayout.indexOfChild(actionsRow));
+    assertTrue(itemsLayout.indexOfChild(actionsRow) < itemsLayout.indexOfChild(activity.ui(R.id.envFoldedDivider)));
 
     // Disabled GMS hides keep-alive row and surfaces GMS missing + auto-sync disabled.
     activity.renderEnvironment(NetworkProbe.State.REACHABLE,
@@ -675,6 +680,8 @@ public class PushDashboardTest {
     activity.selectTab(R.id.nav_connection);
     activity.setEnvironmentExpanded(false);
     View items = activity.ui(R.id.envItemsContainer);
+    TextView summary = activity.ui(R.id.envSummaryText);
+    View rowGms = activity.ui(R.id.envRowGms);
     View rowKeepAlive = activity.ui(R.id.envRowGmsKeepAlive);
     TextView keepAliveStatus = activity.ui(R.id.envGmsKeepAliveStatus);
     View rowDeepDoze = activity.ui(R.id.envRowDeepDoze);
@@ -682,76 +689,119 @@ public class PushDashboardTest {
     TextView badge = activity.ui(R.id.envStatusBadge);
     int emphasisColor = com.google.android.material.color.MaterialColors.getColor(
         keepAliveStatus, com.google.android.material.R.attr.colorOnSurface);
+    int bodyColor = com.google.android.material.color.MaterialColors.getColor(
+        keepAliveStatus, com.google.android.material.R.attr.colorOnSurfaceVariant);
+    int secondaryContainer = com.google.android.material.color.MaterialColors.getColor(
+        badge, com.google.android.material.R.attr.colorSecondaryContainer);
 
     GreezerParser.Report activeFreezer = new GreezerParser.Report(12, 1_093_338L, true);
     DeviceIdleParser.DeepDozeInfo hyperOsDoze = new DeviceIdleParser.DeepDozeInfo(
         15_000L, 15_000L, 5_000L, 15_000L);
-    SystemPushPolicy dualAnomaly = SystemPushPolicy.evaluate(
+    SystemPushPolicy dualAdvisory = SystemPushPolicy.evaluate(
         Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, activeFreezer, hyperOsDoze);
 
-    activity.renderEnvironment(NetworkProbe.State.REACHABLE, dualAnomaly, true);
-    assertEquals(c.getString(R.string.env_badge_attention_many, 2), badge.getText().toString());
+    // Non-root unfixable freezer + shortened Deep Doze surface as calm advisory while collapsed.
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, dualAdvisory, true, false, false);
+    assertEquals(c.getString(R.string.env_badge_advisory_many, 2), badge.getText().toString());
+    assertEquals(secondaryContainer, badge.getBackgroundTintList().getDefaultColor());
+    assertEquals(View.VISIBLE, summary.getVisibility());
+    assertEquals(c.getString(R.string.env_summary_advisory), summary.getText().toString());
+    assertEquals(View.GONE, items.getVisibility());
+    assertEquals(View.GONE, activity.ui(R.id.envActionsRow).getVisibility());
+
+    // Expanding shows both advisory observations in calm body color with Doze exemption clearly preserved.
+    activity.setEnvironmentExpanded(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, dualAdvisory, true, false, false);
     assertEquals(View.VISIBLE, items.getVisibility());
     assertEquals(View.VISIBLE, rowKeepAlive.getVisibility());
-    assertEquals(c.getString(R.string.gms_freezer_anomaly_max, 12,
-        c.getString(R.string.duration_minutes_seconds, 18, 13)),
+    assertEquals(c.getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+        + c.getString(R.string.gms_freezer_anomaly_max, 12,
+            c.getString(R.string.duration_minutes_seconds, 18, 13)),
         keepAliveStatus.getText().toString());
-    assertEquals(emphasisColor, keepAliveStatus.getCurrentTextColor());
+    assertEquals(bodyColor, keepAliveStatus.getCurrentTextColor());
     assertEquals(View.VISIBLE, rowDeepDoze.getVisibility());
     assertEquals(c.getString(R.string.deep_doze_shortened_anomaly, c.getString(R.string.duration_seconds, 50)),
         deepDozeStatus.getText().toString());
-    assertEquals(emphasisColor, deepDozeStatus.getCurrentTextColor());
+    assertEquals(bodyColor, deepDozeStatus.getCurrentTextColor());
 
-    // Combined Doze + Freezer anomaly renders both explanations in the same keep-alive row and counts as 1 item.
+    // Manual foreground re-check invalidates caches; carried-forward signals stay rendered while expanded.
+    SystemPushPolicy.DiagnosticSignals revalidating = dualAdvisory.resolveSignalsForRefresh(
+        true, true, Boolean.TRUE, 10123, 10123, null, false, null, false);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, revalidating.gmsFreezer(), revalidating.deepDoze()),
+        true, false, false);
+    assertEquals(View.VISIBLE, rowKeepAlive.getVisibility());
+    assertEquals(View.VISIBLE, rowDeepDoze.getVisibility());
+
+    // Combined Doze + Freezer anomaly is actionable: pins on top while collapsed with red badge and battery button.
+    activity.setEnvironmentExpanded(false);
     SystemPushPolicy combinedKeepAlive = SystemPushPolicy.evaluate(
         Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, activeFreezer, null);
-    activity.renderEnvironment(NetworkProbe.State.REACHABLE, combinedKeepAlive, true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, combinedKeepAlive, true, false, false);
     assertEquals(c.getString(R.string.env_badge_attention_one), badge.getText().toString());
+    assertEquals(View.VISIBLE, items.getVisibility());
+    assertEquals(View.VISIBLE, rowKeepAlive.getVisibility());
+    assertEquals(emphasisColor, keepAliveStatus.getCurrentTextColor());
+    assertEquals(View.VISIBLE, activity.ui(R.id.envKeepAliveActionBtn).getVisibility());
     assertEquals(c.getString(R.string.gms_doze_restricted_anomaly) + "\n"
         + c.getString(R.string.gms_freezer_anomaly_max, 12,
             c.getString(R.string.duration_minutes_seconds, 18, 13)),
         keepAliveStatus.getText().toString());
-
-    // Manual foreground re-check invalidates caches; carried-forward signals keep rows visible until fresh dumps return.
-    SystemPushPolicy.DiagnosticSignals revalidating = dualAnomaly.resolveSignalsForRefresh(
-        true, true, Boolean.TRUE, 10123, 10123, null, false, null, false);
-    activity.renderEnvironment(NetworkProbe.State.REACHABLE, SystemPushPolicy.evaluate(
-        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, revalidating.gmsFreezer(), revalidating.deepDoze()), true);
-    assertEquals(View.VISIBLE, rowKeepAlive.getVisibility());
-    assertEquals(View.VISIBLE, rowDeepDoze.getVisibility());
 
     GreezerParser.Report zeroFreezer = new GreezerParser.Report(0, null, false);
     DeviceIdleParser.DeepDozeInfo aospDoze = new DeviceIdleParser.DeepDozeInfo(
         1_800_000L, 240_000L, 30_000L, 1_800_000L);
     SystemPushPolicy healthyPolicy = SystemPushPolicy.evaluate(
         Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreezer, aospDoze);
-    activity.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
     assertEquals(c.getString(R.string.env_badge_normal), badge.getText().toString());
     assertEquals(View.GONE, items.getVisibility());
     assertEquals(c.getString(R.string.env_gms_keepalive_ok_full), keepAliveStatus.getText().toString());
     assertEquals(c.getString(R.string.env_deep_doze_ok, c.getString(R.string.duration_hours_minutes, 1, 4)),
         deepDozeStatus.getText().toString());
 
+    // Freezer count-only with unknown Deep Doze shows incomplete + advisory summary when collapsed.
     SystemPushPolicy countOnlyPolicy = SystemPushPolicy.evaluate(
         Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, new GreezerParser.Report(1, null, false), null);
-    activity.renderEnvironment(NetworkProbe.State.REACHABLE, countOnlyPolicy, true);
-    assertEquals(View.VISIBLE, rowKeepAlive.getVisibility());
-    assertEquals(c.getString(R.string.gms_freezer_anomaly, 1), keepAliveStatus.getText().toString());
-    assertEquals(emphasisColor, keepAliveStatus.getCurrentTextColor());
-    assertEquals(View.GONE, rowDeepDoze.getVisibility());
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, countOnlyPolicy, true, false, false);
+    assertEquals(c.getString(R.string.env_badge_incomplete), badge.getText().toString());
+    assertEquals(c.getString(R.string.env_summary_incomplete_advisory), summary.getText().toString());
+    assertEquals(View.GONE, items.getVisibility());
+    assertEquals(c.getString(R.string.env_gms_keepalive_ok_doze) + "\n" + c.getString(R.string.gms_freezer_anomaly, 1),
+        keepAliveStatus.getText().toString());
+    assertEquals(bodyColor, keepAliveStatus.getCurrentTextColor());
 
+    // Unknown GMS Doze exemption with observed freezes surfaces both unknown Doze and freeze count.
+    SystemPushPolicy unknownDozeFreezerPolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, null, Boolean.TRUE, new GreezerParser.Report(1, null, false), aospDoze);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, unknownDozeFreezerPolicy, true, false, false);
+    assertEquals(c.getString(R.string.env_badge_incomplete), badge.getText().toString());
+    assertEquals(c.getString(R.string.env_summary_incomplete_advisory), summary.getText().toString());
+    assertEquals(c.getString(R.string.env_gms_keepalive_doze_unknown) + "\n"
+        + c.getString(R.string.gms_freezer_anomaly, 1),
+        keepAliveStatus.getText().toString());
+    assertEquals(bodyColor, keepAliveStatus.getCurrentTextColor());
+
+    // Disabled GMS pins GMS row as actionable anomaly while advisory Deep Doze stays hidden until expanded.
     SystemPushPolicy noGmsAggressiveDoze = SystemPushPolicy.evaluate(
         Boolean.FALSE, Boolean.FALSE, Boolean.TRUE, activeFreezer, hyperOsDoze);
-    activity.renderEnvironment(NetworkProbe.State.REACHABLE, noGmsAggressiveDoze, true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, noGmsAggressiveDoze, true, false, false);
+    assertEquals(c.getString(R.string.env_badge_attention_one), badge.getText().toString());
+    assertEquals(View.VISIBLE, rowGms.getVisibility());
+    assertEquals(View.VISIBLE, activity.ui(R.id.envGmsActionBtn).getVisibility());
     assertEquals(View.GONE, rowKeepAlive.getVisibility());
+    assertEquals(View.GONE, rowDeepDoze.getVisibility());
+    activity.setEnvironmentExpanded(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, noGmsAggressiveDoze, true, false, false);
     assertEquals(View.VISIBLE, rowDeepDoze.getVisibility());
     assertEquals(c.getString(R.string.deep_doze_shortened_anomaly, c.getString(R.string.duration_seconds, 50)),
         deepDozeStatus.getText().toString());
+    activity.setEnvironmentExpanded(false);
 
     assertFalse(DirectGmsAccess.isReady(c));
     PushRuntime.setProbeStateForTest(NetworkProbe.State.REACHABLE);
     activity.renderConnection(new PushRuntime.PolicySnapshot(
-        new PushRuntime.AppPolicy(null, null), dualAnomaly, 1));
+        new PushRuntime.AppPolicy(null, null), dualAdvisory, 1));
     assertEquals(View.GONE, items.getVisibility());
     assertEquals(c.getString(R.string.env_gms_keepalive_ungranted), keepAliveStatus.getText().toString());
     assertEquals(c.getString(R.string.env_requires_access), deepDozeStatus.getText().toString());
@@ -816,7 +866,7 @@ public class PushDashboardTest {
 
     Set<String> directLocked = Collections.singleton("com.example.locked.direct");
     PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
-        new PushRuntime.AppPolicy(null, directLocked, false), dualAnomaly, 3);
+        new PushRuntime.AppPolicy(null, directLocked, false), dualAdvisory, 3);
     activity.refreshDiagnosticGrantState();
     assertFalse("refreshDiagnosticGrantState without grant must clear privileged snapshot fields",
         PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals());
@@ -879,7 +929,7 @@ public class PushDashboardTest {
    View rowKeepAlive = activity.ui(R.id.envRowGmsKeepAlive);
    View rowDeepDoze = activity.ui(R.id.envRowDeepDoze);
    TextView deepDozeStatus = activity.ui(R.id.envDeepDozeStatus);
-   assertEquals(c.getString(expectedAutoSync ? R.string.enabled_state : R.string.disabled_state),
+   assertEquals(c.getString(expectedAutoSync ? R.string.enabled_state : R.string.env_autosync_disabled),
        autoSyncStatus.getText().toString());
    assertEquals(c.getString(gmsEnabled ? R.string.env_gms_enabled : R.string.env_gms_missing),
        gmsStatus.getText().toString());
@@ -2836,97 +2886,402 @@ public class PushDashboardTest {
   });
  }
  @Test public void environmentCardProgressiveDisclosurePreservesExpansionAcrossRecreateAndAdaptsCompactStats() {
-  in.runOnMainSync(() -> {
-   activity.selectTab(R.id.nav_connection);
-   activity.setEnvironmentExpanded(false);
-   assertFalse("envHeaderRow must stay non-clickable to preserve heading semantics",
-       activity.ui(R.id.envHeaderRow).isClickable());
-
-   activity.renderEnvironment(NetworkProbe.State.NOT_CHECKED,
-       SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE), false, true, false);
-   assertEquals(c.getString(R.string.checking), ((TextView) activity.ui(R.id.envStatusBadge)).getText().toString());
-   assertEquals(View.GONE, activity.ui(R.id.envItemsContainer).getVisibility());
-
-   activity.renderEnvironment(NetworkProbe.State.NOT_CHECKED,
-       SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE), false, false, false);
-   assertEquals(c.getString(R.string.env_badge_incomplete), ((TextView) activity.ui(R.id.envStatusBadge)).getText().toString());
-   assertEquals(c.getString(R.string.env_summary_incomplete), ((TextView) activity.ui(R.id.envSummaryText)).getText().toString());
-   assertEquals(View.GONE, activity.ui(R.id.envItemsContainer).getVisibility());
-
-   activity.renderEnvironment(NetworkProbe.State.REACHABLE,
-       SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE), false, false, false);
-   View expandRow = activity.ui(R.id.envExpandRow);
-   int minTouchPx = Math.round(48f * activity.getResources().getDisplayMetrics().density);
-   assertTrue("Expand row must meet 48dp minimum touch height", expandRow.getHeight() >= minTouchPx);
-   androidx.core.view.accessibility.AccessibilityNodeInfoCompat info =
-       androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
-   androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(expandRow, info);
-   assertEquals(android.widget.Button.class.getName(), info.getClassName());
-   assertEquals(c.getString(R.string.env_state_collapsed),
-       androidx.core.view.ViewCompat.getStateDescription(expandRow));
-   assertEquals(c.getString(R.string.env_expand_details, 5),
-       ((TextView) activity.ui(R.id.envExpandText)).getText().toString());
-   assertEquals(0f, activity.ui(R.id.envExpandChevron).getRotation(), 0.01f);
-
-   expandRow.performClick();
-   assertEquals(View.VISIBLE, activity.ui(R.id.envItemsContainer).getVisibility());
-   assertEquals(View.VISIBLE, activity.ui(R.id.envActionsRow).getVisibility());
-   assertEquals(c.getString(R.string.env_collapse_details),
-       ((TextView) activity.ui(R.id.envExpandText)).getText().toString());
-   assertEquals(c.getString(R.string.env_state_expanded),
-       androidx.core.view.ViewCompat.getStateDescription(expandRow));
-   assertEquals(180f, activity.ui(R.id.envExpandChevron).getRotation(), 0.01f);
-
-   // Visible 24h stability panel adapts across live onConfigurationChanged transitions.
-   long nowWall = System.currentTimeMillis();
-   long nowElapsed = android.os.SystemClock.elapsedRealtime();
-   GmsConnectionState.Stability sampleStability = new GmsConnectionState.Stability(
-       "2:10:18", 2, 1661, "CONNECTION_CLOSED");
-   activity.renderEnhanced(new EnhancedStatus.Snapshot(
-       EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, nowWall, nowElapsed, sampleStability));
-   assertEquals(View.VISIBLE, activity.ui(R.id.stabilityCard).getVisibility());
-   assertEquals(c.getString(R.string.fcm_stability_drops_value, 2),
-       ((TextView) activity.ui(R.id.stabilityDropsValue)).getText().toString());
-   assertEquals(c.getString(R.string.duration_minutes_seconds, 27, 41),
-       ((TextView) activity.ui(R.id.stabilityDelayValue)).getText().toString());
-   assertEquals(View.VISIBLE, activity.ui(R.id.stabilityReasonText).getVisibility());
-
-   LinearLayout metricsRow = activity.ui(R.id.stabilityMetricsRow);
-   android.content.res.Configuration compactLarge = new android.content.res.Configuration(
-       activity.getResources().getConfiguration());
-   compactLarge.screenWidthDp = 320;
-   compactLarge.fontScale = 1.3f;
-   activity.onConfigurationChanged(compactLarge);
-   assertEquals(LinearLayout.VERTICAL, metricsRow.getOrientation());
-
-   android.content.res.Configuration landscape = new android.content.res.Configuration(compactLarge);
-   landscape.screenWidthDp = 700;
-   landscape.fontScale = 1.0f;
-   activity.onConfigurationChanged(landscape);
-   assertEquals(LinearLayout.HORIZONTAL, metricsRow.getOrientation());
-
-   // Restore activity configuration orientation for subsequent recreation checks.
-   activity.onConfigurationChanged(new android.content.res.Configuration(activity.getResources().getConfiguration()));
-  });
-
-  Instrumentation.ActivityMonitor recreateMonitor = in.addMonitor(MainActivity.class.getName(), null, false);
+  EnhancedRuntime.periodicRefreshPausedForTest = true;
   try {
-   in.runOnMainSync(activity::recreate);
-   Activity recreated = in.waitForMonitorWithTimeout(recreateMonitor, 10000);
-   assertTrue("Expected recreated MainActivity", recreated instanceof MainActivity);
-   activity = (MainActivity) recreated;
-   in.waitForIdleSync();
+   awaitEnvironmentIdle();
+   boolean gmsInstalled = HyperOsSettings.isPackageInstalled(c, SystemPushPolicy.GMS_PACKAGE);
+   SystemPushPolicy healthyPolicy = SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE);
+   SystemPushPolicy noGmsPolicy = SystemPushPolicy.evaluate(Boolean.FALSE, Boolean.FALSE, Boolean.TRUE);
    in.runOnMainSync(() -> {
+    activity.selectTab(R.id.nav_connection);
+    activity.setEnvironmentExpanded(false);
+    assertFalse("envHeaderRow must stay non-clickable to preserve heading semantics",
+        activity.ui(R.id.envHeaderRow).isClickable());
+
+    activity.renderEnvironment(NetworkProbe.State.NOT_CHECKED, healthyPolicy, false, true, false);
+    assertEquals(c.getString(R.string.checking), ((TextView) activity.ui(R.id.envStatusBadge)).getText().toString());
+    assertEquals(View.GONE, activity.ui(R.id.envItemsContainer).getVisibility());
+
+    activity.renderEnvironment(NetworkProbe.State.NOT_CHECKED, healthyPolicy, false, false, false);
+    assertEquals(c.getString(R.string.env_badge_incomplete), ((TextView) activity.ui(R.id.envStatusBadge)).getText().toString());
+    assertEquals(c.getString(R.string.env_summary_incomplete), ((TextView) activity.ui(R.id.envSummaryText)).getText().toString());
+    assertEquals(View.GONE, activity.ui(R.id.envItemsContainer).getVisibility());
+
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, false, false, false);
+    View expandRow = activity.ui(R.id.envExpandRow);
+    int minTouchPx = Math.round(48f * activity.getResources().getDisplayMetrics().density);
+    assertTrue("Expand row must meet 48dp minimum touch height", expandRow.getHeight() >= minTouchPx);
+    androidx.core.view.accessibility.AccessibilityNodeInfoCompat info =
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+    androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(expandRow, info);
+    assertEquals(android.widget.Button.class.getName(), info.getClassName());
+    assertEquals(c.getString(R.string.env_state_collapsed),
+        androidx.core.view.ViewCompat.getStateDescription(expandRow));
+    assertEquals(c.getString(R.string.env_expand_details, 5),
+        ((TextView) activity.ui(R.id.envExpandText)).getText().toString());
+    assertEquals(0f, activity.ui(R.id.envExpandChevron).getRotation(), 0.01f);
+
+    expandRow.performClick();
     assertEquals(View.VISIBLE, activity.ui(R.id.envItemsContainer).getVisibility());
     assertEquals(c.getString(R.string.env_collapse_details),
         ((TextView) activity.ui(R.id.envExpandText)).getText().toString());
     assertEquals(c.getString(R.string.env_state_expanded),
-        androidx.core.view.ViewCompat.getStateDescription(activity.ui(R.id.envExpandRow)));
+        androidx.core.view.ViewCompat.getStateDescription(expandRow));
     assertEquals(180f, activity.ui(R.id.envExpandChevron).getRotation(), 0.01f);
+
+    // Without GMS (e.g. aosp_atd), the 4 general rows are shown and keep-alive stays hidden.
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, noGmsPolicy, false, false, false);
+    assertEquals(View.VISIBLE, activity.ui(R.id.envActionsRow).getVisibility());
+    assertEquals(View.GONE, activity.ui(R.id.envRowGmsKeepAlive).getVisibility());
    });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    int[] generalRowIds = {
+        R.id.envRowNetwork,
+        R.id.envRowGms,
+        R.id.envRowAutoSync,
+        R.id.envRowDeepDoze
+    };
+    for (int rowId : generalRowIds) {
+     assertTrue("General environment row must be shown even without GMS", activity.ui(rowId).isShown());
+    }
+    assertFalse("GMS keep-alive row must stay hidden when GMS is unavailable",
+        activity.ui(R.id.envRowGmsKeepAlive).isShown());
+
+    // With GMS available, all 5 rows are shown and contextual action buttons stay hidden.
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, false, false, false);
+    assertEquals(View.GONE, activity.ui(R.id.envActionsRow).getVisibility());
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    int minTouchPx = Math.round(48f * activity.getResources().getDisplayMetrics().density);
+    int[] envRowIds = {
+        R.id.envRowNetwork,
+        R.id.envRowGms,
+        R.id.envRowAutoSync,
+        R.id.envRowGmsKeepAlive,
+        R.id.envRowDeepDoze
+    };
+    for (int rowId : envRowIds) {
+     View row = activity.ui(rowId);
+     assertTrue("Environment row must be visible and clickable", row.isShown() && row.isClickable());
+     assertTrue("Environment row must meet 48dp minimum touch height", row.getHeight() >= minTouchPx);
+     androidx.core.view.accessibility.AccessibilityNodeInfoCompat rowInfo =
+         androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+     androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(row, rowInfo);
+     assertEquals(android.widget.Button.class.getName(), rowInfo.getClassName());
+    }
+    assertEquals(c.getString(R.string.env_a11y_open_network_settings),
+        clickActionLabel(activity.ui(R.id.envRowNetwork)));
+    assertEquals(c.getString(gmsInstalled ? R.string.env_a11y_open_gms_settings : R.string.env_a11y_open_sync_settings),
+        clickActionLabel(activity.ui(R.id.envRowGms)));
+    assertEquals(c.getString(R.string.env_a11y_open_sync_settings),
+        clickActionLabel(activity.ui(R.id.envRowAutoSync)));
+    assertEquals(c.getString(gmsInstalled ? R.string.env_a11y_open_gms_battery : R.string.env_a11y_open_sync_settings),
+        clickActionLabel(activity.ui(R.id.envRowGmsKeepAlive)));
+    assertEquals(c.getString(R.string.env_a11y_open_settings_tab),
+        clickActionLabel(activity.ui(R.id.envRowDeepDoze)));
+
+    // Verify dynamic VPN and explanation-dialog TalkBack ACTION_CLICK labels too.
+    SystemPushPolicy advisoryPolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE,
+        new GreezerParser.Report(2, 30_000L, false),
+        new DeviceIdleParser.DeepDozeInfo(15_000L, 15_000L, 5_000L, 15_000L));
+    activity.renderEnvironment(NetworkProbe.State.UNREACHABLE, advisoryPolicy, true, false, false);
+    assertEquals(c.getString(R.string.env_a11y_open_vpn_settings),
+        clickActionLabel(activity.ui(R.id.envRowNetwork)));
+    assertEquals(c.getString(R.string.env_action_view_details),
+        clickActionLabel(activity.ui(R.id.envRowGmsKeepAlive)));
+    assertEquals(c.getString(R.string.env_action_view_details),
+        clickActionLabel(activity.ui(R.id.envRowDeepDoze)));
+
+    // Visible 24h stability panel adapts across live onConfigurationChanged transitions.
+    long nowWall = System.currentTimeMillis();
+    long nowElapsed = android.os.SystemClock.elapsedRealtime();
+    GmsConnectionState.Stability sampleStability = new GmsConnectionState.Stability(
+        "2:10:18", 2, 1661, "CONNECTION_CLOSED");
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, nowWall, nowElapsed, sampleStability));
+    assertEquals(View.VISIBLE, activity.ui(R.id.stabilityCard).getVisibility());
+    assertEquals(c.getString(R.string.fcm_stability_drops_value, 2),
+        ((TextView) activity.ui(R.id.stabilityDropsValue)).getText().toString());
+    assertEquals(c.getString(R.string.duration_minutes_seconds, 27, 41),
+        ((TextView) activity.ui(R.id.stabilityDelayValue)).getText().toString());
+    assertEquals(View.VISIBLE, activity.ui(R.id.stabilityReasonText).getVisibility());
+
+    LinearLayout metricsRow = activity.ui(R.id.stabilityMetricsRow);
+    android.content.res.Configuration compactLarge = new android.content.res.Configuration(
+        activity.getResources().getConfiguration());
+    compactLarge.screenWidthDp = 320;
+    compactLarge.fontScale = 1.3f;
+    activity.onConfigurationChanged(compactLarge);
+    assertEquals(LinearLayout.VERTICAL, metricsRow.getOrientation());
+
+    android.content.res.Configuration landscape = new android.content.res.Configuration(compactLarge);
+    landscape.screenWidthDp = 700;
+    landscape.fontScale = 1.0f;
+    activity.onConfigurationChanged(landscape);
+    assertEquals(LinearLayout.HORIZONTAL, metricsRow.getOrientation());
+
+    // Restore activity configuration orientation for subsequent recreation checks.
+    activity.onConfigurationChanged(new android.content.res.Configuration(activity.getResources().getConfiguration()));
+   });
+
+   Instrumentation.ActivityMonitor recreateMonitor = in.addMonitor(MainActivity.class.getName(), null, false);
+   try {
+    in.runOnMainSync(activity::recreate);
+    Activity recreated = in.waitForMonitorWithTimeout(recreateMonitor, 10000);
+    assertTrue("Expected recreated MainActivity", recreated instanceof MainActivity);
+    activity = (MainActivity) recreated;
+    in.waitForIdleSync();
+    in.runOnMainSync(() -> {
+     assertEquals(View.VISIBLE, activity.ui(R.id.envItemsContainer).getVisibility());
+     assertEquals(c.getString(R.string.env_collapse_details),
+         ((TextView) activity.ui(R.id.envExpandText)).getText().toString());
+     assertEquals(c.getString(R.string.env_state_expanded),
+         androidx.core.view.ViewCompat.getStateDescription(activity.ui(R.id.envExpandRow)));
+     assertEquals(180f, activity.ui(R.id.envExpandChevron).getRotation(), 0.01f);
+    });
+   } finally {
+    in.removeMonitor(recreateMonitor);
+   }
   } finally {
-   in.removeMonitor(recreateMonitor);
+   EnhancedRuntime.periodicRefreshPausedForTest = false;
   }
+ }
+ @Test public void environmentCardRowsAndContextualButtonsRouteToSettingsTabsAndDialogs() {
+  List<Intent> opened = new ArrayList<>();
+  Instrumentation.ActivityMonitor settingsMonitor = new Instrumentation.ActivityMonitor() {
+   @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+    String action = intent.getAction();
+    boolean standardSettings = android.provider.Settings.ACTION_WIRELESS_SETTINGS.equals(action)
+        || android.provider.Settings.ACTION_WIFI_SETTINGS.equals(action)
+        || android.provider.Settings.ACTION_VPN_SETTINGS.equals(action)
+        || android.provider.Settings.ACTION_SYNC_SETTINGS.equals(action)
+        || android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS.equals(action);
+    boolean resolvableMiuiPage = intent.getComponent() != null
+        && "com.miui.securitycenter".equals(intent.getComponent().getPackageName())
+        && c.getPackageManager().resolveActivity(
+            intent, android.content.pm.PackageManager.ResolveInfoFlags.of(0)) != null;
+    if (standardSettings || resolvableMiuiPage) {
+     opened.add(new Intent(intent));
+     return new Instrumentation.ActivityResult(0, null);
+    }
+    return null;
+   }
+  };
+  in.addMonitor(settingsMonitor);
+  EnhancedRuntime.periodicRefreshPausedForTest = true;
+  java.util.concurrent.atomic.AtomicBoolean simulatedAccess = new java.util.concurrent.atomic.AtomicBoolean(false);
+  PushRuntime.PolicySnapshot previousSnapshot = PushRuntime.policySnapshot;
+  try {
+   awaitEnvironmentIdle();
+   boolean gmsInstalled = HyperOsSettings.isPackageInstalled(c, SystemPushPolicy.GMS_PACKAGE);
+   GreezerParser.Report freezes = new GreezerParser.Report(3, 60_000L, false);
+   DeviceIdleParser.DeepDozeInfo shortDoze = new DeviceIdleParser.DeepDozeInfo(
+       15_000L, 15_000L, 5_000L, 15_000L);
+   DeviceIdleParser.DeepDozeInfo normalDoze = new DeviceIdleParser.DeepDozeInfo(
+       1_800_000L, 240_000L, 30_000L, 1_800_000L);
+   SystemPushPolicy advisoryPolicy = SystemPushPolicy.evaluate(
+       Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, freezes, shortDoze);
+   SystemPushPolicy normalDozePolicy = SystemPushPolicy.evaluate(
+       Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, new GreezerParser.Report(0, null, false), normalDoze);
+   in.runOnMainSync(() -> {
+    activity.envAccessChecker = simulatedAccess::get;
+    activity.selectTab(R.id.nav_connection);
+    activity.setEnvironmentExpanded(false);
+
+    // 1. OFFLINE pins network row + Network settings button -> ACTION_WIRELESS_SETTINGS.
+    activity.renderEnvironment(NetworkProbe.State.OFFLINE,
+        SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE), false, false, false);
+    TextView netBtn = activity.ui(R.id.envNetworkActionBtn);
+    assertEquals(View.VISIBLE, netBtn.getVisibility());
+    assertEquals(c.getString(R.string.env_action_network_settings), netBtn.getText().toString());
+    activity.ui(R.id.envRowNetwork).performClick();
+    netBtn.performClick();
+    assertEquals("Step 1 (OFFLINE) should launch 2 intents", 2, opened.size());
+
+    // 2. UNREACHABLE switches button label to VPN settings -> ACTION_VPN_SETTINGS.
+    activity.renderEnvironment(NetworkProbe.State.UNREACHABLE,
+        SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE), false, false, false);
+    assertEquals(c.getString(R.string.env_action_vpn_settings), netBtn.getText().toString());
+    activity.ui(R.id.envRowNetwork).performClick();
+    netBtn.performClick();
+    assertEquals("Step 2 (UNREACHABLE) should reach 4 intents", 4, opened.size());
+
+    // 3a. GMS missing alone shows honest button label matching actual target (Play services vs Sync).
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE,
+        SystemPushPolicy.evaluate(Boolean.FALSE, Boolean.FALSE, Boolean.TRUE), false, false, false);
+    TextView gmsBtn = activity.ui(R.id.envGmsActionBtn);
+    assertEquals(View.VISIBLE, gmsBtn.getVisibility());
+    assertEquals(c.getString(gmsInstalled ? R.string.env_action_gms_settings : R.string.open_sync_settings),
+        gmsBtn.getText().toString());
+    assertEquals(View.GONE, activity.ui(R.id.syncSettingsBtn).getVisibility());
+    activity.ui(R.id.envRowGms).performClick();
+    gmsBtn.performClick();
+    assertEquals("Step 3a (GMS missing) should reach 6 intents", 6, opened.size());
+
+    // 3b. GMS missing + Auto-sync disabled avoids duplicate Sync buttons when GMS package is absent.
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE,
+        SystemPushPolicy.evaluate(Boolean.FALSE, Boolean.FALSE, Boolean.FALSE), false, false, false);
+    assertEquals(gmsInstalled ? View.VISIBLE : View.GONE, gmsBtn.getVisibility());
+    assertEquals(View.VISIBLE, activity.ui(R.id.syncSettingsBtn).getVisibility());
+    activity.ui(R.id.envRowAutoSync).performClick();
+    activity.ui(R.id.syncSettingsBtn).performClick();
+    assertEquals("Step 3b (Auto-sync disabled) should reach 8 intents", 8, opened.size());
+
+    // 4. GMS Doze restricted -> GMS battery settings row + button.
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE,
+        SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.FALSE, Boolean.TRUE), false, false, false);
+    assertEquals(View.VISIBLE, activity.ui(R.id.envKeepAliveActionBtn).getVisibility());
+    activity.ui(R.id.envRowGmsKeepAlive).performClick();
+    activity.ui(R.id.envKeepAliveActionBtn).performClick();
+    assertEquals("Step 4 (GMS Doze restricted) should reach 10 intents", 10, opened.size());
+
+    // 5. Ungranted Deep Doze row navigates directly to Settings tab.
+    activity.setEnvironmentExpanded(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE,
+        SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE), false, false, false);
+    activity.ui(R.id.envRowDeepDoze).performClick();
+    assertEquals(R.id.nav_settings, activity.currentTab());
+    activity.selectTab(R.id.nav_connection);
+   });
+   // Drain pause/resume and refresh callbacks queued by steps 1-5 before opening synthetic granted dialogs.
+   awaitEnvironmentIdle();
+   in.runOnMainSync(() -> {
+    // 6. Granted FREEZER_ONLY opens Play services freeze dialog; revoking access dismisses it;
+    // tapping positive button opens Play services battery settings.
+    simulatedAccess.set(true);
+    activity.setEnvironmentExpanded(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
+    activity.ui(R.id.envRowGmsKeepAlive).performClick();
+    assertNotNull("Expected GMS freezer explanation dialog", activity.activeEnvInfoDialog);
+    assertTrue(activity.activeEnvInfoDialog.isShowing());
+    TextView freezerMsg = activity.activeEnvInfoDialog.findViewById(android.R.id.message);
+    assertEquals(c.getString(R.string.env_gms_freezer_dialog_body), freezerMsg.getText().toString());
+    // Revoking diagnostic access immediately dismisses stale privileged explanation dialog.
+    simulatedAccess.set(false);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, false, false, false);
+    assertNull("Revoking diagnostic access must dismiss GMS freezer dialog", activity.activeEnvInfoDialog);
+
+    simulatedAccess.set(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
+    activity.ui(R.id.envRowGmsKeepAlive).performClick();
+    assertNotNull(activity.activeEnvInfoDialog);
+    activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertNull(activity.activeEnvInfoDialog);
+    assertEquals("Step 6 (GMS freezer dialog positive button) should reach 11 intents", 11, opened.size());
+    // 7a. Normal Deep Doze uses neutral explanation; state change to SHORTENED dismisses stale dialog.
+    activity.selectTab(R.id.nav_connection);
+    activity.setEnvironmentExpanded(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, normalDozePolicy, true, false, false);
+    activity.ui(R.id.envRowDeepDoze).performClick();
+    assertNotNull("Expected neutral Deep Doze info dialog", activity.activeEnvInfoDialog);
+    TextView infoDozeMsg = activity.activeEnvInfoDialog.findViewById(android.R.id.message);
+    assertEquals(c.getString(R.string.env_deep_doze_info_dialog_body), infoDozeMsg.getText().toString());
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
+    assertNull("Deep Doze state change must dismiss dialog with outdated body", activity.activeEnvInfoDialog);
+
+    // 7b-1. Queued positive click must NOT navigate if access is revoked and rendered before handler runs.
+    activity.ui(R.id.envRowDeepDoze).performClick();
+    assertNotNull("Expected SHORTENED Deep Doze dialog", activity.activeEnvInfoDialog);
+    TextView dozeMsg = activity.activeEnvInfoDialog.findViewById(android.R.id.message);
+    assertEquals(c.getString(R.string.env_deep_doze_dialog_body), dozeMsg.getText().toString());
+    activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+    simulatedAccess.set(false);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, false, false, false);
+    assertNull("Revoking access before callback runs must dismiss dialog", activity.activeEnvInfoDialog);
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertEquals("Queued positive callback after revocation must not navigate",
+        R.id.nav_connection, activity.currentTab());
+
+    // 7b-2. Live revocation WITHOUT prior UI re-render must still block queued positive callback.
+    simulatedAccess.set(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
+    activity.ui(R.id.envRowDeepDoze).performClick();
+    assertNotNull(activity.activeEnvInfoDialog);
+    activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+    simulatedAccess.set(false);
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertNull(activity.activeEnvInfoDialog);
+    assertEquals("Queued positive callback must re-check live access even before UI refreshes",
+        R.id.nav_connection, activity.currentTab());
+
+    // 7c. Normal SHORTENED Deep Doze positive click navigates to Apps tab.
+    simulatedAccess.set(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
+    activity.ui(R.id.envRowDeepDoze).performClick();
+    assertNotNull(activity.activeEnvInfoDialog);
+    activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertNull(activity.activeEnvInfoDialog);
+    assertEquals("Step 7c should keep total settings intents at 11", 11, opened.size());
+    assertEquals(R.id.nav_apps, activity.currentTab());
+   });
+
+   assertEquals(11, opened.size());
+   assertEquals(android.provider.Settings.ACTION_WIRELESS_SETTINGS, opened.get(0).getAction());
+   assertEquals(android.provider.Settings.ACTION_WIRELESS_SETTINGS, opened.get(1).getAction());
+   assertEquals(android.provider.Settings.ACTION_VPN_SETTINGS, opened.get(2).getAction());
+   assertEquals(android.provider.Settings.ACTION_VPN_SETTINGS, opened.get(3).getAction());
+   int[] gmsIntentIndices = { 4, 5, 8, 9, 10 };
+   for (int idx : gmsIntentIndices) {
+    Intent launched = opened.get(idx);
+    if (gmsInstalled) {
+     if (launched.getComponent() != null) {
+      assertEquals("com.miui.securitycenter", launched.getComponent().getPackageName());
+      assertEquals(SystemPushPolicy.GMS_PACKAGE, launched.getStringExtra("package_name"));
+     } else {
+      assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, launched.getAction());
+      assertEquals("package:" + SystemPushPolicy.GMS_PACKAGE, launched.getDataString());
+     }
+    } else {
+     assertEquals(android.provider.Settings.ACTION_SYNC_SETTINGS, launched.getAction());
+    }
+   }
+   assertEquals(android.provider.Settings.ACTION_SYNC_SETTINGS, opened.get(6).getAction());
+   assertEquals(android.provider.Settings.ACTION_SYNC_SETTINGS, opened.get(7).getAction());
+  } finally {
+   EnhancedRuntime.periodicRefreshPausedForTest = false;
+   PushRuntime.policySnapshot = previousSnapshot;
+   in.removeMonitor(settingsMonitor);
+   in.runOnMainSync(() -> {
+    activity.envAccessChecker = () -> DirectGmsAccess.isReady(activity);
+    activity.setEnvironmentExpanded(false);
+    activity.selectTab(R.id.nav_connection);
+   });
+  }
+ }
+ private static CharSequence clickActionLabel(View view) {
+  androidx.core.view.accessibility.AccessibilityNodeInfoCompat info =
+      androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+  androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(view, info);
+  for (androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat a
+      : info.getActionList()) {
+   if (a.getId() == androidx.core.view.accessibility.AccessibilityNodeInfoCompat.ACTION_CLICK) {
+    return a.getLabel();
+   }
+  }
+  return null;
+ }
+ private void awaitEnvironmentIdle() {
+  awaitProbeIdle();
+  awaitEnhancedIdle();
+  long deadline = android.os.SystemClock.elapsedRealtime() + 10_000L;
+  while (PushRuntime.isDiagnosticsBusy() && android.os.SystemClock.elapsedRealtime() < deadline) {
+   android.os.SystemClock.sleep(20L);
+  }
+  assertFalse("PushRuntime diagnostics did not become idle", PushRuntime.isDiagnosticsBusy());
+  in.waitForIdleSync();
  }
  private void awaitProbeIdle() {
   PushRuntime.awaitProbeWorkerIdleForTest();

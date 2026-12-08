@@ -109,19 +109,95 @@ public class AppSettingsNavigationTest {
         assertEquals(Settings.ACTION_SYNC_SETTINGS, unavailable.attempts.get(0).getAction());
     }
 
+    @Test public void wirelessSettingsRouteFallsBackToWifiAndReturnsFalseWhenUnavailable() {
+        RecordingContext direct = new RecordingContext(false);
+        assertTrue(HyperOsSettings.openWirelessSettings(direct));
+        assertEquals(1, direct.attempts.size());
+        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, direct.attempts.get(0).getAction());
+        assertTrue(direct.attempts.get(0).hasCategory(Intent.CATEGORY_DEFAULT));
+
+        RecordingContext fallback = new RecordingContext(false, Settings.ACTION_WIRELESS_SETTINGS);
+        assertTrue(HyperOsSettings.openWirelessSettings(fallback));
+        assertEquals(2, fallback.attempts.size());
+        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, fallback.attempts.get(0).getAction());
+        assertEquals(Settings.ACTION_WIFI_SETTINGS, fallback.attempts.get(1).getAction());
+
+        RecordingContext unavailable = new RecordingContext(true);
+        assertFalse(HyperOsSettings.openWirelessSettings(unavailable));
+        assertEquals(2, unavailable.attempts.size());
+        assertEquals(Settings.ACTION_WIFI_SETTINGS, unavailable.attempts.get(1).getAction());
+    }
+
+    @Test public void vpnSettingsRoutePrefersVpnAndFallsBackToWirelessSettings() {
+        RecordingContext direct = new RecordingContext(false);
+        assertTrue(HyperOsSettings.openVpnSettings(direct));
+        assertEquals(1, direct.attempts.size());
+        assertEquals(Settings.ACTION_VPN_SETTINGS, direct.attempts.get(0).getAction());
+
+        RecordingContext fallback = new RecordingContext(false, Settings.ACTION_VPN_SETTINGS);
+        assertTrue(HyperOsSettings.openVpnSettings(fallback));
+        assertEquals(2, fallback.attempts.size());
+        assertEquals(Settings.ACTION_VPN_SETTINGS, fallback.attempts.get(0).getAction());
+        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, fallback.attempts.get(1).getAction());
+
+        RecordingContext unavailable = new RecordingContext(true);
+        assertFalse(HyperOsSettings.openVpnSettings(unavailable));
+        assertEquals(3, unavailable.attempts.size());
+        assertEquals(Settings.ACTION_VPN_SETTINGS, unavailable.attempts.get(0).getAction());
+        assertEquals(Settings.ACTION_WIRELESS_SETTINGS, unavailable.attempts.get(1).getAction());
+        assertEquals(Settings.ACTION_WIFI_SETTINGS, unavailable.attempts.get(2).getAction());
+    }
+
+    @Test public void gmsSettingsAndBatteryRoutesFallBackToSyncSettingsWhenPackageAbsentOrBlocked() {
+        RecordingContext installedApp = new RecordingContext(false);
+        assertTrue(HyperOsSettings.openGmsSettings(installedApp, true));
+        assertEquals(2, installedApp.attempts.size());
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, installedApp.attempts.get(1).getAction());
+        assertEquals("package:" + SystemPushPolicy.GMS_PACKAGE, installedApp.attempts.get(1).getDataString());
+
+        RecordingContext installedBlocked = new RecordingContext(false, Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        assertTrue(HyperOsSettings.openGmsSettings(installedBlocked, true));
+        assertEquals(Settings.ACTION_SYNC_SETTINGS,
+                installedBlocked.attempts.get(installedBlocked.attempts.size() - 1).getAction());
+
+        RecordingContext missingApp = new RecordingContext(false);
+        assertTrue(HyperOsSettings.openGmsSettings(missingApp, false));
+        assertEquals(1, missingApp.attempts.size());
+        assertEquals(Settings.ACTION_SYNC_SETTINGS, missingApp.attempts.get(0).getAction());
+
+        RecordingContext installedBattery = new RecordingContext(false);
+        assertTrue(HyperOsSettings.openGmsBatterySettings(installedBattery, true));
+        assertEquals(SystemPushPolicy.GMS_PACKAGE, installedBattery.attempts.get(0).getStringExtra("package_name"));
+        assertEquals("package:" + SystemPushPolicy.GMS_PACKAGE,
+                installedBattery.attempts.get(installedBattery.attempts.size() - 1).getDataString());
+
+        RecordingContext missingBattery = new RecordingContext(false);
+        assertTrue(HyperOsSettings.openGmsBatterySettings(missingBattery, false));
+        assertEquals(1, missingBattery.attempts.size());
+        assertEquals(Settings.ACTION_SYNC_SETTINGS, missingBattery.attempts.get(0).getAction());
+    }
+
     private static final class RecordingContext extends ContextWrapper {
         final List<Intent> attempts = new ArrayList<>();
         final boolean rejectFallback;
+        final String rejectAction;
 
         RecordingContext(boolean rejectFallback) {
+            this(rejectFallback, null);
+        }
+
+        RecordingContext(boolean rejectFallback, String rejectAction) {
             super(InstrumentationRegistry.getInstrumentation().getTargetContext());
             this.rejectFallback = rejectFallback;
+            this.rejectAction = rejectAction;
         }
 
         @Override public void startActivity(Intent intent) {
             attempts.add(new Intent(intent));
             if (intent.getComponent() != null) throw new SecurityException("OEM page is not exported");
-            if (rejectFallback) throw new ActivityNotFoundException("No per-app settings page");
+            if (rejectFallback || (rejectAction != null && rejectAction.equals(intent.getAction()))) {
+                throw new ActivityNotFoundException("No matching settings page");
+            }
         }
     }
 }

@@ -40,6 +40,7 @@ import java.lang.ref.WeakReference;
 import java.text.DateFormat;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Supplier;
 
 /** Permission-free checks first; optional app-owned diagnostic reads are explicitly attributed. */
 public class MainActivity extends AppCompatActivity {
@@ -81,6 +82,14 @@ public class MainActivity extends AppCompatActivity {
     private long ownedGrantSessionId;
     private boolean resumed;
     private boolean envExpanded;
+    private EnvironmentUiModel.Evaluation lastEnvEval;
+    private int lastEnvPolicyRevision = -1;
+    private boolean lastGmsPackageInstalled;
+    java.util.function.BooleanSupplier envAccessChecker = () -> DirectGmsAccess.isReady(this);
+    AlertDialog activeEnvInfoDialog;
+    private EnvironmentUiModel.ActionKind activeEnvDialogAction;
+    private int activeEnvDialogBodyRes;
+    private long activeEnvDialogGeneration;
     private Boolean lastStabilityStacked;
     long refreshStatusDurationOverrideMs = -1L;
     private PushRuntime.RefreshTicket activeManualRefreshTicket;
@@ -277,9 +286,26 @@ public class MainActivity extends AppCompatActivity {
         });
         ui(R.id.toolbarRefreshBtn).setOnClickListener(v -> triggerManualToolbarRefresh());
         ui(R.id.reconnectBtn).setOnClickListener(v -> check(true));
-        ui(R.id.syncSettingsBtn).setOnClickListener(v -> {
-            if (!HyperOsSettings.openSyncSettings(this)) message(getString(R.string.page_missing));
-        });
+        ui(R.id.envNetworkActionBtn).setOnClickListener(v -> handleEnvironmentAction(
+                lastEnvEval != null ? lastEnvEval.networkAction() : EnvironmentUiModel.ActionKind.OPEN_WIRELESS_SETTINGS));
+        ui(R.id.envGmsActionBtn).setOnClickListener(v -> handleEnvironmentAction(
+                lastEnvEval != null ? lastEnvEval.gmsAction() : EnvironmentUiModel.ActionKind.OPEN_GMS_APP_SETTINGS));
+        ui(R.id.syncSettingsBtn).setOnClickListener(v -> handleEnvironmentAction(
+                lastEnvEval != null ? lastEnvEval.autoSyncAction() : EnvironmentUiModel.ActionKind.OPEN_SYNC_SETTINGS));
+        ui(R.id.envKeepAliveActionBtn).setOnClickListener(v -> handleEnvironmentAction(
+                lastEnvEval != null ? lastEnvEval.keepAliveAction() : EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS));
+
+        bindEnvRowInteraction(ui(R.id.envRowNetwork),
+                () -> lastEnvEval != null ? lastEnvEval.networkAction() : EnvironmentUiModel.ActionKind.OPEN_WIRELESS_SETTINGS);
+        bindEnvRowInteraction(ui(R.id.envRowGms),
+                () -> lastEnvEval != null ? lastEnvEval.gmsAction() : EnvironmentUiModel.ActionKind.OPEN_GMS_APP_SETTINGS);
+        bindEnvRowInteraction(ui(R.id.envRowAutoSync),
+                () -> lastEnvEval != null ? lastEnvEval.autoSyncAction() : EnvironmentUiModel.ActionKind.OPEN_SYNC_SETTINGS);
+        bindEnvRowInteraction(ui(R.id.envRowGmsKeepAlive),
+                () -> lastEnvEval != null ? lastEnvEval.keepAliveAction() : EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS);
+        bindEnvRowInteraction(ui(R.id.envRowDeepDoze),
+                () -> lastEnvEval != null ? lastEnvEval.deepDozeAction() : EnvironmentUiModel.ActionKind.OPEN_SETTINGS_TAB);
+
         View envExpandRow = ui(R.id.envExpandRow);
         envExpandRow.setOnClickListener(v -> {
             envExpanded = !envExpanded;
@@ -428,6 +454,7 @@ public class MainActivity extends AppCompatActivity {
             activeLockHelpDialog.dismiss();
             activeLockHelpDialog = null;
         }
+        dismissEnvInfoDialog();
         if (activeAppSheet != null) {
             activeAppSheet.setOnDismissListener(null);
             activeAppSheet.dismiss();
@@ -714,6 +741,7 @@ public class MainActivity extends AppCompatActivity {
                 ? snapshot.systemPolicy()
                 : snapshot.systemPolicy().withoutDiagnosticDumpSignals();
         renderEnvironment(probe.state(), policy, ownAccess);
+        lastEnvPolicyRevision = snapshot.revision();
         EnhancedStatus.Snapshot enhanced = EnhancedRuntime.snapshot(this);
         renderEnhanced(enhanced);
         maybeCompleteManualToolbarRefresh(snapshot, probe, enhanced);
@@ -789,10 +817,186 @@ public class MainActivity extends AppCompatActivity {
 
     private int toneDotColor(View anchor, EnvironmentUiModel.Tone tone) {
         if (tone == EnvironmentUiModel.Tone.OK) return statusOkColor();
+        if (tone == EnvironmentUiModel.Tone.ADVISORY) {
+            return MaterialColors.getColor(anchor, androidx.appcompat.R.attr.colorPrimary);
+        }
         if (tone == EnvironmentUiModel.Tone.ANOMALY) {
             return MaterialColors.getColor(anchor, androidx.appcompat.R.attr.colorError);
         }
         return MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorOutline);
+    }
+
+    private void bindEnvRowInteraction(View row, Supplier<EnvironmentUiModel.ActionKind> actionSupplier) {
+        row.setOnClickListener(v -> handleEnvironmentAction(actionSupplier.get()));
+        ViewCompat.setAccessibilityDelegate(row, new AccessibilityDelegateCompat() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfoCompat info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(Button.class.getName());
+                int labelRes = envActionLabelRes(actionSupplier.get(), lastGmsPackageInstalled);
+                if (labelRes != 0) {
+                    info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                            AccessibilityNodeInfoCompat.ACTION_CLICK, getString(labelRes)));
+                }
+            }
+        });
+    }
+
+    private static int envActionLabelRes(EnvironmentUiModel.ActionKind action, boolean gmsPackageInstalled) {
+        if (action == null) return 0;
+        switch (action) {
+            case OPEN_WIRELESS_SETTINGS: return R.string.env_a11y_open_network_settings;
+            case OPEN_VPN_SETTINGS: return R.string.env_a11y_open_vpn_settings;
+            case OPEN_GMS_APP_SETTINGS:
+                return gmsPackageInstalled ? R.string.env_a11y_open_gms_settings : R.string.env_a11y_open_sync_settings;
+            case OPEN_SYNC_SETTINGS: return R.string.env_a11y_open_sync_settings;
+            case OPEN_GMS_BATTERY_SETTINGS:
+                return gmsPackageInstalled ? R.string.env_a11y_open_gms_battery : R.string.env_a11y_open_sync_settings;
+            case OPEN_SETTINGS_TAB: return R.string.env_a11y_open_settings_tab;
+            case SHOW_GMS_FREEZER_DIALOG:
+            case SHOW_DEEP_DOZE_DIALOG:
+                return R.string.env_action_view_details;
+            case NONE:
+            default:
+                return 0;
+        }
+    }
+
+    private static int deepDozeDialogBodyRes(EnvironmentUiModel.DeepDozeDetail detail) {
+        return detail == EnvironmentUiModel.DeepDozeDetail.SHORTENED
+                ? R.string.env_deep_doze_dialog_body
+                : R.string.env_deep_doze_info_dialog_body;
+    }
+
+    private boolean isEnvDialogActionStillValid(EnvironmentUiModel.ActionKind kind) {
+        if (lastEnvEval == null) return false;
+        if (!envAccessChecker.getAsBoolean()) {
+            renderConnection();
+            return false;
+        }
+        EnvironmentUiModel.Evaluation eval = lastEnvEval;
+        if (lastEnvPolicyRevision >= 0) {
+            PushRuntime.PolicySnapshot latest = PushRuntime.policySnapshot;
+            if (latest.revision() != lastEnvPolicyRevision) {
+                eval = EnvironmentUiModel.evaluate(
+                        PushRuntime.probeSnapshot.state(),
+                        latest.systemPolicy(),
+                        true,
+                        PushRuntime.busy(),
+                        PushRuntime.isDiagnosticsBusy());
+            }
+        }
+        if (kind == EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG) {
+            return eval.keepAliveAction() == kind;
+        }
+        if (kind == EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG) {
+            return eval.deepDozeAction() == kind
+                    && activeEnvDialogBodyRes == deepDozeDialogBodyRes(eval.deepDozeDetail());
+        }
+        return false;
+    }
+
+    private void handleEnvironmentAction(EnvironmentUiModel.ActionKind action) {
+        if (action == null || action == EnvironmentUiModel.ActionKind.NONE) return;
+        switch (action) {
+            case OPEN_WIRELESS_SETTINGS:
+                if (!HyperOsSettings.openWirelessSettings(this)) message(getString(R.string.page_missing));
+                break;
+            case OPEN_VPN_SETTINGS:
+                if (!HyperOsSettings.openVpnSettings(this)) message(getString(R.string.page_missing));
+                break;
+            case OPEN_GMS_APP_SETTINGS:
+                if (!HyperOsSettings.openGmsSettings(this)) message(getString(R.string.page_missing));
+                break;
+            case OPEN_SYNC_SETTINGS:
+                if (!HyperOsSettings.openSyncSettings(this)) message(getString(R.string.page_missing));
+                break;
+            case OPEN_GMS_BATTERY_SETTINGS:
+                if (!HyperOsSettings.openGmsBatterySettings(this)) message(getString(R.string.page_missing));
+                break;
+            case SHOW_GMS_FREEZER_DIALOG:
+                showEnvInfoDialog(
+                        EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG,
+                        R.string.env_gms_freezer_dialog_title,
+                        R.string.env_gms_freezer_dialog_body,
+                        R.string.env_action_gms_battery,
+                        () -> {
+                            if (!HyperOsSettings.openGmsBatterySettings(this)) {
+                                message(getString(R.string.page_missing));
+                            }
+                        });
+                break;
+            case OPEN_SETTINGS_TAB:
+                selectTab(R.id.nav_settings);
+                scrollTabToTop(R.id.nav_settings);
+                break;
+            case SHOW_DEEP_DOZE_DIALOG: {
+                int bodyRes = deepDozeDialogBodyRes(
+                        lastEnvEval != null ? lastEnvEval.deepDozeDetail() : null);
+                showEnvInfoDialog(
+                        EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG,
+                        R.string.env_deep_doze_dialog_title,
+                        bodyRes,
+                        R.string.env_action_open_apps_tab,
+                        () -> {
+                            selectTab(R.id.nav_apps);
+                            scrollTabToTop(R.id.nav_apps);
+                        });
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    private void showEnvInfoDialog(
+            EnvironmentUiModel.ActionKind kind,
+            int titleRes,
+            int bodyRes,
+            int positiveRes,
+            Runnable positiveAction) {
+        if (isFinishing() || isDestroyed()) return;
+        dismissEnvInfoDialog();
+        final long dialogGeneration = ++activeEnvDialogGeneration;
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(titleRes)
+                .setMessage(bodyRes)
+                .setPositiveButton(positiveRes, (d, which) -> {
+                    if (isFinishing() || isDestroyed()
+                            || activeEnvDialogGeneration != dialogGeneration
+                            || activeEnvInfoDialog != dialogRef[0]
+                            || activeEnvDialogAction != kind
+                            || !isEnvDialogActionStillValid(kind)) {
+                        return;
+                    }
+                    positiveAction.run();
+                })
+                .setNegativeButton(R.string.about_close_action, null)
+                .create();
+        dialogRef[0] = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeEnvInfoDialog == dialog) {
+                activeEnvInfoDialog = null;
+                activeEnvDialogAction = null;
+                activeEnvDialogBodyRes = 0;
+            }
+        });
+        activeEnvInfoDialog = dialog;
+        activeEnvDialogAction = kind;
+        activeEnvDialogBodyRes = bodyRes;
+        dialog.show();
+    }
+
+    private void dismissEnvInfoDialog() {
+        activeEnvDialogGeneration++;
+        if (activeEnvInfoDialog != null) {
+            activeEnvInfoDialog.setOnDismissListener(null);
+            activeEnvInfoDialog.dismiss();
+            activeEnvInfoDialog = null;
+        }
+        activeEnvDialogAction = null;
+        activeEnvDialogBodyRes = 0;
     }
 
     void renderEnvironment(NetworkProbe.State probeState, SystemPushPolicy rawPolicy, boolean ownAccess) {
@@ -810,6 +1014,18 @@ public class MainActivity extends AppCompatActivity {
                 : (rawPolicy == null ? new SystemPushPolicy(null, null, null) : rawPolicy.withoutDiagnosticDumpSignals());
         EnvironmentUiModel.Evaluation eval = EnvironmentUiModel.evaluate(
                 probeState, policy, ownAccess, networkBusy, diagnosticsBusy);
+        lastEnvEval = eval;
+        lastEnvPolicyRevision = -1;
+        lastGmsPackageInstalled = HyperOsSettings.isPackageInstalled(this, SystemPushPolicy.GMS_PACKAGE);
+
+        if (activeEnvDialogAction == EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG
+                && eval.keepAliveAction() != EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG) {
+            dismissEnvInfoDialog();
+        } else if (activeEnvDialogAction == EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG
+                && (eval.deepDozeAction() != EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG
+                        || activeEnvDialogBodyRes != deepDozeDialogBodyRes(eval.deepDozeDetail()))) {
+            dismissEnvInfoDialog();
+        }
 
         TextView badge = ui(R.id.envStatusBadge);
         TextView summary = ui(R.id.envSummaryText);
@@ -821,6 +1037,10 @@ public class MainActivity extends AppCompatActivity {
         View rowDeepDoze = ui(R.id.envRowDeepDoze);
         View foldedDivider = ui(R.id.envFoldedDivider);
         View actionsRow = ui(R.id.envActionsRow);
+        MaterialButton networkActionBtn = ui(R.id.envNetworkActionBtn);
+        MaterialButton gmsActionBtn = ui(R.id.envGmsActionBtn);
+        MaterialButton syncActionBtn = ui(R.id.syncSettingsBtn);
+        MaterialButton keepAliveActionBtn = ui(R.id.envKeepAliveActionBtn);
         View expandRow = ui(R.id.envExpandRow);
         TextView expandText = ui(R.id.envExpandText);
         ImageView expandChevron = ui(R.id.envExpandChevron);
@@ -836,6 +1056,14 @@ public class MainActivity extends AppCompatActivity {
                     MaterialColors.getColor(badge, com.google.android.material.R.attr.colorErrorContainer)));
             badge.setTextColor(
                     MaterialColors.getColor(badge, com.google.android.material.R.attr.colorOnErrorContainer));
+        } else if (eval.badgeState() == EnvironmentUiModel.BadgeState.ADVISORY) {
+            badge.setText(eval.advisoryCount() == 1
+                    ? getString(R.string.env_badge_advisory_one)
+                    : getString(R.string.env_badge_advisory_many, eval.advisoryCount()));
+            badge.setBackgroundTintList(ColorStateList.valueOf(
+                    MaterialColors.getColor(badge, com.google.android.material.R.attr.colorSecondaryContainer)));
+            badge.setTextColor(
+                    MaterialColors.getColor(badge, com.google.android.material.R.attr.colorOnSecondaryContainer));
         } else if (eval.badgeState() == EnvironmentUiModel.BadgeState.CHECKING) {
             badge.setText(R.string.checking);
             badge.setBackgroundTintList(ColorStateList.valueOf(
@@ -866,13 +1094,34 @@ public class MainActivity extends AppCompatActivity {
         bindEnvRow(ui(R.id.envDeepDozeDot), ui(R.id.envDeepDozeStatus), eval.deepDozeTone(),
                 formatDeepDozeDetail(eval.deepDozeDetail(), policy), emphasisColor, bodyColor);
 
+        // Update contextual action buttons unconditionally so state stays accurate across collapsed/expanded views.
+        networkActionBtn.setText(eval.networkAction() == EnvironmentUiModel.ActionKind.OPEN_VPN_SETTINGS
+                ? R.string.env_action_vpn_settings
+                : R.string.env_action_network_settings);
+        networkActionBtn.setVisibility(eval.networkTone() == EnvironmentUiModel.Tone.ANOMALY ? View.VISIBLE : View.GONE);
+        gmsActionBtn.setText(lastGmsPackageInstalled
+                ? R.string.env_action_gms_settings
+                : R.string.open_sync_settings);
+        boolean showGmsBtn = eval.gmsTone() == EnvironmentUiModel.Tone.ANOMALY
+                && (lastGmsPackageInstalled || eval.autoSyncTone() != EnvironmentUiModel.Tone.ANOMALY);
+        gmsActionBtn.setVisibility(showGmsBtn ? View.VISIBLE : View.GONE);
+        syncActionBtn.setVisibility(eval.autoSyncTone() == EnvironmentUiModel.Tone.ANOMALY ? View.VISIBLE : View.GONE);
+        boolean keepAliveApplicable = eval.keepAliveDetail() != EnvironmentUiModel.KeepAliveDetail.HIDDEN;
+        keepAliveActionBtn.setVisibility(
+                keepAliveApplicable && eval.keepAliveTone() == EnvironmentUiModel.Tone.ANOMALY ? View.VISIBLE : View.GONE);
+        actionsRow.setVisibility(eval.hasActionableAnomalies() ? View.VISIBLE : View.GONE);
+
         boolean showItems = eval.anomalyCount() > 0 || envExpanded;
         if (!showItems) {
             int summaryRes;
             if (eval.summaryKind() == EnvironmentUiModel.SummaryKind.CHECKING) {
                 summaryRes = R.string.env_summary_checking;
+            } else if (eval.summaryKind() == EnvironmentUiModel.SummaryKind.INCOMPLETE_ADVISORY) {
+                summaryRes = R.string.env_summary_incomplete_advisory;
             } else if (eval.summaryKind() == EnvironmentUiModel.SummaryKind.INCOMPLETE) {
                 summaryRes = R.string.env_summary_incomplete;
+            } else if (eval.summaryKind() == EnvironmentUiModel.SummaryKind.ADVISORY) {
+                summaryRes = R.string.env_summary_advisory;
             } else if (eval.summaryKind() == EnvironmentUiModel.SummaryKind.HEALTHY_FULL) {
                 summaryRes = R.string.env_summary_healthy_full;
             } else {
@@ -885,7 +1134,6 @@ public class MainActivity extends AppCompatActivity {
         } else {
             summary.setVisibility(View.GONE);
             itemsContainer.setVisibility(View.VISIBLE);
-            boolean keepAliveApplicable = eval.keepAliveDetail() != EnvironmentUiModel.KeepAliveDetail.HIDDEN;
 
             List<View> anomalyRows = new ArrayList<>(5);
             List<View> otherRows = new ArrayList<>(5);
@@ -895,8 +1143,9 @@ public class MainActivity extends AppCompatActivity {
             classifyEnvRow(rowKeepAlive, eval.keepAliveTone(), keepAliveApplicable, anomalyRows, otherRows);
             classifyEnvRow(rowDeepDoze, eval.deepDozeTone(), true, anomalyRows, otherRows);
 
-            List<View> desiredOrder = new ArrayList<>(6);
+            List<View> desiredOrder = new ArrayList<>(7);
             desiredOrder.addAll(anomalyRows);
+            desiredOrder.add(actionsRow);
             desiredOrder.add(foldedDivider);
             desiredOrder.addAll(otherRows);
             if (!keepAliveApplicable) {
@@ -916,8 +1165,6 @@ public class MainActivity extends AppCompatActivity {
             boolean showDivider = envExpanded && eval.anomalyCount() > 0 && eval.anomalyCount() < eval.totalItems();
             foldedDivider.setVisibility(showDivider ? View.VISIBLE : View.GONE);
         }
-
-        actionsRow.setVisibility(eval.showSyncAction(envExpanded) ? View.VISIBLE : View.GONE);
 
         if (envExpanded) {
             expandText.setText(R.string.env_collapse_details);
@@ -1005,7 +1252,7 @@ public class MainActivity extends AppCompatActivity {
     private String formatAutoSyncDetail(EnvironmentUiModel.AutoSyncDetail detail) {
         switch (detail) {
             case ENABLED: return getString(R.string.enabled_state);
-            case DISABLED: return getString(R.string.disabled_state);
+            case DISABLED: return getString(R.string.env_autosync_disabled);
             case CHECKING: return getString(R.string.checking);
             case UNKNOWN:
             default:
@@ -1029,9 +1276,14 @@ public class MainActivity extends AppCompatActivity {
             case OK_DOZE: return getString(R.string.env_gms_keepalive_ok_doze);
             case UNGRANTED_DOZE_OK: return getString(R.string.env_gms_keepalive_ungranted);
             case DOZE_ONLY: return getString(R.string.gms_doze_restricted_anomaly);
-            case FREEZER_ONLY: return formatFreezerAnomaly(policy.gmsFreezer());
+            case FREEZER_ONLY:
+                return getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+                        + formatFreezerAnomaly(policy.gmsFreezer());
             case DOZE_AND_FREEZER:
                 return getString(R.string.gms_doze_restricted_anomaly) + "\n"
+                        + formatFreezerAnomaly(policy.gmsFreezer());
+            case UNKNOWN_DOZE_AND_FREEZER:
+                return getString(R.string.env_gms_keepalive_doze_unknown) + "\n"
                         + formatFreezerAnomaly(policy.gmsFreezer());
             case HIDDEN: return "";
             case CHECKING: return getString(R.string.checking);

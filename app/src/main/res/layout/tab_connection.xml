@@ -286,9 +286,13 @@
                         android:id="@+id/envRowNetwork"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:minHeight="48dp"
                         android:orientation="horizontal"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp">
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <View
                             android:id="@+id/envNetworkDot"
@@ -320,15 +324,27 @@
                                 android:layout_marginTop="2dp"
                                 android:textAppearance="@style/BodyText" />
                         </LinearLayout>
+
+                        <ImageView
+                            style="@style/VigilListRowChevron"
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:layout_gravity="center_vertical"
+                            android:layout_marginStart="8dp"
+                            android:importantForAccessibility="no" />
                     </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/envRowGms"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:minHeight="48dp"
                         android:orientation="horizontal"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp">
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <View
                             android:id="@+id/envGmsDot"
@@ -360,15 +376,27 @@
                                 android:layout_marginTop="2dp"
                                 android:textAppearance="@style/BodyText" />
                         </LinearLayout>
+
+                        <ImageView
+                            style="@style/VigilListRowChevron"
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:layout_gravity="center_vertical"
+                            android:layout_marginStart="8dp"
+                            android:importantForAccessibility="no" />
                     </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/envRowAutoSync"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:minHeight="48dp"
                         android:orientation="horizontal"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp">
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <View
                             android:id="@+id/envAutoSyncDot"
@@ -400,15 +428,27 @@
                                 android:layout_marginTop="2dp"
                                 android:textAppearance="@style/BodyText" />
                         </LinearLayout>
+
+                        <ImageView
+                            style="@style/VigilListRowChevron"
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:layout_gravity="center_vertical"
+                            android:layout_marginStart="8dp"
+                            android:importantForAccessibility="no" />
                     </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/envRowGmsKeepAlive"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:minHeight="48dp"
                         android:orientation="horizontal"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp">
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <View
                             android:id="@+id/envGmsKeepAliveDot"
@@ -440,15 +480,27 @@
                                 android:layout_marginTop="2dp"
                                 android:textAppearance="@style/BodyText" />
                         </LinearLayout>
+
+                        <ImageView
+                            style="@style/VigilListRowChevron"
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:layout_gravity="center_vertical"
+                            android:layout_marginStart="8dp"
+                            android:importantForAccessibility="no" />
                     </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/envRowDeepDoze"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:minHeight="48dp"
                         android:orientation="horizontal"
-                        android:paddingTop="6dp"
-                        android:paddingBottom="6dp">
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <View
                             android:id="@+id/envDeepDozeDot"
@@ -480,7 +532,56 @@
                                 android:layout_marginTop="2dp"
                                 android:textAppearance="@style/BodyText" />
                         </LinearLayout>
+
+                        <ImageView
+                            style="@style/VigilListRowChevron"
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:layout_gravity="center_vertical"
+                            android:layout_marginStart="8dp"
+                            android:importantForAccessibility="no" />
                     </LinearLayout>
+
+                    <com.vigil.app.ActionRowLayout
+                        android:id="@+id/envActionsRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:layout_marginBottom="4dp"
+                        android:visibility="gone">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/envNetworkActionBtn"
+                            style="@style/VigilSecondaryButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/env_action_network_settings"
+                            android:visibility="gone" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/envGmsActionBtn"
+                            style="@style/VigilSecondaryButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/env_action_gms_settings"
+                            android:visibility="gone" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/syncSettingsBtn"
+                            style="@style/VigilSecondaryButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/open_sync_settings"
+                            android:visibility="gone" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/envKeepAliveActionBtn"
+                            style="@style/VigilSecondaryButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/env_action_gms_battery"
+                            android:visibility="gone" />
+                    </com.vigil.app.ActionRowLayout>
 
                     <com.google.android.material.divider.MaterialDivider
                         android:id="@+id/envFoldedDivider"
@@ -491,21 +592,6 @@
                         android:layout_marginBottom="6dp"
                         android:visibility="gone" />
                 </LinearLayout>
-
-                <com.vigil.app.ActionRowLayout
-                    android:id="@+id/envActionsRow"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:visibility="gone">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/syncSettingsBtn"
-                        style="@style/VigilSecondaryButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/open_sync_settings" />
-                </com.vigil.app.ActionRowLayout>
 
                 <LinearLayout
                     android:id="@+id/envExpandRow"

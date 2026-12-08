@@ -2,9 +2,21 @@ package com.vigil.app;
 
 /** Pure UI state evaluation for the unified Connection-tab Environment card. */
 final class EnvironmentUiModel {
-    enum Tone { OK, ANOMALY, NEUTRAL }
-    enum BadgeState { HEALTHY, CHECKING, INCOMPLETE, ATTENTION }
-    enum SummaryKind { CHECKING, INCOMPLETE, HEALTHY_BASIC, HEALTHY_FULL }
+    enum Tone { OK, ADVISORY, ANOMALY, NEUTRAL }
+    enum BadgeState { HEALTHY, ADVISORY, CHECKING, INCOMPLETE, ATTENTION }
+    enum SummaryKind { CHECKING, INCOMPLETE, INCOMPLETE_ADVISORY, HEALTHY_BASIC, HEALTHY_FULL, ADVISORY }
+
+    enum ActionKind {
+        NONE,
+        OPEN_WIRELESS_SETTINGS,
+        OPEN_VPN_SETTINGS,
+        OPEN_GMS_APP_SETTINGS,
+        OPEN_SYNC_SETTINGS,
+        OPEN_GMS_BATTERY_SETTINGS,
+        SHOW_GMS_FREEZER_DIALOG,
+        OPEN_SETTINGS_TAB,
+        SHOW_DEEP_DOZE_DIALOG
+    }
 
     enum NetworkDetail { REACHABLE, OFFLINE, UNREACHABLE, UNAVAILABLE, CHECKING, NOT_CHECKED }
     enum GmsDetail { ENABLED, MISSING, CHECKING, UNKNOWN }
@@ -17,6 +29,7 @@ final class EnvironmentUiModel {
         DOZE_ONLY,
         FREEZER_ONLY,
         DOZE_AND_FREEZER,
+        UNKNOWN_DOZE_AND_FREEZER,
         CHECKING,
         UNKNOWN
     }
@@ -25,20 +38,26 @@ final class EnvironmentUiModel {
     record Evaluation(
             Tone networkTone,
             NetworkDetail networkDetail,
+            ActionKind networkAction,
             Tone gmsTone,
             GmsDetail gmsDetail,
+            ActionKind gmsAction,
             Tone autoSyncTone,
             AutoSyncDetail autoSyncDetail,
+            ActionKind autoSyncAction,
             Tone keepAliveTone,
             KeepAliveDetail keepAliveDetail,
+            ActionKind keepAliveAction,
             Tone deepDozeTone,
             DeepDozeDetail deepDozeDetail,
+            ActionKind deepDozeAction,
             int totalItems,
             int anomalyCount,
+            int advisoryCount,
             BadgeState badgeState,
             SummaryKind summaryKind) {
-        boolean showSyncAction(boolean expanded) {
-            return expanded || autoSyncTone == Tone.ANOMALY;
+        boolean hasActionableAnomalies() {
+            return anomalyCount > 0;
         }
     }
 
@@ -59,33 +78,40 @@ final class EnvironmentUiModel {
         // 1. Push server network reachability (UNAVAILABLE and NOT_CHECKED stay neutral, never false anomalies).
         Tone networkTone;
         NetworkDetail networkDetail;
+        ActionKind networkAction;
         switch (safeProbe) {
             case REACHABLE:
                 networkTone = Tone.OK;
                 networkDetail = NetworkDetail.REACHABLE;
+                networkAction = ActionKind.OPEN_WIRELESS_SETTINGS;
                 break;
             case OFFLINE:
                 networkTone = Tone.ANOMALY;
                 networkDetail = NetworkDetail.OFFLINE;
+                networkAction = ActionKind.OPEN_WIRELESS_SETTINGS;
                 break;
             case UNREACHABLE:
                 networkTone = Tone.ANOMALY;
                 networkDetail = NetworkDetail.UNREACHABLE;
+                networkAction = ActionKind.OPEN_VPN_SETTINGS;
                 break;
             case UNAVAILABLE:
                 networkTone = Tone.NEUTRAL;
                 networkDetail = NetworkDetail.UNAVAILABLE;
+                networkAction = ActionKind.OPEN_WIRELESS_SETTINGS;
                 break;
             case NOT_CHECKED:
             default:
                 networkTone = Tone.NEUTRAL;
                 networkDetail = networkBusy ? NetworkDetail.CHECKING : NetworkDetail.NOT_CHECKED;
+                networkAction = ActionKind.OPEN_WIRELESS_SETTINGS;
                 break;
         }
 
         // 2. Google Play services availability.
         Tone gmsTone;
         GmsDetail gmsDetail;
+        ActionKind gmsAction = ActionKind.OPEN_GMS_APP_SETTINGS;
         if (Boolean.TRUE.equals(policy.gmsAvailable())) {
             gmsTone = Tone.OK;
             gmsDetail = GmsDetail.ENABLED;
@@ -100,6 +126,7 @@ final class EnvironmentUiModel {
         // 3. System auto-sync.
         Tone autoSyncTone;
         AutoSyncDetail autoSyncDetail;
+        ActionKind autoSyncAction = ActionKind.OPEN_SYNC_SETTINGS;
         if (Boolean.TRUE.equals(policy.autoSyncEnabled())) {
             autoSyncTone = Tone.OK;
             autoSyncDetail = AutoSyncDetail.ENABLED;
@@ -112,60 +139,81 @@ final class EnvironmentUiModel {
         }
 
         // 4. GMS background keep-alive & freeze status (hidden when GMS is disabled/missing).
+        // Unexempt GMS battery optimization is an actionable anomaly; system-level HyperOS freezes
+        // when GMS is already exempt (or Doze state unknown) are non-root system advisories.
         Tone keepAliveTone;
         KeepAliveDetail keepAliveDetail;
+        ActionKind keepAliveAction;
         boolean gmsDisabled = Boolean.FALSE.equals(policy.gmsAvailable());
         if (gmsDisabled) {
             keepAliveTone = Tone.NEUTRAL;
             keepAliveDetail = KeepAliveDetail.HIDDEN;
+            keepAliveAction = ActionKind.NONE;
         } else {
             boolean dozeAnomaly = policy.hasGmsDozeAnomaly();
-            boolean freezerAnomaly = ownAccess && policy.hasGmsFreezerAnomaly();
-            if (dozeAnomaly && freezerAnomaly) {
+            boolean freezerObserved = ownAccess && policy.hasGmsFreezerAnomaly();
+            if (dozeAnomaly && freezerObserved) {
                 keepAliveTone = Tone.ANOMALY;
                 keepAliveDetail = KeepAliveDetail.DOZE_AND_FREEZER;
+                keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
             } else if (dozeAnomaly) {
                 keepAliveTone = Tone.ANOMALY;
                 keepAliveDetail = KeepAliveDetail.DOZE_ONLY;
-            } else if (freezerAnomaly) {
-                keepAliveTone = Tone.ANOMALY;
-                keepAliveDetail = KeepAliveDetail.FREEZER_ONLY;
+                keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
             } else if (Boolean.TRUE.equals(policy.gmsAvailable())
                     && Boolean.TRUE.equals(policy.gmsIgnoresDoze())) {
                 if (!ownAccess) {
                     keepAliveTone = Tone.NEUTRAL;
                     keepAliveDetail = KeepAliveDetail.UNGRANTED_DOZE_OK;
+                    keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                } else if (freezerObserved) {
+                    keepAliveTone = Tone.ADVISORY;
+                    keepAliveDetail = KeepAliveDetail.FREEZER_ONLY;
+                    keepAliveAction = ActionKind.SHOW_GMS_FREEZER_DIALOG;
                 } else if (policy.gmsFreezer() != null) {
                     keepAliveTone = Tone.OK;
                     keepAliveDetail = KeepAliveDetail.OK_FULL;
+                    keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
                 } else {
                     keepAliveTone = Tone.OK;
                     keepAliveDetail = KeepAliveDetail.OK_DOZE;
+                    keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
                 }
+            } else if (freezerObserved) {
+                keepAliveTone = Tone.ADVISORY;
+                keepAliveDetail = KeepAliveDetail.UNKNOWN_DOZE_AND_FREEZER;
+                keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
             } else {
                 keepAliveTone = Tone.NEUTRAL;
                 keepAliveDetail = diagnosticsBusy ? KeepAliveDetail.CHECKING : KeepAliveDetail.UNKNOWN;
+                keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
             }
         }
 
-        // 5. System deep sleep (requires DUMP access; global Android setting even when GMS is disabled).
+        // 5. System deep sleep (requires DUMP access; shortened threshold has no system UI switch, so advisory).
         Tone deepDozeTone;
         DeepDozeDetail deepDozeDetail;
+        ActionKind deepDozeAction;
         if (!ownAccess) {
             deepDozeTone = Tone.NEUTRAL;
             deepDozeDetail = DeepDozeDetail.REQUIRES_ACCESS;
+            deepDozeAction = ActionKind.OPEN_SETTINGS_TAB;
         } else if (policy.hasDeepDozeAnomaly()) {
-            deepDozeTone = Tone.ANOMALY;
+            deepDozeTone = Tone.ADVISORY;
             deepDozeDetail = DeepDozeDetail.SHORTENED;
+            deepDozeAction = ActionKind.SHOW_DEEP_DOZE_DIALOG;
         } else if (policy.deepDoze() != null) {
             deepDozeTone = Tone.OK;
             deepDozeDetail = DeepDozeDetail.OK;
+            deepDozeAction = ActionKind.SHOW_DEEP_DOZE_DIALOG;
         } else if (diagnosticsBusy) {
             deepDozeTone = Tone.NEUTRAL;
             deepDozeDetail = DeepDozeDetail.CHECKING;
+            deepDozeAction = ActionKind.SHOW_DEEP_DOZE_DIALOG;
         } else {
             deepDozeTone = Tone.NEUTRAL;
             deepDozeDetail = DeepDozeDetail.UNKNOWN;
+            deepDozeAction = ActionKind.SHOW_DEEP_DOZE_DIALOG;
         }
 
         int totalItems = gmsDisabled ? 4 : 5;
@@ -174,7 +222,10 @@ final class EnvironmentUiModel {
         if (gmsTone == Tone.ANOMALY) anomalyCount++;
         if (autoSyncTone == Tone.ANOMALY) anomalyCount++;
         if (!gmsDisabled && keepAliveTone == Tone.ANOMALY) anomalyCount++;
-        if (deepDozeTone == Tone.ANOMALY) anomalyCount++;
+
+        int advisoryCount = 0;
+        if (!gmsDisabled && keepAliveTone == Tone.ADVISORY) advisoryCount++;
+        if (deepDozeTone == Tone.ADVISORY) advisoryCount++;
 
         boolean anyActivelyChecking = (networkBusy && safeProbe == NetworkProbe.State.NOT_CHECKED)
                 || (diagnosticsBusy && (
@@ -187,8 +238,9 @@ final class EnvironmentUiModel {
                 && gmsTone == Tone.OK
                 && autoSyncTone == Tone.OK
                 && Boolean.TRUE.equals(policy.gmsIgnoresDoze());
-        boolean privilegedChecksOk = !ownAccess
-                || (keepAliveTone == Tone.OK && deepDozeTone == Tone.OK);
+        boolean privilegedChecksResolved = !ownAccess
+                || ((keepAliveTone == Tone.OK || keepAliveTone == Tone.ADVISORY)
+                        && (deepDozeTone == Tone.OK || deepDozeTone == Tone.ADVISORY));
 
         BadgeState badgeState;
         SummaryKind summaryKind;
@@ -198,9 +250,12 @@ final class EnvironmentUiModel {
         } else if (anyActivelyChecking) {
             badgeState = BadgeState.CHECKING;
             summaryKind = SummaryKind.CHECKING;
-        } else if (!coreChecksOk || !privilegedChecksOk) {
+        } else if (!coreChecksOk || !privilegedChecksResolved) {
             badgeState = BadgeState.INCOMPLETE;
-            summaryKind = SummaryKind.INCOMPLETE;
+            summaryKind = advisoryCount > 0 ? SummaryKind.INCOMPLETE_ADVISORY : SummaryKind.INCOMPLETE;
+        } else if (advisoryCount > 0) {
+            badgeState = BadgeState.ADVISORY;
+            summaryKind = SummaryKind.ADVISORY;
         } else if (ownAccess) {
             badgeState = BadgeState.HEALTHY;
             summaryKind = SummaryKind.HEALTHY_FULL;
@@ -212,16 +267,22 @@ final class EnvironmentUiModel {
         return new Evaluation(
                 networkTone,
                 networkDetail,
+                networkAction,
                 gmsTone,
                 gmsDetail,
+                gmsAction,
                 autoSyncTone,
                 autoSyncDetail,
+                autoSyncAction,
                 keepAliveTone,
                 keepAliveDetail,
+                keepAliveAction,
                 deepDozeTone,
                 deepDozeDetail,
+                deepDozeAction,
                 totalItems,
                 anomalyCount,
+                advisoryCount,
                 badgeState,
                 summaryKind);
     }
