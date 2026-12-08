@@ -1945,6 +1945,7 @@ public class PushDashboardTest {
     assertEquals(0, c.getResources().getIdentifier("appearance_title_v3", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("helper_evidence", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("direct_evidence", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("last_check", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("gms_doze_label", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("gms_list_label", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("gms_proc_whitelist_label", "string", pkg));

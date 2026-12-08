@@ -13,7 +13,6 @@
     <string name="network_failed">無法連線至 Google 推播伺服器</string>
     <string name="network_unknown">探測無法使用或逾時</string>
     <string name="checking">正在檢查…</string>
-    <string name="last_check">上次檢查：%1$s</string>
     <string name="gms_present">Google Play 服務：已啟用</string>
     <string name="gms_missing">Google Play 服務：無法使用或已停用</string>
     <string name="request_time">上次嘗試重新連線：%1$s</string>

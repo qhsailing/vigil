@@ -685,8 +685,6 @@ public class MainActivity extends AppCompatActivity {
         if (gmsAvailable != null) {
             networkLines.add(getString(gmsAvailable ? R.string.gms_present : R.string.gms_missing));
         }
-        long checked = probe.checkedAt();
-        if (checked > 0) networkLines.add(getString(R.string.last_check, time(checked)));
         long request = DiagnosticPreferences.prefs(this).getLong("request_time", 0);
         if (request > 0) networkLines.add(getString(R.string.request_time, time(request)));
         set(R.id.networkText, TextUtils.join("\n", networkLines));

@@ -13,7 +13,6 @@
     <string name="network_failed">Google push server unreachable</string>
     <string name="network_unknown">Probe unavailable or timed out</string>
     <string name="checking">Checking…</string>
-    <string name="last_check">Last check: %1$s</string>
     <string name="gms_present">Google Play services: enabled</string>
     <string name="gms_missing">Google Play services: unavailable or disabled</string>
     <string name="request_time">Last reconnect attempt: %1$s</string>
