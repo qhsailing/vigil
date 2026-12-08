@@ -199,6 +199,7 @@ public class AboutActivity extends AppCompatActivity {
                         getPackageName(),
                         Build.VERSION.RELEASE,
                         Build.VERSION.SDK_INT,
+                        HyperOsVersion.readCurrent(),
                         Build.MANUFACTURER,
                         Build.MODEL,
                         android.os.Process.is64Bit(),

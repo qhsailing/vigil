@@ -260,7 +260,7 @@
     <string name="about_docs_summary">Setup guide, one-time grants, and HyperOS checks</string>
     <string name="about_section_tools">App info &amp; utilities</string>
     <string name="about_copy_env_title">Copy diagnostic environment</string>
-    <string name="about_copy_env_summary">Copy app version, Android version, and device model for issues</string>
+    <string name="about_copy_env_summary">Copy app version, OS version, and device model for issues</string>
     <string name="about_env_copied">Environment info copied</string>
     <string name="about_share_title">Share Vigil</string>
     <string name="about_share_summary">Share the project repository link</string>

@@ -228,6 +228,17 @@ public class AboutActivityTest {
             assertTrue(envCopied.contains(BuildConfig.VERSION_NAME));
             assertTrue(envCopied.contains(String.valueOf(BuildConfig.VERSION_CODE)));
             assertTrue(envCopied.contains(context.getPackageName()));
+            if (Build.VERSION.INCREMENTAL != null && !Build.VERSION.INCREMENTAL.trim().isEmpty()) {
+                assertEquals(Build.VERSION.INCREMENTAL.trim(),
+                        HyperOsVersion.readSystemProperty("ro.build.version.incremental"));
+            }
+            HyperOsVersion.Info osInfo = HyperOsVersion.readCurrent();
+            if (osInfo != null) {
+                assertTrue(envCopied.contains(osInfo.formatLine()));
+            } else {
+                assertFalse(envCopied.contains("HyperOS:"));
+                assertFalse(envCopied.contains("MIUI:"));
+            }
             if (Build.MODEL != null && !Build.MODEL.trim().isEmpty()) {
                 assertTrue(envCopied.contains(Build.MODEL.trim()));
             }
