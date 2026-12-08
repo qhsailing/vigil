@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/assets/vigil-logo.svg" width="96" height="96" alt="Vigil logo" />
   <h1>Vigil</h1>
-  <p><strong>No-root, zero-background push &amp; background diagnostics for HyperOS — check live FCM status from a Quick Settings tile, wake connections on demand, and jump straight to the right system settings.</strong></p>
+  <p><strong>No-root, zero-background push diagnostics for HyperOS — check live FCM status from Quick Settings, spot background limits, and jump straight to the right system settings.</strong></p>
   <p>
     <a href="https://github.com/qhsailing/vigil/releases/latest"><img src="https://img.shields.io/github/v/release/qhsailing/vigil?style=flat-square&label=Release" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/Root-Not%20Required-2E7D32?style=flat-square" alt="No root required" />
@@ -18,84 +18,84 @@
 
 ---
 
-## Why Vigil
+## Highlights
 
-If your phone is already rooted, Magisk and LSPosed modules can hook system services directly. Vigil is built for everyone else — unrooted daily-driver HyperOS devices that want clear push visibility and fast recovery without sacrificing battery, banking compatibility, or system cleanliness:
+Built for unrooted daily-driver HyperOS devices that want clear push visibility without sacrificing battery life, banking compatibility, or system cleanliness:
 
-- **No root, locked bootloader friendly** — no bootloader unlock, no Magisk/LSPosed, no private system-setting writes. Basic checks and settings shortcuts work out of the box.
-- **Grant once, then turn everything off** — for automatic live FCM status, complete the optional [one-time diagnostic grant](docs/DIRECT_DIAGNOSTIC_ACCESS.md) via Shizuku or ADB once. After verification, Vigil queries under its own UID so you can stop Shizuku and disable wireless debugging and Developer options completely — avoiding security alerts from banking, payment, or work apps.
-- **Zero-background design** — no foreground service, no persistent notification, no background polling or wake locks. You don't need to keep another background watchdog alive just to inspect push health.
-- **Quick Settings tile — glanceable status & one-tap wakeup** — pull down the notification shade to see live FCM status (`Connected`, `Disconnected`, or `Unknown`) without opening the app. The tile refreshes only while the panel is expanded and stops immediately when collapsed; tapping it triggers a rate-limited reconnect wakeup and opens Google Play services’ FCM diagnostics directly.
-- **Per-app push health & direct settings shortcuts** — inspect each watched app’s HyperOS Autostart, battery no-restrictions (`MILLET_NO_RESTRICT_APP`) and Doze exemption, Recents task lock (`locked_apps`), notification permission, and force-stopped state on one screen. Apps needing attention sort first with a bottom-nav badge, and each check deep-links straight to that app’s exact notification, battery, app info, or lock-task settings page.
+- **No root, locked bootloader friendly** — no private system writes; basic push checks and settings shortcuts work out of the box.
+- **Grant once, then turn debugging off** — complete the optional [one-time diagnostic grant](docs/DIRECT_DIAGNOSTIC_ACCESS.md) via Shizuku or ADB once, then stop Shizuku and disable wireless debugging and Developer options completely.
+- **Zero-background design** — no foreground service, no persistent notification, and no background polling or wake locks. Checks run only while the app or Quick Settings panel is open.
+- **Quick Settings tile** — pull down the notification shade to view live FCM status, or tap to trigger a rate-limited reconnect and open Google Play services’ FCM diagnostics.
+- **Per-app health & direct shortcuts** — inspect Autostart, battery optimization, the unrestricted list, Recents lock, and notification permission in one place, with attention items sorted first and deep links to each app’s exact system settings.
+
+---
+
+## Interface
+
+- **Connection** shows live FCM status, session uptime, and 24-hour stability at the top; a unified **Environment** card for network, Play services, auto-sync, and sleep/freeze policies in the middle; and a compact **Watched apps** entry at the bottom.
+- **Apps** lets you choose watched apps, review push and background status at a glance, and jump directly to each app’s system settings.
+- **Settings & About** handle one-time Shizuku or ADB grants, the Quick Settings tile, appearance themes, and verified in-app updates.
+
+| Connection | Apps | Settings |
+| :---: | :---: | :---: |
+| <a href="docs/screenshots/en/connection.webp"><img src="docs/screenshots/en/connection.webp" width="248" alt="Connection tab with live FCM status, 24-hour stability, Environment card, and Watched apps summary"></a> | <a href="docs/screenshots/en/apps.webp"><img src="docs/screenshots/en/apps.webp" width="248" alt="Apps tab with watched app checks and a bottom-nav badge for apps needing review"></a> | <a href="docs/screenshots/en/settings.webp"><img src="docs/screenshots/en/settings.webp" width="248" alt="Settings tab with Shizuku and ADB diagnostic access, Quick Settings tile, and theme controls"></a> |
+
+| Choose apps | App details | About Vigil |
+| :---: | :---: | :---: |
+| <a href="docs/screenshots/en/app-picker.webp"><img src="docs/screenshots/en/app-picker.webp" width="248" alt="Full-screen app picker with search, FCM filter, and instant selection"></a> | <a href="docs/screenshots/en/app-details.webp"><img src="docs/screenshots/en/app-details.webp" width="248" alt="App details sheet with push checks, background checks, and direct system settings links"></a> | <a href="docs/screenshots/en/about.webp"><img src="docs/screenshots/en/about.webp" width="248" alt="About screen with version info, in-app update check, and project links"></a> |
+
+*Screenshots captured on an Android emulator with sample app statuses.*
+
+### Quick Settings tile & launcher shortcut
+
+- **Quick Settings tile**: Refreshes every 5 seconds only while the panel is visible (lit `Connected`, grey `Disconnected`, or `?` `Unknown`) and stops immediately when collapsed. Tapping triggers a rate-limited reconnect request and opens Google Play services’ diagnostics.
+- **Launcher shortcut**: Long-press the **Vigil** icon and select **FCM diagnostics** to open Google’s diagnostic screen with zero extra permissions.
 
 ---
 
 ## What Vigil checks
 
-Supports Android 13 (API 33) and newer. Basic checks and direct settings shortcuts work immediately; automatic FCM status uses the optional [one-time diagnostic grant](docs/DIRECT_DIAGNOSTIC_ACCESS.md).
+Supports Android 13 (API 33) and newer. Basic checks and settings shortcuts work immediately; automatic FCM status and foreground sleep/freeze checks use the optional [one-time diagnostic grant](docs/DIRECT_DIAGNOSTIC_ACCESS.md).
 
-| Check | What Vigil reads | Shortcuts and details |
+| Check | What Vigil reads | Shortcuts & notes |
 | --- | --- | --- |
-| **1. GMS / FCM Live Connection & Stability** | Reads current-user GMS service connection state with a semantic status indicator, clearly distinguishing `Connected`, `Disconnected`, and `Unknown`; when available from the same `GcmService` dump, surfaces current session uptime and an inset 24-hour stability panel (disconnect count, max push delay, and main disconnect reason) | Fixed button opens Google Play services’ FCM diagnostics; top-bar refresh action, launcher long-press shortcut, and rate-limited (1/min) **Try reconnect** action right inside the connection card along with the last reconnect attempt timestamp when shown (sends a best-effort GMS heartbeat request and does not guarantee a reconnect; shown whenever not connected; network reachability never claims GMS Connected, and optional stability telemetry clears immediately on grant revocation or on the next refresh after the 15-second validity window expires) |
-| **2. App Autostart (`Autostart`)** | Reads HyperOS Autostart status (`Enabled`, `Disabled`, `Partially enabled`, or `Unknown`) | Disabled/partial apps sort first with clear error emphasis and feed the bottom-nav attention badge; opens the exact app’s settings page |
-| **3. Battery Policy & No-Restrictions List (`MILLET_NO_RESTRICT_APP` & Doze)** | Read-only check of HyperOS `MILLET_NO_RESTRICT_APP` membership alongside AOSP Doze exemption | Explicitly separates the system reference list from HyperOS’s full battery policy and adds a conditional note when per-app Doze exemption is off (normal-priority alerts such as email may be deferred while idle); deep-links directly to that app’s battery page without falling back to a global app list |
-| **4. Recents Task Lock (`locked_apps`)** | Read-only parser for HyperOS’s multi-user `locked_apps` setting, displaying `Locked`, `Not locked`, or `Unknown` with live updates on change | Locking keeps the task when clearing recent apps; standard FCM can still deliver with the lock off, so lock status stays neutral and never triggers false alarms. Direct shortcut opens HyperOS Security Center’s lock-task settings (falling back to guided instructions when unavailable) |
-| **5. Environment (Network & System Push Policies)** | Unified read-only check combining Google push server reachability, Google Play services availability, master system auto-sync (`READ_SYNC_SETTINGS`, live-observed when supported), Play services Doze exemption, and (when diagnostic access is granted and Vigil is in the foreground) `dumpsys greezer` Play services background freezes and `dumpsys deviceidle` Deep Doze entry delay | Progressive-disclosure card separating **actionable configuration issues** (offline/unreachable network, disabled Play services, auto-sync off, unexempt Play services battery optimization — pinned on top without expanding, paired with matching settings buttons) from **non-root system advisories** (HyperOS `greezer` freezes when Play services is already exempt, shortened `deviceidle` Deep Doze threshold — shown calmly as tips without red error alarms). Expanding lets you tap any applicable check to open its corresponding system settings screen (network, VPN, Play services, auto-sync, Play services battery, diagnostic access) or read mitigation tips |
+| **Live FCM & stability** | Current-user GMS connection state (`Connected`, `Disconnected`, or `Unknown`), session uptime, and 24-hour disconnects, max push delay, and main disconnect reason | Opens Google Play services’ FCM diagnostics; top-bar refresh button and on-demand **Try reconnect** (rate-limited to 1/min when not connected) |
+| **Environment** | Push server reachability, Google Play services state, system auto-sync, Play services battery exemption, plus foreground HyperOS freeze and Deep Doze policy checks | Separates **actionable issues** (pinned on top with matching settings buttons) from **non-root system tips** (calmly grouped without red alarms); expand to open any relevant settings screen or read tips |
+| **Autostart & notifications** | HyperOS Autostart state, Android notification permission (`POST_NOTIFICATIONS`), and force-stopped state (`FLAG_STOPPED`) | Apps needing attention sort first and feed the bottom-nav badge; links straight to that app’s details and notification settings |
+| **Battery & unrestricted list** | HyperOS unrestricted list (`MILLET_NO_RESTRICT_APP`) and Android battery optimization exemption (Doze) | Distinguishes the system reference list from Doze exemption and warns about delayed normal-priority alerts when unexempt; links straight to that app’s battery settings |
+| **Recents task lock** | HyperOS multi-user `locked_apps` state with live updates | Locking protects an app when clearing Recents; standard FCM still delivers unlocked, so it stays neutral without false alarms. Opens HyperOS Security Center’s lock-task screen |
 
-For every watched app, Vigil also checks **Android notification permission (`POST_NOTIFICATIONS`)** and the **force-stopped flag (`FLAG_STOPPED`)**, with direct links to that app’s own notification, battery, and details screens. Launchable apps without FCM/GCM component declarations can also be watched and inspected.
-
----
-
-## Interface and screenshots
-
-- **Connection** is organized into three sections: the FCM connection hero card (live status, 24-hour stability panel, diagnostics, and on-demand reconnect), a unified expandable **Environment** card (network, Play services, auto-sync, and sleep/freeze policies—actionable issues pinned on top with direct settings shortcuts, non-root system advisories shown calmly as tips, and all applicable rows tappable when expanded), and a compact **Watched apps** shortcut card at the bottom.
-- **Apps** lets you search for apps to watch and open their push and background checks, with shortcuts to app-specific system settings.
-- **Settings** is where you can grant diagnostic access, add the Quick Settings tile, and change the theme. Open **About** to check for updates, find project links, or copy diagnostic information.
-
-| Connection | Apps | Settings |
-| :---: | :---: | :---: |
-| <a href="docs/screenshots/en/connection.webp"><img src="docs/screenshots/en/connection.webp" width="248" alt="FCM connection status, watched-app summary, and network check"></a> | <a href="docs/screenshots/en/apps.webp"><img src="docs/screenshots/en/apps.webp" width="248" alt="Watched apps with diagnostic results and a badge for apps needing review"></a> | <a href="docs/screenshots/en/settings.webp"><img src="docs/screenshots/en/settings.webp" width="248" alt="Diagnostic access via Shizuku, Quick Settings tile, and appearance controls"></a> |
-
-| Choose apps | App details | About Vigil |
-| :---: | :---: | :---: |
-| <a href="docs/screenshots/en/app-picker.webp"><img src="docs/screenshots/en/app-picker.webp" width="248" alt="Full-screen app picker with search, filters, and checkboxes"></a> | <a href="docs/screenshots/en/app-details.webp"><img src="docs/screenshots/en/app-details.webp" width="248" alt="Per-app push and background checks with direct links to system settings"></a> | <a href="docs/screenshots/en/about.webp"><img src="docs/screenshots/en/about.webp" width="248" alt="Vigil version, update check, and project support links"></a> |
-
-*Android emulator screenshots with sample app statuses.*
-
-### Quick Settings tile and launcher shortcut
-
-- The Quick Settings tile refreshes every 5 seconds only while the panel is visible (lit/`Connected`, grey disconnected/`Disconnected`, or question mark/`Unknown`), stops polling when hidden, and clears cached lit state on collapse. Tapping sends a rate-limited best-effort GMS heartbeat reconnect request and opens Google diagnostics.
-- Long-press the **Vigil** launcher icon and select **FCM diagnostics** to jump straight to Google’s diagnostic screen with zero extra permissions.
+Launchable apps without FCM/GCM component declarations can also be watched and inspected.
 
 ---
 
-## Zero-Background & One-Time Independent Grant
+## One-time diagnostic access
 
-### Zero-Background Guarantees & Honest Limits
+To enable automatic live FCM status with 24-hour stability, foreground sleep/freeze diagnostics, and fallback `locked_apps` reads on restricted devices, grant Vigil diagnostic access once using either method:
 
-- Vigil declares no foreground service permission, shows no persistent notification, and runs no background timers or wake locks.
-- System-list (`MILLET_NO_RESTRICT_APP`), Recents lock (`locked_apps`), master auto-sync, and default-network observers are always on while Android keeps the process alive; network reachability probes and privileged `dumpsys` reads (`greezer`, `deviceidle`, and the restricted-device `locked_apps` fallback) run only while Vigil is in the foreground (or manually refreshed), while direct unprivileged `locked_apps` reads continue to refresh on observer changes. Process freezing or reclamation pauses passive updates until you open Vigil or expand the Quick Settings tile.
-- Automatic connection verdicts expire after 15 monotonic seconds and invalidate immediately on network or permission changes. Unreadable or unsupported outputs stay `Unknown`.
-- Vigil is a diagnostic tool — it does not promise continuous offline monitoring or guaranteed message delivery (network/VPN routing, Google services, notification channels, and app-specific push policies all apply).
+1. **On-device via Shizuku (no computer required)**: Start Shizuku, open **Settings → Diagnostic access → Grant via Shizuku**, and confirm. Vigil grants only its fixed read-only permissions (`DUMP`, `PACKAGE_USAGE_STATS`, `GET_USAGE_STATS`, plus best-effort `ACCESS_RESTRICTED_SETTINGS` for itself), verifies access, and retires the helper automatically.
+2. **Manual via ADB (no Shizuku required)**: Open **Settings → Diagnostic access → Grant via ADB** to view, copy, or share the exact commands for your user profile.
 
-### One-Time Independent Diagnostic Access (No Running Shizuku Needed)
-
-To enable automatic GMS connection status (with optional stability telemetry), foreground system sleep/freeze diagnostics (`greezer` and `deviceidle`), and read-only fallback inspection of `locked_apps` when direct settings access is restricted, you can grant Vigil its own diagnostic permissions once:
-
-1. **On-device one-time grant via Shizuku (no computer required)**: Start Shizuku via wireless debugging, open **Vigil → Settings → Diagnostic access**, and tap **Grant via Shizuku**. Vigil requests Shizuku permission if needed, binds its temporary helper, and opens the permission confirmation dialog automatically. The helper verifies the actual Binder caller UID and package name before granting only `DUMP`, `PACKAGE_USAGE_STATS`, and `GET_USAGE_STATS` (and attempting to allow `ACCESS_RESTRICTED_SETTINGS` for Vigil itself so OEM permission sync does not revoke usage access), then verifies access and retires the helper.
-2. **Manual one-time grant via ADB (no Shizuku required)**: Open **Vigil → Settings → Diagnostic access → Grant via ADB** to view, copy, or share the exact commands for your current user profile. Full grant and revoke commands are also documented in [One-Time Diagnostic Grants](docs/DIRECT_DIAGNOSTIC_ACCESS.md) (`0` is the primary user; use `adb shell pm list users` to find secondary or work profile user IDs).
-
-Once verified, Vigil executes its fixed read-only queries under **its own UID**, allowing you to **stop Shizuku and turn off USB debugging, wireless debugging, and Developer options completely**. See [grant/revoke instructions and validation scope](docs/DIRECT_DIAGNOSTIC_ACCESS.md).
+Once verified, Vigil runs its fixed read-only queries under its own UID, so you can **stop Shizuku and disable USB debugging, wireless debugging, and Developer options completely**. See [One-Time Diagnostic Grants](docs/DIRECT_DIAGNOSTIC_ACCESS.md) for full grant, revoke, and verification details.
 
 ---
 
-## Build, Verification & License
+## Privacy & boundaries
 
-- **Toolchain**: AGP 9.5.1, SHA-256-verified Gradle 9.9.1, JDK 21 / Java 17 source level, `compileSdk 37.2`, `targetSdk 37`, `minSdk 33`.
-- **UI & Packaging**: Package ID `com.vigil.app`. Official Material Components 1.14.0 (Material 3 Views), system-following locale, R8 code/resource shrinking, ABI-neutral pure DEX (64-bit compatible without dummy native libraries). Releases publish a single signed `Vigil.apk` with SHA-256 checksums in release notes.
+- **Strictly read-only, no telemetry**: Never writes to system whitelists or battery policies and collects no analytics. Push server checks run only on foreground network changes or manual refresh; GitHub Releases is contacted only when you check for or install updates.
+- **Zero background services**: Declares no foreground service permission, persistent notification, or scheduled wakeups. Passive updates pause if Android reclaims the process and resume when you open Vigil or expand the tile.
+- **Honest verdicts**: Automatic FCM verdicts expire after 15 seconds and clear immediately on network or permission changes. Network reachability never reports FCM as Connected.
+- **Diagnostic scope**: Vigil inspects device push health and links to system settings; it cannot guarantee delivery for every third-party app (network/VPN routing, GMS, notification channels, and app-specific policies all apply).
+
+---
+
+## Install, build & documentation
+
+- **Requirements & updates**: Supports Android 13 (API 33)+ in English, Simplified Chinese, and Traditional Chinese (following system locale). Open **About → Check for updates** to download updates in-app with automatic signature and SHA-256 verification.
+- **Build & packaging**: Package ID `com.vigil.app`, Material Components 1.14.0 (Material 3 Views), R8 code/resource shrinking, ABI-neutral pure DEX (64-bit compatible, no native libraries). Built with AGP 9.5.1, Gradle 9.9.1, JDK 21, `compileSdk 37.2`, and `targetSdk 37`.
 - **Documentation**:
-  - [Building, Signing & Android 17 CI Validation](docs/BUILDING.md)
   - [One-Time Diagnostic Grants & Validation Scope](docs/DIRECT_DIAGNOSTIC_ACCESS.md)
+  - [Building, Signing & Android 17 CI Validation](docs/BUILDING.md)
   - [HyperOS 4 On-Device Verification Checklist](docs/HYPEROS_CHECKS.md)
   - [FAQ: Why Muse (`com.facebook.aura`) background notifications fail on Xiaomi / HyperOS](https://github.com/qhsailing/vigil/discussions/46)
 
