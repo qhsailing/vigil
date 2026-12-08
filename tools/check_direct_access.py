@@ -6,7 +6,16 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 
-from _smoke_common import dump_ui_nodes, run_adb, tap_node, wait_until
+from _smoke_common import (
+    CONNECTION_ACCESS_HINT,
+    dismiss_system_anr,
+    dump_ui_nodes,
+    has_allowed_evidence,
+    has_valid_direct_source,
+    run_adb,
+    tap_node,
+    wait_until,
+)
 
 PACKAGE = 'com.vigil.app'
 COMPONENT = PACKAGE + '/.GuardTileService'
@@ -53,8 +62,8 @@ def tap(node):
 
 def swipe_small():
     width, height = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
-    adb('shell', 'input', 'swipe', str(width // 2), str(height * 65 // 100),
-        str(width // 2), str(height * 35 // 100), '300')
+    adb('shell', 'input', 'swipe', str(width // 2), str(height * 60 // 100),
+        str(width // 2), str(height * 50 // 100), '300')
 
 
 def ensure_connection_tab(current=None):
@@ -75,8 +84,47 @@ def main():
     ensure_connection_tab()
 
 
+STABILITY_TEXT_IDS = (
+    'stabilityText',
+    'stabilityDropsValue',
+    'stabilityDelayValue',
+    'stabilityReasonText',
+)
+
+
+def _node_text(current, view_id):
+    return next((n.get('text', '') for n in current if n.get('resource-id') == PACKAGE + ':id/' + view_id), '')
+
+
+def _stability_cleared(current):
+    if any(n.get('resource-id') == PACKAGE + ':id/stabilityCard' for n in current):
+        return False
+    return all(_node_text(current, view_id) == '' for view_id in STABILITY_TEXT_IDS)
+
+
+def _card_snapshot(current):
+    return (
+        _node_text(current, 'statusHeadline'),
+        _node_text(current, 'connectionSource'),
+        _stability_cleared(current),
+        _node_text(current, 'evidenceText'),
+        any(n.get('resource-id') == PACKAGE + ':id/diagBtn' for n in current),
+    )
+
+
+def _status_matches(headline, source, stability_cleared, evidence, expected_headline, state, direct):
+    if headline.casefold() != expected_headline or not has_allowed_evidence(evidence):
+        return False
+    if direct:
+        return has_valid_direct_source(source, state)
+    return source == CONNECTION_ACCESS_HINT and stability_cleared
+
+
 def dashboard(state, direct=True, relaunch_state=None):
     current = ensure_connection_tab()
+    if dismiss_system_anr(adb, current):
+        main()
+        return False
     if not any(n.get('package') == PACKAGE for n in current):
         now = time.monotonic()
         if relaunch_state is None or now - relaunch_state['last'] >= 5:
@@ -84,13 +132,38 @@ def dashboard(state, direct=True, relaunch_state=None):
                 relaunch_state['last'] = now
             main()
             current = ensure_connection_tab()
-    headline = next((n.get('text', '') for n in current if n.get('resource-id') == PACKAGE + ':id/statusHeadline'), '')
-    evidence = next((n.get('text', '') for n in current if n.get('resource-id') == PACKAGE + ':id/evidenceText'), '')
-    if headline.casefold() == ('FCM connection: ' + state).casefold() and direct and not evidence:
+    expected_headline = ('FCM connection: ' + state).casefold()
+    headline, source, stability_cleared, evidence, has_diag_btn = _card_snapshot(current)
+    if headline.casefold() == expected_headline and not source:
         swipe_small()
         current = nodes()
-        evidence = next((n.get('text', '') for n in current if n.get('resource-id') == PACKAGE + ':id/evidenceText'), '')
-    return headline.casefold() == ('FCM connection: ' + state).casefold() and (not direct or 'Read source: app diagnostic permissions' in evidence)
+        headline, source, stability_cleared, evidence, has_diag_btn = _card_snapshot(current)
+    if not _status_matches(headline, source, stability_cleared, evidence, expected_headline, state, direct):
+        return False
+    if has_diag_btn:
+        return True
+    # Short viewports with the 24-hour stability panel visible may need up to 3 small scrolls to bring
+    # diagBtn into view; verify the lower portion of the card independently without requiring
+    # statusHeadline to stay onscreen simultaneously, while rejecting conflicting status or leaked fields.
+    for _ in range(3):
+        swipe_small()
+        current = nodes()
+        headline2, source2, stability_cleared2, evidence2, has_diag_btn2 = _card_snapshot(current)
+        if not has_allowed_evidence(evidence2):
+            return False
+        if headline2 and headline2.casefold() != expected_headline:
+            return False
+        if direct:
+            if source2 and not has_valid_direct_source(source2, state):
+                return False
+        else:
+            if source2 and source2 != CONNECTION_ACCESS_HINT:
+                return False
+            if not stability_cleared2:
+                return False
+        if has_diag_btn2:
+            return True
+    return False
 
 
 def unknown(label):
@@ -116,6 +189,10 @@ def compare(label, state, timeout=60):
     def google():
         nonlocal last_gms_launch
         current = nodes()
+        if dismiss_system_anr(adb, current):
+            last_gms_launch = time.monotonic()
+            launch_google_diagnostics()
+            return False
         has_gms = False
         for node in current:
             if node.get('package') != 'com.google.android.gms':
@@ -139,6 +216,10 @@ def compare(label, state, timeout=60):
     def tile():
         nonlocal last_expand
         current = nodes()
+        if dismiss_system_anr(adb, current):
+            last_expand = time.monotonic()
+            adb('shell', 'cmd', 'statusbar', 'expand-settings')
+            return False
         if not any(n.get('package') == 'com.android.systemui' for n in current):
             if time.monotonic() - last_expand >= 5:
                 last_expand = time.monotonic()

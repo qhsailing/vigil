@@ -9,7 +9,13 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-from _smoke_common import dump_ui_nodes, run_adb, tap_node
+from _smoke_common import (
+    dump_ui_nodes,
+    has_allowed_evidence,
+    has_valid_direct_source,
+    run_adb,
+    tap_node,
+)
 
 PACKAGE = 'com.vigil.app'
 MANAGER = 'moe.shizuku.privileged.api'
@@ -198,20 +204,55 @@ try:
     # Outlive the 15-second verdict cache; success must come from a new independent read.
     time.sleep(16)
     current = switch_tab('nav_connection')
-    for _ in range(3):
-        if find_node(current, PACKAGE+':id/statusHeadline') is not None:
-            break
-        swipe(False)
-        current = nodes()
     deadline = time.monotonic()+45
+    diag_verified = False
     while time.monotonic() < deadline:
         current = nodes()
-        if (any(n.get('text') == 'FCM connection: Connected' for n in current) and
-                any('Read source: app diagnostic permissions' in n.get('text','') for n in current)):
+        headline_node = find_node(current, PACKAGE+':id/statusHeadline')
+        source_node = find_node(current, PACKAGE+':id/connectionSource')
+        evidence_node = find_node(current, PACKAGE+':id/evidenceText')
+        diag_node = find_node(current, PACKAGE+':id/diagBtn')
+        if headline_node is None:
+            swipe(False)
+            time.sleep(0.5)
+            continue
+        if source_node is None:
+            adb('shell', 'input', 'swipe', str(width//2), str(height*60//100),
+                str(width//2), str(height*50//100), '300')
+            time.sleep(0.5)
+            continue
+        headline = headline_node.get('text', '')
+        source = source_node.get('text', '')
+        evidence = evidence_node.get('text', '') if evidence_node is not None else ''
+        if (headline == 'FCM connection: Connected'
+                and has_valid_direct_source(source, 'Connected')
+                and has_allowed_evidence(evidence)):
+            diag_verified = diag_node is not None
             break
         time.sleep(1)
     else:
         raise AssertionError('Minified release did not read actual GMS Connected independently after Shizuku stopped')
+    if not diag_verified:
+        for _ in range(3):
+            adb('shell', 'input', 'swipe', str(width//2), str(height*60//100),
+                str(width//2), str(height*50//100), '300')
+            time.sleep(0.5)
+            current = nodes()
+            headline_node = find_node(current, PACKAGE+':id/statusHeadline')
+            source_node = find_node(current, PACKAGE+':id/connectionSource')
+            evidence_node = find_node(current, PACKAGE+':id/evidenceText')
+            diag_node = find_node(current, PACKAGE+':id/diagBtn')
+            evidence = evidence_node.get('text', '') if evidence_node is not None else ''
+            if headline_node is not None and headline_node.get('text', '') != 'FCM connection: Connected':
+                raise AssertionError('FCM status changed while verifying diagnostics button')
+            if source_node is not None and not has_valid_direct_source(source_node.get('text', ''), 'Connected'):
+                raise AssertionError('FCM source became invalid while verifying diagnostics button')
+            if not has_allowed_evidence(evidence):
+                raise AssertionError(f'Unexpected evidence while verifying diagnostics button: {evidence!r}')
+            if diag_node is not None:
+                diag_verified = True
+                break
+    assert diag_verified, 'diagBtn was not found in Connection tab after Shizuku stopped'
     lines.append('SHIZUKU_ONE_TIME_GRANT_OK: real app caller, explicit consent, app permissions verified, independent Connected after Shizuku stops')
     print(lines[-1])
     assert before == adb('shell', 'settings', 'get', 'system', 'MILLET_NO_RESTRICT_APP'), 'Read-only checks modified the system list'

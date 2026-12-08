@@ -97,6 +97,23 @@ public class MaterialUiScreenshotTest {
                 assertEquals("Toolbar refresh button must not clip vertically", refreshBtn.getHeight(), btnRect.height());
                 assertFalse("Toolbar title and refresh status must not overlap", android.graphics.Rect.intersects(titleRect, statusRect));
                 assertFalse("Toolbar refresh status and button must not overlap", android.graphics.Rect.intersects(statusRect, btnRect));
+
+                int[] cardIds = {R.id.connectionHeroCard, R.id.environmentCard, R.id.appsSummaryCard};
+                for (int cardId : cardIds) {
+                    android.view.View card = activity.ui(cardId);
+                    android.graphics.Rect cardRect = new android.graphics.Rect();
+                    assertTrue("Connection card must be shown", card.isShown() && card.getWidth() > 0);
+                    if (card.getGlobalVisibleRect(cardRect)) {
+                        assertEquals("Connection card must not clip horizontally", card.getWidth(), cardRect.width());
+                    }
+                }
+                android.widget.TextView envBadge = activity.ui(R.id.envStatusBadge);
+                android.text.Layout badgeLayout = envBadge.getLayout();
+                if (badgeLayout != null) {
+                    for (int line = 0; line < badgeLayout.getLineCount(); line++) {
+                        assertEquals("Environment badge must not ellipsize", 0, badgeLayout.getEllipsisCount(line));
+                    }
+                }
             });
             saveScreenshot(instrumentation, context, name + "-refresh-status");
             instrumentation.runOnMainSync(() -> {
@@ -106,6 +123,63 @@ public class MaterialUiScreenshotTest {
             });
             instrumentation.waitForIdleSync();
             saveScreenshot(instrumentation, context, name);
+            EnhancedRuntime.periodicRefreshPausedForTest = true;
+            try {
+                EnhancedRuntime.awaitWorkerIdleForTest();
+                instrumentation.runOnMainSync(() -> {
+                    long nowWall = System.currentTimeMillis();
+                    long nowElapsed = SystemClock.elapsedRealtime();
+                    GmsConnectionState.Stability sampleStability = new GmsConnectionState.Stability(
+                            "2:10:18", 2, 1661, "IO_EOF");
+                    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+                            EnhancedStatus.Access.READY,
+                            EnhancedStatus.Result.CONNECTED,
+                            nowWall,
+                            nowElapsed,
+                            sampleStability));
+                    activity.ui(R.id.connectionScroll).scrollTo(0, 0);
+                    activity.ui(R.id.connectionHeroCard).requestLayout();
+                });
+                instrumentation.waitForIdleSync();
+                SystemClock.sleep(150);
+                instrumentation.runOnMainSync(() -> {
+                    android.view.View stabilityCard = activity.ui(R.id.stabilityCard);
+                    android.graphics.Rect stabilityRect = new android.graphics.Rect();
+                    assertTrue("24h stability card must be shown",
+                            stabilityCard.isShown() && stabilityCard.getWidth() > 0);
+                    assertTrue("24h stability card must be visible on screen",
+                            stabilityCard.getGlobalVisibleRect(stabilityRect));
+                    assertEquals("24h stability card must not clip horizontally",
+                            stabilityCard.getWidth(), stabilityRect.width());
+                    android.widget.LinearLayout metricsRow = activity.ui(R.id.stabilityMetricsRow);
+                    int expectedOrientation = "04-compact-large-font".equals(name)
+                            ? android.widget.LinearLayout.VERTICAL
+                            : android.widget.LinearLayout.HORIZONTAL;
+                    assertEquals("24h stability metrics orientation must match screen width & font scale",
+                            expectedOrientation, metricsRow.getOrientation());
+                    int[] metricTextIds = {
+                            R.id.stabilityText,
+                            R.id.stabilityDropsLabel,
+                            R.id.stabilityDropsValue,
+                            R.id.stabilityDelayLabel,
+                            R.id.stabilityDelayValue,
+                            R.id.stabilityReasonText
+                    };
+                    for (int textId : metricTextIds) {
+                        android.widget.TextView tv = activity.ui(textId);
+                        assertTrue("Stability text must be shown", tv.isShown());
+                        android.text.Layout layout = tv.getLayout();
+                        assertNotNull("Stability text layout must be measured", layout);
+                        for (int line = 0; line < layout.getLineCount(); line++) {
+                            assertEquals("Stability text must not ellipsize", 0, layout.getEllipsisCount(line));
+                        }
+                    }
+                    activity.renderConnection();
+                });
+            } finally {
+                EnhancedRuntime.periodicRefreshPausedForTest = false;
+            }
+            instrumentation.waitForIdleSync();
             instrumentation.runOnMainSync(() -> {
                 activity.selectTab(R.id.nav_settings);
                 activity.showShizukuNotInstalledDialog();

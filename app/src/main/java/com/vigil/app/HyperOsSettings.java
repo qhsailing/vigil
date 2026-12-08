@@ -32,6 +32,61 @@ public final class HyperOsSettings {
         return launch(context, createSyncSettingsIntent());
     }
 
+    static Intent createWirelessSettingsIntent() {
+        return new Intent(Settings.ACTION_WIRELESS_SETTINGS).addCategory(Intent.CATEGORY_DEFAULT);
+    }
+
+    static Intent createWifiSettingsIntent() {
+        return new Intent(Settings.ACTION_WIFI_SETTINGS).addCategory(Intent.CATEGORY_DEFAULT);
+    }
+
+    static Intent createVpnSettingsIntent() {
+        return new Intent(Settings.ACTION_VPN_SETTINGS).addCategory(Intent.CATEGORY_DEFAULT);
+    }
+
+    public static boolean openWirelessSettings(Context context) {
+        return launch(context, createWirelessSettingsIntent())
+                || launch(context, createWifiSettingsIntent());
+    }
+
+    public static boolean openVpnSettings(Context context) {
+        return launch(context, createVpnSettingsIntent())
+                || openWirelessSettings(context);
+    }
+
+    static boolean isPackageInstalled(Context context, String packageName) {
+        if (context == null || !PackageList.validPackage(packageName)) return false;
+        try {
+            context.getPackageManager().getApplicationInfo(
+                    packageName, PackageManager.ApplicationInfoFlags.of(0));
+            return true;
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    public static boolean openGmsSettings(Context context) {
+        return openGmsSettings(context, isPackageInstalled(context, SystemPushPolicy.GMS_PACKAGE));
+    }
+
+    static boolean openGmsSettings(Context context, boolean gmsPackageInstalled) {
+        if (gmsPackageInstalled && openApplicationSettings(context, SystemPushPolicy.GMS_PACKAGE)) {
+            return true;
+        }
+        return openSyncSettings(context);
+    }
+
+    public static boolean openGmsBatterySettings(Context context) {
+        return openGmsBatterySettings(context, isPackageInstalled(context, SystemPushPolicy.GMS_PACKAGE));
+    }
+
+    static boolean openGmsBatterySettings(Context context, boolean gmsPackageInstalled) {
+        if (gmsPackageInstalled && openBatterySettings(context, SystemPushPolicy.GMS_PACKAGE)) {
+            return true;
+        }
+        return openSyncSettings(context);
+    }
+
     /**
      * Opens the selected application's own settings, including the vendor battery,
      * notifications and Autostart controls when that ROM exposes them there.
