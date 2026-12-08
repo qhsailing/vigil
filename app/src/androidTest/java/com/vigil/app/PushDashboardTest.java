@@ -3165,7 +3165,8 @@ public class PushDashboardTest {
   Instrumentation.ActivityMonitor settingsMonitor = new Instrumentation.ActivityMonitor() {
    @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
     String action = intent.getAction();
-    boolean standardSettings = android.provider.Settings.ACTION_WIRELESS_SETTINGS.equals(action)
+    boolean standardSettings = android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY.equals(action)
+        || android.provider.Settings.ACTION_WIRELESS_SETTINGS.equals(action)
         || android.provider.Settings.ACTION_WIFI_SETTINGS.equals(action)
         || android.provider.Settings.ACTION_VPN_SETTINGS.equals(action)
         || android.provider.Settings.ACTION_SYNC_SETTINGS.equals(action)
@@ -3202,7 +3203,7 @@ public class PushDashboardTest {
     activity.selectTab(R.id.nav_connection);
     activity.setEnvironmentExpanded(false);
 
-    // 1. OFFLINE pins network row + Network settings button -> ACTION_WIRELESS_SETTINGS.
+    // 1. OFFLINE pins network row + Network settings button -> ACTION_INTERNET_CONNECTIVITY.
     activity.renderEnvironment(NetworkProbe.State.OFFLINE,
         SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE), false, false, false);
     TextView netBtn = activity.ui(R.id.envNetworkActionBtn);
@@ -3340,8 +3341,8 @@ public class PushDashboardTest {
    });
 
    assertEquals(11, opened.size());
-   assertEquals(android.provider.Settings.ACTION_WIRELESS_SETTINGS, opened.get(0).getAction());
-   assertEquals(android.provider.Settings.ACTION_WIRELESS_SETTINGS, opened.get(1).getAction());
+   assertEquals(android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY, opened.get(0).getAction());
+   assertEquals(android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY, opened.get(1).getAction());
    assertEquals(android.provider.Settings.ACTION_VPN_SETTINGS, opened.get(2).getAction());
    assertEquals(android.provider.Settings.ACTION_VPN_SETTINGS, opened.get(3).getAction());
    int[] gmsIntentIndices = { 4, 5, 8, 9, 10 };

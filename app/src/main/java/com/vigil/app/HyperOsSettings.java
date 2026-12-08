@@ -32,6 +32,11 @@ public final class HyperOsSettings {
         return launch(context, createSyncSettingsIntent());
     }
 
+    static Intent createInternetPanelIntent() {
+        return new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                .addCategory(Intent.CATEGORY_DEFAULT);
+    }
+
     static Intent createWirelessSettingsIntent() {
         return new Intent(Settings.ACTION_WIRELESS_SETTINGS).addCategory(Intent.CATEGORY_DEFAULT);
     }
@@ -45,8 +50,9 @@ public final class HyperOsSettings {
     }
 
     public static boolean openWirelessSettings(Context context) {
-        return launch(context, createWirelessSettingsIntent())
-                || launch(context, createWifiSettingsIntent());
+        return launch(context, createInternetPanelIntent())
+                || launch(context, createWifiSettingsIntent())
+                || launch(context, createWirelessSettingsIntent());
     }
 
     public static boolean openVpnSettings(Context context) {
