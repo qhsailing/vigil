@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 
 from _smoke_common import (
     CONNECTION_ACCESS_HINT,
+    dismiss_system_anr,
     dump_ui_nodes,
     has_allowed_evidence,
     has_valid_direct_source,
@@ -121,6 +122,9 @@ def _status_matches(headline, source, stability_cleared, evidence, expected_head
 
 def dashboard(state, direct=True, relaunch_state=None):
     current = ensure_connection_tab()
+    if dismiss_system_anr(adb, current):
+        main()
+        return False
     if not any(n.get('package') == PACKAGE for n in current):
         now = time.monotonic()
         if relaunch_state is None or now - relaunch_state['last'] >= 5:
@@ -185,6 +189,10 @@ def compare(label, state, timeout=60):
     def google():
         nonlocal last_gms_launch
         current = nodes()
+        if dismiss_system_anr(adb, current):
+            last_gms_launch = time.monotonic()
+            launch_google_diagnostics()
+            return False
         has_gms = False
         for node in current:
             if node.get('package') != 'com.google.android.gms':
@@ -208,6 +216,10 @@ def compare(label, state, timeout=60):
     def tile():
         nonlocal last_expand
         current = nodes()
+        if dismiss_system_anr(adb, current):
+            last_expand = time.monotonic()
+            adb('shell', 'cmd', 'statusbar', 'expand-settings')
+            return False
         if not any(n.get('package') == 'com.android.systemui' for n in current):
             if time.monotonic() - last_expand >= 5:
                 last_expand = time.monotonic()

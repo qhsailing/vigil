@@ -378,6 +378,28 @@ class SmokeRecoveryTests(unittest.TestCase):
         with mock.patch.object(check_gms_connection, 'adb', side_effect=subprocess.CalledProcessError(1, 'adb')):
             self.assertEqual(check_gms_connection.diagnostic_ui(), 'UNKNOWN')
 
+    def test_dismiss_system_anr_closes_unrelated_launcher_anr_and_protects_vigil(self):
+        taps = []
+
+        def fake_adb(*args):
+            taps.append(args)
+            return ''
+
+        launcher_anr = make_nodes(
+            {'package': 'android', 'resource-id': 'android:id/alertTitle', 'text': "Pixel Launcher isn't responding"},
+            {'package': 'android', 'resource-id': 'android:id/aerr_close', 'text': 'Close app', 'bounds': '[100,200][300,260]'},
+        )
+        self.assertTrue(_smoke_common.dismiss_system_anr(fake_adb, launcher_anr))
+        self.assertEqual(taps, [('shell', 'input', 'tap', '200', '230')])
+
+        taps.clear()
+        vigil_anr = make_nodes(
+            {'package': 'android', 'resource-id': 'android:id/alertTitle', 'text': "Vigil isn't responding"},
+            {'package': 'android', 'resource-id': 'android:id/aerr_close', 'text': 'Close app', 'bounds': '[100,200][300,260]'},
+        )
+        self.assertFalse(_smoke_common.dismiss_system_anr(fake_adb, vigil_anr))
+        self.assertEqual(taps, [])
+
 
 class GradleRetryTests(unittest.TestCase):
     def test_retries_only_transient_dependency_errors(self):

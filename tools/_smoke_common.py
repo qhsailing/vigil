@@ -111,6 +111,25 @@ def tap_node(adb_fn, node):
     adb_fn('shell', 'input', 'tap', str((bounds[0] + bounds[2]) // 2), str((bounds[1] + bounds[3]) // 2))
 
 
+def dismiss_system_anr(adb_fn, nodes, protected_labels=('vigil',)):
+    """Dismiss unrelated Android emulator ANR dialogs (such as Pixel Launcher after reboot)."""
+    close_node = next(
+        (n for n in nodes if n.get('package') == 'android' and n.get('resource-id') == 'android:id/aerr_close'),
+        None,
+    )
+    if close_node is None:
+        return False
+    title_node = next(
+        (n for n in nodes if n.get('package') == 'android' and n.get('resource-id') == 'android:id/alertTitle'),
+        None,
+    )
+    title_text = (title_node.get('text', '') if title_node is not None else '').casefold()
+    if any(label.casefold() in title_text for label in protected_labels):
+        return False
+    tap_node(adb_fn, close_node)
+    return True
+
+
 def wait_until(probe, description, timeout=30, interval=1, on_success=None, ignore_errors=()):
     """Poll probe until truthy or timeout expires."""
     deadline = time.monotonic() + timeout
