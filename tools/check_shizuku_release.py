@@ -204,18 +204,8 @@ try:
     # Outlive the 15-second verdict cache; success must come from a new independent read.
     time.sleep(16)
     current = switch_tab('nav_connection')
-    for _ in range(3):
-        if (find_node(current, PACKAGE+':id/statusHeadline') is not None
-                and find_node(current, PACKAGE+':id/connectionSource') is not None
-                and find_node(current, PACKAGE+':id/diagBtn') is not None):
-            break
-        if find_node(current, PACKAGE+':id/statusHeadline') is None:
-            swipe(False)
-        else:
-            adb('shell', 'input', 'swipe', str(width//2), str(height*60//100),
-                str(width//2), str(height*50//100), '300')
-        current = nodes()
     deadline = time.monotonic()+45
+    diag_verified = False
     while time.monotonic() < deadline:
         current = nodes()
         headline_node = find_node(current, PACKAGE+':id/statusHeadline')
@@ -226,7 +216,7 @@ try:
             swipe(False)
             time.sleep(0.5)
             continue
-        if source_node is None or diag_node is None:
+        if source_node is None:
             adb('shell', 'input', 'swipe', str(width//2), str(height*60//100),
                 str(width//2), str(height*50//100), '300')
             time.sleep(0.5)
@@ -237,10 +227,32 @@ try:
         if (headline == 'FCM connection: Connected'
                 and has_valid_direct_source(source, 'Connected')
                 and has_allowed_evidence(evidence)):
+            diag_verified = diag_node is not None
             break
         time.sleep(1)
     else:
         raise AssertionError('Minified release did not read actual GMS Connected independently after Shizuku stopped')
+    if not diag_verified:
+        for _ in range(3):
+            adb('shell', 'input', 'swipe', str(width//2), str(height*60//100),
+                str(width//2), str(height*50//100), '300')
+            time.sleep(0.5)
+            current = nodes()
+            headline_node = find_node(current, PACKAGE+':id/statusHeadline')
+            source_node = find_node(current, PACKAGE+':id/connectionSource')
+            evidence_node = find_node(current, PACKAGE+':id/evidenceText')
+            diag_node = find_node(current, PACKAGE+':id/diagBtn')
+            evidence = evidence_node.get('text', '') if evidence_node is not None else ''
+            if headline_node is not None and headline_node.get('text', '') != 'FCM connection: Connected':
+                raise AssertionError('FCM status changed while verifying diagnostics button')
+            if source_node is not None and not has_valid_direct_source(source_node.get('text', ''), 'Connected'):
+                raise AssertionError('FCM source became invalid while verifying diagnostics button')
+            if not has_allowed_evidence(evidence):
+                raise AssertionError(f'Unexpected evidence while verifying diagnostics button: {evidence!r}')
+            if diag_node is not None:
+                diag_verified = True
+                break
+    assert diag_verified, 'diagBtn was not found in Connection tab after Shizuku stopped'
     lines.append('SHIZUKU_ONE_TIME_GRANT_OK: real app caller, explicit consent, app permissions verified, independent Connected after Shizuku stops')
     print(lines[-1])
     assert before == adb('shell', 'settings', 'get', 'system', 'MILLET_NO_RESTRICT_APP'), 'Read-only checks modified the system list'

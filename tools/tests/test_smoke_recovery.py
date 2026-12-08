@@ -222,7 +222,31 @@ class SmokeRecoveryTests(unittest.TestCase):
         revoked_stale_stability = make_nodes(
             {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: unknown'},
             {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/connectionSource', 'text': _smoke_common.CONNECTION_ACCESS_HINT},
-            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityText', 'text': 'Last 24 hours:\nDisconnects: 0\nMax push delay: 27m 41s'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityText', 'text': 'Last 24 hours'},
+            diag_btn,
+        )
+        revoked_stale_stability_card_only = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: unknown'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/connectionSource', 'text': _smoke_common.CONNECTION_ACCESS_HINT},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityCard', 'text': ''},
+            diag_btn,
+        )
+        revoked_stale_drops_value = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: unknown'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/connectionSource', 'text': _smoke_common.CONNECTION_ACCESS_HINT},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityDropsValue', 'text': '2'},
+            diag_btn,
+        )
+        revoked_stale_delay_value = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: unknown'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/connectionSource', 'text': _smoke_common.CONNECTION_ACCESS_HINT},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityDelayValue', 'text': '27m 41s'},
+            diag_btn,
+        )
+        revoked_stale_reason_text = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: unknown'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/connectionSource', 'text': _smoke_common.CONNECTION_ACCESS_HINT},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityReasonText', 'text': 'Main disconnect reason: Connection closed'},
             diag_btn,
         )
 
@@ -244,6 +268,10 @@ class SmokeRecoveryTests(unittest.TestCase):
                 (revoked_clean, 'Unknown', False, True),
                 (revoked_stale_timestamp, 'Unknown', False, False),
                 (revoked_stale_stability, 'Unknown', False, False),
+                (revoked_stale_stability_card_only, 'Unknown', False, False),
+                (revoked_stale_drops_value, 'Unknown', False, False),
+                (revoked_stale_delay_value, 'Unknown', False, False),
+                (revoked_stale_reason_text, 'Unknown', False, False),
             ):
                 with mock.patch.object(check_direct_access, 'nodes', return_value=ui_nodes):
                     self.assertEqual(check_direct_access.dashboard(state, direct), expected)
@@ -273,13 +301,51 @@ class SmokeRecoveryTests(unittest.TestCase):
             {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/diagBtn', 'text': 'Open FCM diagnostics'},
         )
         with mock.patch.object(check_direct_access, 'swipe_small') as swipe_mock, \
-             mock.patch.object(check_direct_access, 'nodes', side_effect=[truncated_unknown, truncated_unknown]):
+             mock.patch.object(check_direct_access, 'nodes', side_effect=[truncated_unknown, truncated_unknown, truncated_unknown, truncated_unknown]):
             self.assertFalse(check_direct_access.dashboard('Unknown', False))
-            swipe_mock.assert_called_once()
+            self.assertEqual(swipe_mock.call_count, 3)
 
         with mock.patch.object(check_direct_access, 'swipe_small') as swipe_mock, \
              mock.patch.object(check_direct_access, 'nodes', side_effect=[truncated_unknown, recovered_unknown]):
             self.assertTrue(check_direct_access.dashboard('Unknown', False))
+            swipe_mock.assert_called_once()
+
+        # Short viewport where 24h stability card pushes diagBtn below fold across multiple small scrolls:
+        # headline may scroll off top while locating diagBtn, and lower-card checks run on every frame.
+        short_viewport_top = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: Connected'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/connectionSource', 'text': 'Last checked: 12/8/26, 1:19 AM\nSession uptime: 2:10:18'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityCard', 'text': ''},
+        )
+        short_viewport_middle = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityCard', 'text': ''},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityDropsValue', 'text': '0'},
+        )
+        short_viewport_bottom = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/connectionSource', 'text': 'Last checked: 12/8/26, 1:19 AM\nSession uptime: 2:10:18'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityDropsValue', 'text': '0'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/diagBtn', 'text': 'Open FCM diagnostics'},
+        )
+        with mock.patch.object(check_direct_access, 'swipe_small') as swipe_mock, \
+             mock.patch.object(check_direct_access, 'nodes', side_effect=[short_viewport_top, short_viewport_middle, short_viewport_bottom]):
+            self.assertTrue(check_direct_access.dashboard('Connected', True))
+            self.assertEqual(swipe_mock.call_count, 2)
+
+        short_viewport_middle_conflict = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: Disconnected'},
+        )
+        with mock.patch.object(check_direct_access, 'swipe_small') as swipe_mock, \
+             mock.patch.object(check_direct_access, 'nodes', side_effect=[short_viewport_top, short_viewport_middle_conflict]):
+            self.assertFalse(check_direct_access.dashboard('Connected', True))
+            swipe_mock.assert_called_once()
+
+        short_viewport_bottom_leaked_stability = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityDropsValue', 'text': '3'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/diagBtn', 'text': 'Open FCM diagnostics'},
+        )
+        with mock.patch.object(check_direct_access, 'swipe_small') as swipe_mock, \
+             mock.patch.object(check_direct_access, 'nodes', side_effect=[truncated_unknown, short_viewport_bottom_leaked_stability]):
+            self.assertFalse(check_direct_access.dashboard('Unknown', False))
             swipe_mock.assert_called_once()
 
     def test_gms_connection_expect_recovers_from_helper_timeout_and_unknown_ui(self):

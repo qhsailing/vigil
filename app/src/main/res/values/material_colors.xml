@@ -17,4 +17,7 @@
     <color name="md_outline">#74777F</color>
     <color name="md_error_container">#FFDAD6</color>
     <color name="md_on_error_container">#410002</color>
+    <color name="md_status_ok">#146C2E</color>
+    <color name="md_status_ok_container">#C4EED0</color>
+    <color name="md_on_status_ok_container">#072711</color>
 </resources>

@@ -83,18 +83,40 @@ def main():
     ensure_connection_tab()
 
 
+STABILITY_TEXT_IDS = (
+    'stabilityText',
+    'stabilityDropsValue',
+    'stabilityDelayValue',
+    'stabilityReasonText',
+)
+
+
 def _node_text(current, view_id):
     return next((n.get('text', '') for n in current if n.get('resource-id') == PACKAGE + ':id/' + view_id), '')
+
+
+def _stability_cleared(current):
+    if any(n.get('resource-id') == PACKAGE + ':id/stabilityCard' for n in current):
+        return False
+    return all(_node_text(current, view_id) == '' for view_id in STABILITY_TEXT_IDS)
 
 
 def _card_snapshot(current):
     return (
         _node_text(current, 'statusHeadline'),
         _node_text(current, 'connectionSource'),
-        _node_text(current, 'stabilityText'),
+        _stability_cleared(current),
         _node_text(current, 'evidenceText'),
         any(n.get('resource-id') == PACKAGE + ':id/diagBtn' for n in current),
     )
+
+
+def _status_matches(headline, source, stability_cleared, evidence, expected_headline, state, direct):
+    if headline.casefold() != expected_headline or not has_allowed_evidence(evidence):
+        return False
+    if direct:
+        return has_valid_direct_source(source, state)
+    return source == CONNECTION_ACCESS_HINT and stability_cleared
 
 
 def dashboard(state, direct=True, relaunch_state=None):
@@ -107,16 +129,37 @@ def dashboard(state, direct=True, relaunch_state=None):
             main()
             current = ensure_connection_tab()
     expected_headline = ('FCM connection: ' + state).casefold()
-    headline, source, stability, evidence, has_diag_btn = _card_snapshot(current)
-    if headline.casefold() == expected_headline and (not source or not has_diag_btn):
+    headline, source, stability_cleared, evidence, has_diag_btn = _card_snapshot(current)
+    if headline.casefold() == expected_headline and not source:
         swipe_small()
         current = nodes()
-        headline, source, stability, evidence, has_diag_btn = _card_snapshot(current)
-    if headline.casefold() != expected_headline or not has_diag_btn:
+        headline, source, stability_cleared, evidence, has_diag_btn = _card_snapshot(current)
+    if not _status_matches(headline, source, stability_cleared, evidence, expected_headline, state, direct):
         return False
-    if direct:
-        return has_valid_direct_source(source, state) and has_allowed_evidence(evidence)
-    return source == CONNECTION_ACCESS_HINT and stability == '' and has_allowed_evidence(evidence)
+    if has_diag_btn:
+        return True
+    # Short viewports with the 24-hour stability panel visible may need up to 3 small scrolls to bring
+    # diagBtn into view; verify the lower portion of the card independently without requiring
+    # statusHeadline to stay onscreen simultaneously, while rejecting conflicting status or leaked fields.
+    for _ in range(3):
+        swipe_small()
+        current = nodes()
+        headline2, source2, stability_cleared2, evidence2, has_diag_btn2 = _card_snapshot(current)
+        if not has_allowed_evidence(evidence2):
+            return False
+        if headline2 and headline2.casefold() != expected_headline:
+            return False
+        if direct:
+            if source2 and not has_valid_direct_source(source2, state):
+                return False
+        else:
+            if source2 and source2 != CONNECTION_ACCESS_HINT:
+                return False
+            if not stability_cleared2:
+                return False
+        if has_diag_btn2:
+            return True
+    return False
 
 
 def unknown(label):

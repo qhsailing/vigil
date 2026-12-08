@@ -1,23 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="connection_unknown">FCM connection: unknown</string>
     <string name="connection_access_hint">Grant diagnostic access in Settings for automatic checks.</string>
     <string name="refresh_connection">Refresh connection status</string>
     <string name="refresh_succeeded">Refreshed</string>
     <string name="refresh_failed">Refresh failed</string>
     <string name="request_reconnect">Try reconnect</string>
-    <string name="network_label">Network check</string>
     <string name="network_none">Probe not run</string>
     <string name="network_offline">No active network</string>
     <string name="network_reachable">Google push server reachable</string>
     <string name="network_failed">Google push server unreachable</string>
     <string name="network_unknown">Probe unavailable or timed out</string>
     <string name="checking">Checking…</string>
-    <string name="gms_present">Google Play services: enabled</string>
-    <string name="gms_missing">Google Play services: unavailable or disabled</string>
     <string name="request_time">Last reconnect attempt: %1$s</string>
-    <string name="system_policy_title">System push environment</string>
-    <string name="auto_sync_label">System auto-sync: %1$s</string>
+    <string name="env_title">Environment</string>
+    <string name="env_badge_normal">Healthy</string>
+    <string name="env_badge_incomplete">Incomplete</string>
+    <string name="env_badge_attention_one">1 issue</string>
+    <string name="env_badge_attention_many" tools:ignore="PluralsCandidate">%1$d issues</string>
+    <string name="env_summary_checking">Checking network and system push environment…</string>
+    <string name="env_summary_incomplete">No issues detected, though some checks have no result yet.</string>
+    <string name="env_summary_healthy_basic">Push server reachable; Play services and auto-sync are active.</string>
+    <string name="env_summary_healthy_full">Push server reachable; Play services, auto-sync, and sleep policies are normal.</string>
+    <string name="env_item_network_title">Push server network</string>
+    <string name="env_item_gms_title">Google Play services</string>
+    <string name="env_gms_enabled">Enabled</string>
+    <string name="env_gms_missing">Unavailable or disabled</string>
+    <string name="env_item_autosync_title">System auto-sync</string>
+    <string name="env_item_gms_keepalive_title">GMS background keep-alive</string>
+    <string name="env_gms_keepalive_ok_doze">Exempt from battery optimization</string>
+    <string name="env_gms_keepalive_ok_full">Exempt from battery optimization · No recent freezes</string>
+    <string name="env_gms_keepalive_ungranted">Battery optimization exempt · Grant access to check freezes</string>
+    <string name="env_item_deep_doze_title">System deep sleep</string>
+    <string name="env_deep_doze_ok">Normal (deep sleep after about %1$s)</string>
+    <string name="env_requires_access">Grant diagnostic access to check</string>
+    <string name="env_expand_details" tools:ignore="PluralsCandidate">View %1$d environment checks</string>
+    <string name="env_expand_all_details" tools:ignore="PluralsCandidate">View all %1$d environment checks</string>
+    <string name="env_collapse_details">Hide environment checks</string>
+    <string name="env_state_expanded">Expanded</string>
+    <string name="env_state_collapsed">Collapsed</string>
     <string name="gms_doze_restricted_anomaly">Google Play services is not exempt from battery optimization; push connections may be restricted after the screen turns off.</string>
     <string name="gms_freezer_anomaly">Recent background freezes of Google Play services: %1$d. Push connections may drop while frozen.</string>
     <string name="gms_freezer_anomaly_max">Recent background freezes of Google Play services: %1$d (longest %2$s). Push connections may drop while frozen.</string>
@@ -29,7 +50,6 @@
     <string name="duration_hours_minutes">%1$dh&#160;%2$dm</string>
     <string name="open_sync_settings">Sync settings</string>
     <string name="watch_title">Watched apps</string>
-    <string name="view_watched_apps">View apps</string>
     <string name="apps_controls_title">App checks</string>
     <string name="choose_apps">Choose apps</string>
     <string name="all_apps">Show all apps</string>
@@ -92,8 +112,11 @@
     <string name="enhanced_no_data">No FCM status data</string>
     <string name="enhanced_checked_at">Last checked: %1$s</string>
     <string name="fcm_session_uptime">Session uptime: %1$s</string>
-    <string name="fcm_stability_24h">Last 24 hours:\nDisconnects: %1$d\nMax push delay: %2$s</string>
-    <string name="fcm_stability_24h_error">Last 24 hours:\nDisconnects: %1$d\nMax push delay: %3$s\nMain disconnect reason: %2$s</string>
+    <string name="fcm_stability_24h_title">Last 24 hours</string>
+    <string name="fcm_stability_drops_label">Disconnects</string>
+    <string name="fcm_stability_drops_value">%1$d</string>
+    <string name="fcm_stability_max_delay_label">Max push delay</string>
+    <string name="fcm_stability_main_reason">Main disconnect reason: %1$s</string>
     <string name="fcm_error_connection_closed">Connection closed by network or server</string>
     <string name="fcm_error_connection_reset">Connection reset by network</string>
     <string name="fcm_error_connect_failed">Could not establish connection</string>
@@ -157,9 +180,13 @@
     <string name="nav_connection_title">Connection</string>
     <string name="nav_apps_title">Apps</string>
     <string name="nav_settings_title">Settings</string>
-    <string name="watched_health_counts">Watched: %1$d · Checked: %2$d</string>
-    <string name="watched_attention_count">Needs review: %1$d</string>
-    <string name="watched_attention_overflow">Needs review: 99+</string>
+    <string name="watched_summary_no_issues">Watched: %1$d · No issues found</string>
+    <string name="watched_summary_partial">Watched: %1$d · Checked %2$d</string>
+    <string name="watched_count_label">Watched: %1$d</string>
+    <string name="watched_summary_join">%1$s · %2$s</string>
+    <string name="watched_attention_one">1 needs review</string>
+    <string name="watched_attention_count" tools:ignore="PluralsCandidate">%1$d need review</string>
+    <string name="watched_attention_overflow">99+ need review</string>
     <string name="about_title">About</string>
     <string name="about_page_title">About Vigil</string>
     <string name="about_navigate_up">Navigate up</string>

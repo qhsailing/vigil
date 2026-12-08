@@ -71,6 +71,10 @@ final class PushRuntime {
     static volatile ProbeRunner probeRunnerForTest;
     static volatile String monitorError;
 
+    static synchronized boolean isDiagnosticsBusy() {
+        return refreshing || diagnosticsRunning || diagnosticsPending;
+    }
+
     static int currentNetworkRevision() {
         return networkRevision;
     }
@@ -81,8 +85,11 @@ final class PushRuntime {
         boolean shouldProbe;
         boolean shouldRefreshDiagnostics = false;
         synchronized (PushRuntime.class) {
-            shouldProbe = pendingNetworkProbe;
-            if (shouldProbe) pendingNetworkProbe = false;
+            shouldProbe = pendingNetworkProbe
+                    || (monitoringEnabled && !busy
+                            && probeSnapshot.state() == NetworkProbe.State.NOT_CHECKED
+                            && (callback == null || !NetworkProbe.online(context)));
+            if (pendingNetworkProbe) pendingNetworkProbe = false;
             if (pendingForegroundDiagnostics) {
                 pendingForegroundDiagnostics = false;
                 shouldRefreshDiagnostics = true;
@@ -323,6 +330,7 @@ final class PushRuntime {
     private static void startDiagnosticsWorker(Context c) {
         DIAGNOSTICS_WORKER.execute(() -> {
             boolean completedCleanly = false;
+            boolean needsNotify = false;
             int coldForegroundRetries = 0;
             try {
                 while (true) {
@@ -333,12 +341,19 @@ final class PushRuntime {
                         if (!diagnosticsPending) {
                             diagnosticsRunning = false;
                             completedCleanly = true;
-                            return;
+                            if (hasForegroundListener() && !refreshing) {
+                                needsNotify = true;
+                            }
+                            break;
                         }
                         diagnosticsPending = false;
                         startEpoch = privilegedEpoch;
                         targetGmsAvailable = pendingDiagnosticsGmsAvailable;
                         targetGmsUid = pendingDiagnosticsGmsUid;
+                    }
+                    if (needsNotify) {
+                        needsNotify = false;
+                        changed();
                     }
 
                     Integer uidToQuery = Boolean.TRUE.equals(targetGmsAvailable) ? targetGmsUid : null;
@@ -364,7 +379,7 @@ final class PushRuntime {
                                 }
                             }
                         }
-                        if (reconciled) changed();
+                        if (reconciled) needsNotify = true;
                         if (!resumedInForeground) continue;
                     }
 
@@ -406,7 +421,7 @@ final class PushRuntime {
                                 }
                             }
                         }
-                        if (reconciled) changed();
+                        if (reconciled) needsNotify = true;
                         continue;
                     }
                     coldForegroundRetries = 0;
@@ -433,7 +448,7 @@ final class PushRuntime {
                         continue;
                     }
                     if (updated[0]) {
-                        changed();
+                        needsNotify = true;
                     }
                 }
             } finally {
@@ -444,9 +459,15 @@ final class PushRuntime {
                             relaunch = true;
                         } else {
                             diagnosticsRunning = false;
+                            if (hasForegroundListener() && !refreshing) {
+                                needsNotify = true;
+                            }
                         }
                     }
                     if (relaunch) startDiagnosticsWorker(c);
+                }
+                if (needsNotify) {
+                    changed();
                 }
             }
         });
