@@ -2,7 +2,7 @@
 
 当你在 HyperOS 设备上遇到息屏后通知延迟、Vigil「运行环境」提示 **Google Play 服务后台冻结（greezer）** 或 **系统深度休眠缩短至 1 分钟以内（约 50 秒～1 分钟）** 时，可按以下五步逐项排查。
 
-> Looking for English? Jump to [English Guide](#english-guide).
+> Looking for English? Jump to [English Guide](#english-guide). · [返回快速上手](../README.zh-CN.md#首次安装与快速上手) · [常见问题](../README.zh-CN.md#常见问题与排查) · [README Quick Start](../README.md#quick-start) · [FAQ](../README.md#faq-and-troubleshooting)
 
 ---
 
@@ -11,7 +11,7 @@
 看到 `greezer` 后台冻结记录**并不自动代表推送失效**。先对照连接页顶部的 **「近 24 小时统计」** 面板：
 
 - **断连次数很少、推送最长延迟较短**：说明即使息屏期间偶发短暂 `FZ -> THAW` 冻结，FCM 长连接仍能在心跳周期内正常维持或快速恢复，通常无需过度处理。
-- **频繁断连（如反复出现「连接心跳超时无响应」或「网络或服务器关闭了连接」）、推送最长延迟达到数十分钟**，且下方「Play 服务后台保活与冻结」显示近 24 小时多次较长冻结或标注 **「冻结时暂停网络」**（冻结期间同时暂停了 `NET_SOCKET` / `NET_CHAIN` 网络套接字）：请继续按第二至第四步排查。
+- **频繁断连（如反复出现「连接心跳超时无响应」或「网络或服务器关闭了连接」）、推送最长延迟达到数十分钟**，且下方「Play 服务后台保活与冻结」显示近 24 小时多次较长冻结或标注 **「冻结时暂停网络」**（表示 `greezer` 冻结日志中观测到了 `NET_SOCKET` / `NET_CHAIN` 网络冻结标记，最长时长来自可配对的 `FZ -> THAW` 记录；若部分 ROM 日志未带时间戳，则会回退统计未注明时间的冻结条目）：请继续按第二至第四步排查。
 
 ---
 
@@ -19,7 +19,7 @@
 
 1. **Android 电池优化豁免（Doze 白名单）**：先确认 Vigil「运行环境」中没有报红「Google Play 服务未豁免系统电池优化」。多数机型默认已豁免；若报红，请按提示开启豁免。
 2. **关于 HyperOS 省电策略「无限制」开关**：
-   - **国行 HyperOS 4 等机型**：Google Play 服务属于特权系统组件，系统在「电量详情」页**刻意隐藏了「省电策略 / 无限制」开关**（且不会写入普通应用的 `MILLET_NO_RESTRICT_APP` 名单）。点进 Play 服务电量详情看不到「无限制」按钮属于正常系统设计，无需反复寻找。
+   - **部分国行 HyperOS 4 等固件**：Google Play 服务属于特权系统组件，系统在「电量详情」页**通常未提供「省电策略 / 无限制」开关**（且一般不会写入普通应用的 `MILLET_NO_RESTRICT_APP` 名单）。点进 Play 服务电量详情看不到「无限制」按钮属于常见系统表现，无需反复寻找。
    - **部分旧版 MIUI / 国际版 ROM**：如果点进 Play 服务电池设置后系统确实提供了「省电策略」选项，可顺手确认设为 **「无限制」**。
 
 ---
@@ -41,17 +41,17 @@
 #    若返回非 null，请先复制保存原值以便需要时回滚
 adb shell settings get global device_idle_constants
 
-# 2. 查看当前实际生效的 Deep Doze 计时参数
-adb shell "dumpsys deviceidle | grep -E 'inactive_to=|sensing_to=|locating_to=|idle_after_inactive_to='"
+# 2. 查看当前实际生效的 Deep Doze 计时参数（锚定精确键名，排除 motion_inactive_to 等其他项）
+adb shell "dumpsys deviceidle | grep -E '^[[:space:]]*(inactive_to|sensing_to|locating_to|idle_after_inactive_to)='"
 
-# 3. 仅当第 1 步返回非 null（存在自定义覆盖）时，删除覆盖以恢复系统默认值
+# 3. 仅当第 1 步返回非 null 且确认是你自己或旧版省电脚本写入的覆盖时，删除该覆盖并重跑第 2 步复核
 adb shell settings delete global device_idle_constants
 
 # 如需回滚到第 1 步记录的原值：
 # adb shell settings put global device_idle_constants '<原值>'
 ```
 
-> **如实说明**：如果第 1 步本身就返回 `null`，说明缩短后的阈值来自当前 ROM 的 PowerKeeper 固件策略，而非第三方残留；免 Root 设备下没有持久化系统开关，即使临时覆盖在重启或策略同步后仍会由系统接管。
+> **能力说明**：第 1 步返回 `null` 仅表示不存在全局 `settings` 覆盖，当前生效参数可能来自 ROM 固件、PowerKeeper 或系统默认配置；免 Root 设备下没有通用、持久的系统开关，即便临时覆写，在重启或策略同步后仍可能由系统接管。
 
 ---
 
@@ -59,20 +59,20 @@ adb shell settings delete global device_idle_constants
 
 在 HyperOS 4 上，Play 服务自身由系统底层托管，用户侧最立竿见影的配置项集中在**代理 / VPN 应用**与**具体需要收信的目标应用**：
 
-1. **网络与代理 / VPN 保活与分流**：
-   - 若使用代理 / VPN 连接 Google 推送服务器，请务必给代理应用开启 **自启动 + 省电策略「无限制」+ 最近任务锁定**，防止息屏后代理自身先被冻结导致 FCM 心跳超时。
-   - 确认代理规则对 `mtalk.google.com` 及 `alt1-mtalk.google.com`～`alt8-mtalk.google.com`（常用 TCP 端口 `5228`、`5229`、`5230`、`443`）走稳定线路，避免频繁切换出口节点或过短的 NAT / 空闲连接超时。
+1. **网络与代理 / VPN 后台设置与分流**：
+   - 若使用代理 / VPN 连接 Google 推送服务器，建议在 Vigil **「应用 → 选择关注应用」**（保持默认的 **「全部」** 筛选）将代理应用加入关注以便核查状态，再进入系统设置开启 **自启动** 与 **省电无限制** 以减少息屏后台限制，并按需开启 **后台任务锁定** 防止一键清理最近任务时误关代理。
+   - 确认代理规则对 `mtalk.google.com` 及 `alt1-mtalk.google.com`～`alt8-mtalk.google.com`（常用 TCP 端口 `5228`、`5229`、`5230`、`443`）**未被误分流至 `DIRECT`（直连）**，且走稳定线路，避免频繁切换出口节点或过短的 NAT / 空闲连接超时。
    - 若仅在特定 Wi-Fi 或移动网络下断连，可先切换网络并在 Vigil 连接页观察「主要断连原因」是否从超时/重置恢复正常。
 2. **目标关注应用的独立设置**：
-   - 在 Vigil「应用」页将需要及时收信的应用加入关注，逐项核对 **自启动已开启**、**通知权限已授予**、**省电无限制名单已包含**，且 **未被强行停止**。
-   - 对依赖普通优先级通知的应用（如邮件客户端），可点开应用详情进入系统「电池设置」按需开启单应用 Android 电池优化豁免，或在最近任务中锁定该应用。
-   - 应用案例示例：个别应用自身的推送通道策略也会影响送达，可参考 [国行小米 / HyperOS 收不到 Muse（`com.facebook.aura`）后台通知的原因与自查方法](https://github.com/qhsailing/vigil/discussions/46)。
+   - 在 Vigil「应用」页将需要及时收信的应用加入关注，逐项核对 **自启动已开启**、**通知权限已授予**、**省电无限制名单已包含**，且 **运行状态：正常（未被强行停止）**。
+   - 对依赖普通优先级通知的应用（如邮件客户端），可点开应用详情进入系统「电池设置」按需开启单应用 Android 电池优化豁免，或按需开启 **后台任务锁定** 防止清理最近任务时误关。
+   - 补充说明：个别应用自身的后台推送通道或服务端策略也会影响送达，可参考社区案例讨论 [Discussion #46](https://github.com/qhsailing/vigil/discussions/46)。
 
 ---
 
 ## 第五步：免 Root 与已 Root 方案的客观能力边界
 
-- **免 Root 设备**：国行 HyperOS 在系统底层内置了针对 GMS 的息屏限制策略（如 `greezer` 的 `mGmsLimitEnabled`），即便 Play 服务已豁免 Android 电池优化，息屏深度待机或夜间睡眠时仍可能被系统周期性冻结。Vigil 坚持**严格只读、零后台常驻**，帮你把所有用户可配置的保活项一次检查到位、排查掉 50 秒休眠或代理断连等诱因，并通过下拉快捷磁贴随时查看状态或手动尝试重连；但免 Root 状态下任何普通应用或 ADB 命令都无法彻底关闭系统底层 `greezer` 冻结调度，也无法永久改写 PowerKeeper 托管的深度休眠阈值。
+- **免 Root 设备**：部分国行 HyperOS 固件在底层内置了针对 GMS 的息屏限制策略（不同固件版本的具体限制路径可能存在差异），即便 Play 服务已豁免 Android 电池优化，息屏深度待机或夜间睡眠时仍可能被系统周期性冻结。Vigil 坚持**严格只读、零后台常驻**，帮你把所有用户可配置的后台设置一次检查到位、排查掉深度休眠覆盖或代理断连等诱因，并通过下拉快捷磁贴随时查看状态或按需尝试重连；但免 Root 状态下缺乏通用、持久的系统开关来彻底关闭底层 `greezer` 冻结调度或永久改写固件托管的深度休眠阈值。
 - **已 Root 设备**：如果完成上述配置后仍受困于底层冻结或激进休眠，可在已 Root 设备上按需配合系统级模块做底层调整，再用 Vigil 的「近 24 小时统计」与近 24 小时冻结次数客观对照调整前后的实际效果。
 
 ---
@@ -86,13 +86,13 @@ Use this five-step checklist when notifications are delayed after screen-off on 
 Seeing `greezer` freeze events does **not** automatically mean push delivery is broken. Start with the **Last 24 hours** panel at the top of the **Connection** tab:
 
 - **Few disconnects and short max push delay**: occasional brief `FZ -> THAW` freezes during screen-off idle rarely disrupt FCM delivery; no aggressive changes are needed.
-- **Frequent disconnects (e.g., repeated heartbeat timeouts or connection closed) and long max push delays**, paired with multiple long freezes in 24h or a **network suspended** tag (`NET_SOCKET` / `NET_CHAIN` sockets paused while frozen): work through Steps 2–4 below.
+- **Frequent disconnects (e.g., repeated heartbeat timeouts or connection closed) and long max push delays**, paired with multiple long freezes in 24h or a **network suspended** tag (`NET_SOCKET` / `NET_CHAIN` markers observed in `greezer` freeze logs; longest duration comes from paired `FZ -> THAW` events, and if a ROM omits timestamps the parser falls back to counting untimestamped dump entries): work through Steps 2–4 below.
 
 ### Step 2: Check Google Play services battery status (HyperOS 4 vs older builds)
 
 1. **Android battery optimization exemption (Doze whitelist)**: confirm Vigil’s **Environment** card does not show a red warning for Play services battery exemption. Most ROMs exempt it by default; if flagged, follow the prompt to exempt it.
 2. **About the HyperOS “Unrestricted” battery toggle**:
-   - **HyperOS 4 CN builds**: Google Play services is managed as a privileged system core package, so HyperOS intentionally omits the **Unrestricted** battery toggle on its battery details screen (and never writes `com.google.android.gms` to `MILLET_NO_RESTRICT_APP`). Not seeing an Unrestricted button there is normal.
+   - **Some HyperOS 4 CN builds**: Google Play services is managed as a privileged system core package, so many builds omit the **Unrestricted** battery toggle on its battery details screen (and do not add `com.google.android.gms` to `MILLET_NO_RESTRICT_APP`). Not seeing an Unrestricted button there is expected on those builds.
    - **Older MIUI / Global builds**: if your ROM does expose a battery policy switch on Play services’ battery screen, confirm it is set to **Unrestricted**.
 
 ### Step 3: Diagnose “Deep sleep shortened under 1 minute” and check reversible ADB reset
@@ -112,32 +112,33 @@ Stock Android typically enters Deep Doze after **30–64 minutes** of stationary
 #    If non-null, save the output first so you can roll back if needed
 adb shell settings get global device_idle_constants
 
-# 2. Inspect active Deep Doze timing constants
-adb shell "dumpsys deviceidle | grep -E 'inactive_to=|sensing_to=|locating_to=|idle_after_inactive_to='"
+# 2. Inspect active Deep Doze timing constants (anchored to exact keys so motion_inactive_to etc. are excluded)
+adb shell "dumpsys deviceidle | grep -E '^[[:space:]]*(inactive_to|sensing_to|locating_to|idle_after_inactive_to)='"
 
-# 3. Only if Step 1 is non-null, delete the override to restore system defaults
+# 3. Only if Step 1 is non-null AND you confirm it is a custom override you or a prior script wrote,
+#    delete the override and re-run Step 2 to verify the effective timings
 adb shell settings delete global device_idle_constants
 
 # To roll back to the value saved in Step 1:
 # adb shell settings put global device_idle_constants '<original>'
 ```
 
-> **Honest boundary**: if Step 1 already returns `null`, the shortened threshold comes directly from the ROM’s PowerKeeper policy rather than a leftover override; without root, it stays managed by the system across reboots.
+> **Limits**: Returning `null` in Step 1 only rules out a Global Settings override — effective timings can still come from ROM firmware, PowerKeeper, or device defaults. Unrooted devices have no general, persistent system toggle to override firmware-managed Deep Doze constants across reboots.
 
 ### Step 4: Configure Autostart, Unrestricted battery, and Recents lock for your proxy and watched apps
 
 On HyperOS 4, Play services itself is system-managed, so the highest-impact user controls are on your **VPN/proxy app** and your **target notification apps**:
 
-1. **Network & VPN / proxy keep-alive and routing**:
-   - If you rely on a VPN or proxy app to reach Google push servers, enable **Autostart**, **Unrestricted** battery policy, and **Recents lock** for that proxy app so it is not frozen after screen-off.
-   - Keep `mtalk.google.com` and `alt1-mtalk.google.com`–`alt8-mtalk.google.com` (TCP ports `5228`, `5229`, `5230`, `443`) on a stable route without aggressive NAT idle timeouts or frequent exit-node switching.
+1. **Network & VPN / proxy background settings and routing**:
+   - If you rely on a VPN or proxy app to reach Google push servers, add it in Vigil **Apps → Choose apps** (keeping the default **All** filter) to inspect its status, enable **Autostart** and **Unrestricted** battery policy in system settings to reduce screen-off restrictions, and optionally enable **Recents lock** so “Clear all” does not close it.
+   - Confirm `mtalk.google.com` and `alt1-mtalk.google.com`–`alt8-mtalk.google.com` (TCP ports `5228`, `5229`, `5230`, `443`) are **not accidentally matched to `DIRECT`** on networks that cannot reach Google directly, and keep them on a stable route without aggressive NAT idle timeouts or frequent exit-node switching.
    - Compare Wi-Fi vs mobile data and watch whether **Main disconnect reason** in Vigil changes.
 2. **Per-app checks in Vigil**:
    - Add affected apps to **Watched apps** in the **Apps** tab and verify **Autostart**, **Notification permission**, **Unrestricted battery list**, and **Force-stopped: No**.
-   - For time-sensitive apps using normal-priority notifications (such as email), open that app’s **Battery settings** to relax Android battery restrictions and optionally lock it in Recents.
-   - Case example: app-specific push channel policies can also affect delivery; see [FAQ: Why Muse (`com.facebook.aura`) background notifications fail on Xiaomi / HyperOS](https://github.com/qhsailing/vigil/discussions/46).
+   - For time-sensitive apps using normal-priority notifications (such as email), open that app’s **Battery settings** to relax Android battery restrictions and optionally enable **Recents lock** to protect it from Recents “Clear all”.
+   - Note: app-specific push channel or server policies can also affect delivery; see community discussion [Discussion #46](https://github.com/qhsailing/vigil/discussions/46).
 
-### Step 5: Honest boundary between unrooted and rooted setups
+### Step 5: Limits between unrooted and rooted setups
 
-- **Unrooted devices**: HyperOS CN builds enforce internal GMS sleep-freeze policies (such as `mGmsLimitEnabled` in `greezer`) during screen-off deep idle even when Play services is exempt from Android battery optimization. Vigil stays strictly read-only with zero background services — it surfaces every user-configurable setting in one place, helps rule out shortened Deep Doze or proxy drops, and provides on-demand Quick Settings visibility and reconnects, but without root no regular app or ADB command can permanently disable HyperOS’s system `greezer` scheduler or override PowerKeeper-managed Deep Doze constants.
+- **Unrooted devices**: Some HyperOS CN firmware builds enforce internal GMS sleep-freeze policies during screen-off deep idle (specific restriction paths vary by firmware build) even when Play services is exempt from Android battery optimization. Vigil stays strictly read-only with zero background services — it surfaces user-configurable background settings in one place, helps rule out Deep Doze overrides or proxy drops, and provides on-demand Quick Settings visibility and reconnects, while unrooted devices lack a general, persistent system switch to disable HyperOS’s `greezer` scheduler or firmware-managed Deep Doze constants.
 - **Rooted devices**: users who want lower-level overrides can pair system modules on a rooted device and use Vigil’s 24-hour disconnect and freeze metrics to measure the actual before-and-after impact.
