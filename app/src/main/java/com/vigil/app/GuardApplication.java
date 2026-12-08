@@ -17,5 +17,6 @@ public final class GuardApplication extends Application {
                         }
                     });
         } catch (RuntimeException ignored) { /* Resuming or expanding the tile still rechecks access. */ }
+        GmsFreezeGuard.onProcessActive(this);
     }
 }

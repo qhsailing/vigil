@@ -12,7 +12,7 @@ Vigil 可以用应用自身的诊断权限读取自动连接状态。授予该�
 
 授权完成后，应用会自动释放自己的辅助进程并关闭临时连接，同时在「设置 → 诊断权限」显示「诊断权限已就绪」；之后回到连接页即可自动刷新出实时连接状态与「上次检查」时间，此时你可以停止 Shizuku、关闭 USB／无线调试及开发者选项。若受限设置仍处于拦截状态未能自动放行，授权反馈和「设置 → 诊断权限」都会给出温和提示，以便后续必要时通过 **「设置 → 关于 → 系统应用信息」** 手动允许受限设置。系统可能拒绝部分授权，此时显示未完成；不会把未成功的操作显示为已授权，也不会在撤销后自动重新授权。
 
-普通检查仍只读；此处唯一的新增写操作是用户确认后授予本应用自身诊断权限，不修改 GMS 名单或电池策略。
+普通诊断检查默认保持只读；此处一次性诊断授权仅在用户确认后授予本应用自身诊断权限，不修改 GMS 名单或电池策略。若你后续在「设置 → Play 服务防冻结守护」中主动开启可选的 HyperOS / MIUI 防冻结守护，Vigil 才会通过同一受控辅助进程的独立固定接口（同样校验调用方 UID 为 `com.vigil.app`，硬编码键名 `MILLET_NO_RESTRICT_APP` 与目标包名 `com.google.android.gms`，不接受外部任意命令或参数）在内容触发防抖稳定后按原条目保留格式仅追加 Play 服务，并在每次写入后立即退出独立的守护辅助进程；该可选功能依赖保持 Shizuku 运行及开启 Vigil 自启动，且随时关闭开关即停止后续写入（注：Android `Settings.System` 不提供原子列表追加 API，因此采用内容触发防抖延迟降低并发写入窗口）。
 
 ## 手动通过 ADB 授权
 
@@ -98,4 +98,5 @@ adb shell cmd appops set --user 0 com.vigil.app ACCESS_RESTRICTED_SETTINGS deny
 ### Status and limits
 
 - Vigil reports live connection verdicts only when `DUMP`, `PACKAGE_USAGE_STATS`, and `GET_USAGE_STATS` (allowed or default) are ready; `ACCESS_RESTRICTED_SETTINGS` is optional/best-effort.
-- Unknown, unsupported, and expired evidence remain distinct from Disconnected. This does not add permanent background monitoring or guarantee message delivery.
+- Unknown, unsupported, and expired evidence remain distinct from Disconnected. Diagnostic reads after one-time setup remain strictly read-only and work without Shizuku afterward.
+- Separately, if you opt in to the HyperOS / MIUI **Play services freeze guard** in **Settings**, Vigil uses a fixed, caller-UID-verified helper method to preserve existing entries verbatim and append only `com.google.android.gms` back into `MILLET_NO_RESTRICT_APP` via authorized Shizuku after a short content-trigger settle delay (exiting the dedicated guard helper immediately after each write, using `JobScheduler` `TriggerContentUri` with zero foreground service or polling; requires Vigil Autostart and an active Shizuku service; note Android `Settings.System` does not expose an atomic CAS append API).

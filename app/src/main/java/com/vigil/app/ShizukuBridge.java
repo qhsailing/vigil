@@ -8,16 +8,29 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 import rikka.shizuku.Shizuku;
 
-/** Coordinates temporary, in-memory Shizuku helper sessions strictly for one-time diagnostic grants. */
+/** Coordinates temporary, short-lived Shizuku helper sessions for one-time diagnostic grants and optional GMS freeze guard. */
 public final class ShizukuBridge {
     static final String MANAGER_PACKAGE = "moe.shizuku.privileged.api";
+    private static final int GUARD_PERMISSION_REQUEST_BASE = 20000;
     private static final long SESSION_TIMEOUT_MS = 120_000L;
     private static final long BIND_TIMEOUT_MS = 10_000L;
+    private static final long GRANT_IN_FLIGHT_WAIT_MS = 3_000L;
+    private static final long MAIN_DISPATCH_TIMEOUT_MS = 2_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final CopyOnWriteArraySet<Runnable> LISTENERS = new CopyOnWriteArraySet<>();
+    private static final Object BINDER_WAIT_LOCK = new Object();
+    private static final Object GUARD_RPC_LOCK = new Object();
+    private static long binderWakeupSeq;
     private static long nextSessionId;
     private static volatile long activeSessionId;
     private static volatile ISettingsService service;
@@ -25,17 +38,37 @@ public final class ShizukuBridge {
     private static volatile long grantInFlightSessionId;
     private static SessionConnection activeConnection;
     private static Shizuku.UserServiceArgs args;
+    private static Shizuku.UserServiceArgs guardArgs;
     private static Context app;
     private static boolean binding;
     private static boolean requestingPermission;
     private static int activePermissionRequestCode;
     private static long permissionSessionId;
+    private static boolean requestingGuardPermission;
+    private static int activeGuardPermissionRequestCode;
+    private static long nextGuardPermissionGeneration;
+    private static IntConsumer guardPermissionCallback;
+    private static final AtomicReference<GuardServiceConnection> ACTIVE_GUARD_CONN = new AtomicReference<>();
     private static boolean initialized;
     private static boolean automaticRebindUsed;
     private static long binderEventGeneration;
     private static volatile boolean binderAlive;
     private static Runnable bindTimeoutRunnable;
     private static Runnable sessionTimeoutRunnable;
+
+    enum GuardRpcStatus {
+        ALREADY_PRESENT,
+        APPLIED,
+        CANCELLED,
+        SHIZUKU_UNAVAILABLE,
+        SHIZUKU_UNAUTHORIZED,
+        FAILED
+    }
+
+    interface WriteGate {
+        boolean tryEnter();
+        void exit();
+    }
 
     private static final class SessionConnection implements ServiceConnection {
         final long sessionId;
@@ -56,6 +89,40 @@ public final class ShizukuBridge {
                     helperDisconnected(sessionId, current.asBinder());
                 }
             });
+        }
+    }
+
+    private static final class GuardServiceConnection implements ServiceConnection {
+        final Object lock = new Object();
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicBoolean bindAttempted = new AtomicBoolean(false);
+        IBinder binder;
+        boolean disconnected;
+        long wakeSeq;
+
+        @Override public void onServiceConnected(ComponentName name, IBinder serviceBinder) {
+            synchronized (lock) {
+                if (cancelled.get()) return;
+                binder = serviceBinder;
+                disconnected = false;
+                wakeSeq++;
+                lock.notifyAll();
+            }
+        }
+
+        @Override public void onServiceDisconnected(ComponentName name) {
+            synchronized (lock) {
+                disconnected = true;
+                wakeSeq++;
+                lock.notifyAll();
+            }
+        }
+
+        void wake() {
+            synchronized (lock) {
+                wakeSeq++;
+                lock.notifyAll();
+            }
         }
     }
 
@@ -97,11 +164,24 @@ public final class ShizukuBridge {
         args = new Shizuku.UserServiceArgs(new ComponentName(context, SettingsUserService.class))
                 .daemon(false).processNameSuffix("settings").debuggable(false)
                 .version(BuildConfig.VERSION_CODE);
-        Shizuku.addBinderReceivedListenerSticky(() -> MAIN.post(ShizukuBridge::onBinderReceived));
-        Shizuku.addBinderDeadListener(() -> MAIN.post(ShizukuBridge::onBinderDead));
+        // Dedicated Shizuku service tag + suffix isolates guard bind/unbind completely from one-time grants.
+        guardArgs = new Shizuku.UserServiceArgs(new ComponentName(context, SettingsUserService.class))
+                .tag("gms_guard").daemon(false).processNameSuffix("settings_guard").debuggable(false)
+                .version(BuildConfig.VERSION_CODE);
+        Shizuku.addBinderReceivedListenerSticky(() -> {
+            signalGuardWakeup();
+            MAIN.post(ShizukuBridge::onBinderReceived);
+        });
+        Shizuku.addBinderDeadListener(() -> {
+            signalGuardWakeup();
+            MAIN.post(ShizukuBridge::onBinderDead);
+        });
         final long expectedGeneration = binderEventGeneration;
         Thread probe = new Thread(() -> {
             boolean alive = isRunning();
+            if (alive) {
+                signalGuardWakeup();
+            }
             MAIN.post(() -> {
                 if (binderEventGeneration == expectedGeneration && alive && !binderAlive) {
                     onBinderReceived();
@@ -111,6 +191,20 @@ public final class ShizukuBridge {
         probe.setDaemon(true);
         probe.start();
         Shizuku.addRequestPermissionResultListener((requestCode, grantResult) -> MAIN.post(() -> {
+            if (requestingGuardPermission && requestCode == activeGuardPermissionRequestCode) {
+                requestingGuardPermission = false;
+                activeGuardPermissionRequestCode = 0;
+                IntConsumer callback = guardPermissionCallback;
+                guardPermissionCallback = null;
+                if (callback != null) {
+                    callback.accept(grantResult);
+                }
+                if (grantResult == PackageManager.PERMISSION_GRANTED && app != null) {
+                    GmsFreezeGuard.onShizukuBinderReceived(app);
+                }
+                changed();
+                return;
+            }
             if (requestCode != activePermissionRequestCode
                     || permissionSessionId == 0L
                     || permissionSessionId != activeSessionId) {
@@ -127,6 +221,276 @@ public final class ShizukuBridge {
                 endGrantSession(sid);
             }
         }));
+    }
+
+    static void signalGuardWakeup() {
+        synchronized (BINDER_WAIT_LOCK) {
+            binderWakeupSeq++;
+            BINDER_WAIT_LOCK.notifyAll();
+        }
+        GuardServiceConnection conn = ACTIVE_GUARD_CONN.get();
+        if (conn != null) {
+            conn.wake();
+        }
+    }
+
+    static boolean awaitBinderReady(long timeoutMs, BooleanSupplier stillActive) {
+        if (stillActive != null && !stillActive.getAsBoolean()) return false;
+        if (isRunning()) return true;
+        if (timeoutMs <= 0L) return false;
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        while (true) {
+            long seenSeq;
+            synchronized (BINDER_WAIT_LOCK) {
+                seenSeq = binderWakeupSeq;
+            }
+            if (stillActive != null && !stillActive.getAsBoolean()) return false;
+            if (isRunning()) return true;
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            if (remaining <= 0L) return false;
+            long waitMs = Math.min(100L, remaining);
+            synchronized (BINDER_WAIT_LOCK) {
+                if (binderWakeupSeq != seenSeq) continue;
+                try {
+                    BINDER_WAIT_LOCK.wait(waitMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+    }
+
+    static boolean isRequestingGuardPermission() {
+        return requestingGuardPermission;
+    }
+
+    static boolean requestGuardPermission(IntConsumer callback) {
+        if (isAuthorized()) {
+            if (callback != null) callback.accept(PackageManager.PERMISSION_GRANTED);
+            return true;
+        }
+        if (requestingGuardPermission) {
+            guardPermissionCallback = callback;
+            return true;
+        }
+        try {
+            if (!isRunning() || Shizuku.isPreV11()) return false;
+            long gen = ++nextGuardPermissionGeneration;
+            int code = GUARD_PERMISSION_REQUEST_BASE + (int) Math.floorMod(gen, 10000L);
+            activeGuardPermissionRequestCode = code;
+            guardPermissionCallback = callback;
+            requestingGuardPermission = true;
+            Shizuku.requestPermission(code);
+            changed();
+            return true;
+        } catch (RuntimeException e) {
+            requestingGuardPermission = false;
+            activeGuardPermissionRequestCode = 0;
+            guardPermissionCallback = null;
+            changed();
+            return false;
+        }
+    }
+
+    static void clearStaleGuardPermissionRequest() {
+        if (!requestingGuardPermission) return;
+        requestingGuardPermission = false;
+        activeGuardPermissionRequestCode = 0;
+        IntConsumer callback = guardPermissionCallback;
+        guardPermissionCallback = null;
+        if (callback != null) {
+            callback.accept(isAuthorized()
+                    ? PackageManager.PERMISSION_GRANTED
+                    : PackageManager.PERMISSION_DENIED);
+        }
+        changed();
+    }
+
+    /**
+     * Runs a short-lived, tagged Shizuku helper call to ensure GMS is present in
+     * {@code MILLET_NO_RESTRICT_APP}, checking {@code stillActive} before every privileged step,
+     * crossing {@code writeGate} atomically right before the remote call, and unbinding
+     * synchronously under {@code GUARD_RPC_LOCK} so {@code :settings_guard} exits cleanly.
+     */
+    static GuardRpcStatus runEnsureGmsUnrestricted(
+            long binderWaitTimeoutMs,
+            long bindTimeoutMs,
+            BooleanSupplier stillActive,
+            WriteGate writeGate) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            throw new IllegalStateException("Guard Shizuku RPC must run on a background thread");
+        }
+        synchronized (GUARD_RPC_LOCK) {
+            if (stillActive != null && !stillActive.getAsBoolean()) {
+                return GuardRpcStatus.CANCELLED;
+            }
+            if (isGrantInFlight()) {
+                long grantWaitDeadline = SystemClock.elapsedRealtime() + GRANT_IN_FLIGHT_WAIT_MS;
+                while (isGrantInFlight() && SystemClock.elapsedRealtime() < grantWaitDeadline) {
+                    if (stillActive != null && !stillActive.getAsBoolean()) {
+                        return GuardRpcStatus.CANCELLED;
+                    }
+                    try {
+                        Thread.sleep(100L);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return GuardRpcStatus.CANCELLED;
+                    }
+                }
+            }
+            if (!awaitBinderReady(binderWaitTimeoutMs, stillActive)) {
+                return (stillActive != null && !stillActive.getAsBoolean())
+                        ? GuardRpcStatus.CANCELLED
+                        : GuardRpcStatus.SHIZUKU_UNAVAILABLE;
+            }
+            if (stillActive != null && !stillActive.getAsBoolean()) {
+                return GuardRpcStatus.CANCELLED;
+            }
+            if (!isAuthorized()) {
+                return GuardRpcStatus.SHIZUKU_UNAUTHORIZED;
+            }
+            final Shizuku.UserServiceArgs localGuardArgs = guardArgs;
+            if (localGuardArgs == null) {
+                return GuardRpcStatus.FAILED;
+            }
+            final GuardServiceConnection guardConn = new GuardServiceConnection();
+            ACTIVE_GUARD_CONN.set(guardConn);
+            try {
+                final AtomicBoolean bindDispatched = new AtomicBoolean(false);
+                boolean postedCompleted = runOnMainSync(() -> {
+                    if (guardConn.cancelled.get()
+                            || (stillActive != null && !stillActive.getAsBoolean())) {
+                        return;
+                    }
+                    // Mark attempted BEFORE calling bindUserService so even if Shizuku registers
+                    // guardConn locally and then throws, finally still unbinds and removes it.
+                    guardConn.bindAttempted.set(true);
+                    try {
+                        Shizuku.bindUserService(localGuardArgs, guardConn);
+                        bindDispatched.set(true);
+                    } catch (RuntimeException ignored) { }
+                });
+                if (!postedCompleted || !bindDispatched.get()) {
+                    return (stillActive != null && !stillActive.getAsBoolean())
+                            ? GuardRpcStatus.CANCELLED
+                            : GuardRpcStatus.FAILED;
+                }
+                long connectDeadline = SystemClock.elapsedRealtime() + Math.max(500L, bindTimeoutMs);
+                IBinder binder = null;
+                while (true) {
+                    long seenSeq;
+                    synchronized (guardConn.lock) {
+                        if (guardConn.binder != null) {
+                            binder = guardConn.binder;
+                            break;
+                        }
+                        if (guardConn.disconnected) {
+                            return GuardRpcStatus.FAILED;
+                        }
+                        seenSeq = guardConn.wakeSeq;
+                    }
+                    if (stillActive != null && !stillActive.getAsBoolean()) {
+                        return GuardRpcStatus.CANCELLED;
+                    }
+                    long remaining = connectDeadline - SystemClock.elapsedRealtime();
+                    if (remaining <= 0L) {
+                        return GuardRpcStatus.FAILED;
+                    }
+                    long waitMs = Math.min(100L, remaining);
+                    synchronized (guardConn.lock) {
+                        if (guardConn.binder != null) {
+                            binder = guardConn.binder;
+                            break;
+                        }
+                        if (guardConn.disconnected) {
+                            return GuardRpcStatus.FAILED;
+                        }
+                        if (guardConn.wakeSeq != seenSeq) continue;
+                        guardConn.lock.wait(waitMs);
+                    }
+                }
+                if (binder == null || !binder.pingBinder()) {
+                    return (stillActive != null && !stillActive.getAsBoolean())
+                            ? GuardRpcStatus.CANCELLED
+                            : GuardRpcStatus.FAILED;
+                }
+                ISettingsService helper = ISettingsService.Stub.asInterface(binder);
+                if (writeGate != null && !writeGate.tryEnter()) {
+                    return GuardRpcStatus.CANCELLED;
+                }
+                try {
+                    if (writeGate == null && stillActive != null && !stillActive.getAsBoolean()) {
+                        return GuardRpcStatus.CANCELLED;
+                    }
+                    int result = helper.ensureGmsUnrestricted();
+                    return result == GmsFreezeGuard.HELPER_RESULT_APPLIED
+                            ? GuardRpcStatus.APPLIED
+                            : GuardRpcStatus.ALREADY_PRESENT;
+                } finally {
+                    if (writeGate != null) {
+                        writeGate.exit();
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return GuardRpcStatus.CANCELLED;
+            } catch (RemoteException | RuntimeException e) {
+                android.util.Log.w("FCMGuardMillet", "GMS freeze-guard RPC failed", e);
+                return GuardRpcStatus.FAILED;
+            } finally {
+                guardConn.cancelled.set(true);
+                guardConn.wake();
+                ACTIVE_GUARD_CONN.compareAndSet(guardConn, null);
+                runOnMainSyncUninterruptibly(() -> {
+                    if (guardConn.bindAttempted.getAndSet(false)) {
+                        try {
+                            Shizuku.unbindUserService(localGuardArgs, guardConn, true);
+                        } catch (RuntimeException ignored) { }
+                    }
+                });
+            }
+        }
+    }
+
+    private static boolean runOnMainSync(Runnable task) {
+        CountDownLatch done = new CountDownLatch(1);
+        MAIN.post(() -> {
+            try {
+                task.run();
+            } finally {
+                done.countDown();
+            }
+        });
+        try {
+            return done.await(MAIN_DISPATCH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static void runOnMainSyncUninterruptibly(Runnable task) {
+        CountDownLatch done = new CountDownLatch(1);
+        MAIN.post(() -> {
+            try {
+                task.run();
+            } finally {
+                done.countDown();
+            }
+        });
+        boolean interrupted = false;
+        long deadline = SystemClock.elapsedRealtime() + MAIN_DISPATCH_TIMEOUT_MS;
+        while (true) {
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            if (remaining <= 0L) break;
+            try {
+                if (done.await(remaining, TimeUnit.MILLISECONDS)) break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     public static void addListener(Runnable listener) { LISTENERS.add(listener); }
@@ -153,12 +517,20 @@ public final class ShizukuBridge {
         automaticRebindUsed = false;
         long sid = activeSessionId;
         if (sid != 0L) connect(sid);
+        if (app != null) {
+            GmsFreezeGuard.onShizukuBinderReceived(app);
+        }
         changed();
     }
 
     static void onBinderDead() {
         binderEventGeneration++;
         binderAlive = false;
+        if (requestingGuardPermission) {
+            requestingGuardPermission = false;
+            activeGuardPermissionRequestCode = 0;
+            guardPermissionCallback = null;
+        }
         long sid = activeSessionId;
         if (sid != 0L && grantInFlightSessionId == 0L) {
             endGrantSession(sid);

@@ -33,6 +33,7 @@ public final class GuardTileService extends TileService {
         // Publish the click PendingIntent before starting any diagnostic work.
         render();
         startDiagnostics(this, connectionSurface);
+        GmsFreezeGuard.onProcessActive(this);
     }
     static void startDiagnostics(Context context, Object surface) {
         PushRuntime.start(context);

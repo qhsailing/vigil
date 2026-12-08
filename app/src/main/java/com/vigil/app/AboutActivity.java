@@ -203,7 +203,8 @@ public class AboutActivity extends AppCompatActivity {
                         Build.MANUFACTURER,
                         Build.MODEL,
                         android.os.Process.is64Bit(),
-                        DirectGmsAccess.isReady(this)),
+                        DirectGmsAccess.isReady(this),
+                        GmsFreezeGuard.formatEnvironmentGuardSummary(this)),
                 R.string.about_env_copied));
         ui(R.id.aboutShareRow).setOnClickListener(v -> shareApp());
         ui(R.id.aboutAppInfoRow).setOnClickListener(v -> {

@@ -270,8 +270,15 @@ public class UpdateCheckerTest {
         assertTrue(pixel.contains("Android: 15 (API 35)\nDevice: Google Pixel 8"));
         assertFalse(pixel.contains("HyperOS:"));
         assertFalse(pixel.contains("MIUI:"));
+        assertFalse(pixel.contains("GMS freeze guard:"));
         assertTrue(pixel.contains("Architecture: 32-bit"));
         assertTrue(pixel.contains("Direct diagnostic access: Not granted"));
+
+        String withGuard = UpdateChecker.buildEnvironmentSummary(
+                "3.8.1", 52, "com.vigil.app", "17", 37,
+                new HyperOsVersion.Info("HyperOS", "4.0.5.0.XOCCNXM.D02"),
+                "Xiaomi", "Xiaomi 15", true, true, "On (GMS listed, Shizuku ready, restores=2)");
+        assertTrue(withGuard.contains("Direct diagnostic access: Ready\nGMS freeze guard: On (GMS listed, Shizuku ready, restores=2)"));
     }
 
     private static UpdateChecker.ReleaseClient releaseClient(FakeConnection... responses) {

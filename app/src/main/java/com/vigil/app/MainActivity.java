@@ -35,6 +35,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.color.*;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.snackbar.Snackbar;
 import java.lang.ref.WeakReference;
 import java.text.DateFormat;
@@ -72,6 +73,8 @@ public class MainActivity extends AppCompatActivity {
     AlertDialog activeShizukuMissingDialog;
     AlertDialog activeAdbGrantDialog;
     AlertDialog activeLockHelpDialog;
+    AlertDialog activeGmsGuardConsentDialog;
+    AlertDialog activeGmsGuardShizukuDialog;
     BottomSheetDialog activeAppSheet;
     private String activeSheetPackage;
     private boolean shizukuInstalled;
@@ -98,7 +101,13 @@ public class MainActivity extends AppCompatActivity {
     private float refreshIconRotationDegrees;
     private boolean refreshSpinMoved;
     private boolean reconnectRowVisible;
+    private boolean syncingGmsGuardSwitch;
+    private GmsFreezeGuardUiModel.Evaluation lastGmsGuardEval;
     private final Runnable stalePermissionCheck = ShizukuBridge::clearStalePermissionRequest;
+    private final Runnable staleGuardPermissionCheck = ShizukuBridge::clearStaleGuardPermissionRequest;
+    private final Runnable gmsGuardListener = () -> {
+        if (!isDestroyed()) renderConnection();
+    };
     private final Runnable hideRefreshStatusRunnable = () -> {
         if (isDestroyed()) return;
         hideToolbarRefreshStatusView();
@@ -329,6 +338,20 @@ public class MainActivity extends AppCompatActivity {
         ui(R.id.addTileBtn).setOnClickListener(v -> addTile());
         ui(R.id.shizukuGrantBtn).setOnClickListener(v -> showShizukuGrant());
         ui(R.id.adbGrantBtn).setOnClickListener(v -> showAdbGrantDialog());
+        MaterialSwitch gmsGuardSwitch = ui(R.id.gmsGuardSwitch);
+        gmsGuardSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (!syncingGmsGuardSwitch) {
+                onGmsGuardSwitchToggled(isChecked);
+            }
+        });
+        bindButtonRole(ui(R.id.gmsGuardRowAutostart), v -> openSelfAutostartSettings());
+        bindButtonRole(ui(R.id.gmsGuardRowBattery), v -> openSelfBatterySettings());
+        bindButtonRole(ui(R.id.gmsGuardRowShizuku), v -> handleGmsGuardShizukuAction(false));
+        ui(R.id.gmsGuardRepairBtn).setOnClickListener(v ->
+                GmsFreezeGuard.requestImmediateRepair(this, this::showManualGuardRepairFeedback));
+        ui(R.id.gmsGuardAutostartBtn).setOnClickListener(v -> openSelfAutostartSettings());
+        ui(R.id.gmsGuardBatteryBtn).setOnClickListener(v -> openSelfBatterySettings());
+        ui(R.id.gmsGuardShizukuBtn).setOnClickListener(v -> handleGmsGuardShizukuAction(true));
         RadioGroup appearance = ui(R.id.appearanceGroup);
         appearance.check(ThemeHelper.MODE_DARK.equals(mode) ? R.id.themeDark : ThemeHelper.MODE_LIGHT.equals(mode) ? R.id.themeLight : R.id.themeSystem);
         appearance.setOnCheckedChangeListener((v, id) -> {
@@ -345,6 +368,12 @@ public class MainActivity extends AppCompatActivity {
         handleLaunchActions();
     }
     private void handleLaunchActions() {
+        if (BuildConfig.DEBUG && getIntent().hasExtra(GmsFreezeGuard.EXTRA_DEBUG_SIMULATE_HYPEROS)) {
+            boolean simulate = getIntent().getBooleanExtra(GmsFreezeGuard.EXTRA_DEBUG_SIMULATE_HYPEROS, false);
+            getIntent().removeExtra(GmsFreezeGuard.EXTRA_DEBUG_SIMULATE_HYPEROS);
+            GmsFreezeGuard.setDebugSimulateHyperOs(simulate);
+            renderConnection();
+        }
         if (getIntent().getBooleanExtra("request_recovery", false)) {
             getIntent().removeExtra("request_recovery");
             PushRuntime.check(this, true);
@@ -360,6 +389,7 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onStart() {
         super.onStart();
         PushRuntime.addForeground(this, stateListener);
+        GmsFreezeGuard.addListener(gmsGuardListener);
         DiagnosticPreferences.prefs(this).registerOnSharedPreferenceChangeListener(tileSettingsListener);
         registerShizukuPackageReceiver();
         renderTileSettings();
@@ -367,6 +397,7 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onStop() {
         unregisterShizukuPackageReceiver();
         DiagnosticPreferences.prefs(this).unregisterOnSharedPreferenceChangeListener(tileSettingsListener);
+        GmsFreezeGuard.removeListener(gmsGuardListener);
         PushRuntime.remove(stateListener);
         if (!isChangingConfigurations() && !grantingDiagnosticAccess && !ShizukuBridge.isRequestingPermission()) {
             dismissShizukuConsentDialog();
@@ -409,9 +440,14 @@ public class MainActivity extends AppCompatActivity {
             ShizukuBridge.connect(ownedGrantSessionId);
         }
         shizukuInstalled = ShizukuBridge.isInstalled(this);
+        GmsFreezeGuard.onProcessActive(this);
         if (ShizukuBridge.isRequestingPermission()) {
             connectionHandler.removeCallbacks(stalePermissionCheck);
             connectionHandler.postDelayed(stalePermissionCheck, 1500L);
+        }
+        if (ShizukuBridge.isRequestingGuardPermission()) {
+            connectionHandler.removeCallbacks(staleGuardPermissionCheck);
+            connectionHandler.postDelayed(staleGuardPermissionCheck, 1500L);
         }
         updateConnectionRefresh();
         renderConnection();
@@ -420,6 +456,7 @@ public class MainActivity extends AppCompatActivity {
         resumed = false;
         if (tileFeedbackActivity.get() == this) tileFeedbackActivity.clear();
         connectionHandler.removeCallbacks(stalePermissionCheck);
+        connectionHandler.removeCallbacks(staleGuardPermissionCheck);
         clearToolbarRefreshUiState();
         updateConnectionRefresh();
         super.onPause();
@@ -454,6 +491,16 @@ public class MainActivity extends AppCompatActivity {
             activeLockHelpDialog.dismiss();
             activeLockHelpDialog = null;
         }
+        if (activeGmsGuardConsentDialog != null) {
+            activeGmsGuardConsentDialog.setOnDismissListener(null);
+            activeGmsGuardConsentDialog.dismiss();
+            activeGmsGuardConsentDialog = null;
+        }
+        if (activeGmsGuardShizukuDialog != null) {
+            activeGmsGuardShizukuDialog.setOnDismissListener(null);
+            activeGmsGuardShizukuDialog.dismiss();
+            activeGmsGuardShizukuDialog = null;
+        }
         dismissEnvInfoDialog();
         if (activeAppSheet != null) {
             activeAppSheet.setOnDismissListener(null);
@@ -464,7 +511,9 @@ public class MainActivity extends AppCompatActivity {
         finishShizukuSetup();
         clearToolbarRefreshUiState();
         connectionHandler.removeCallbacks(stalePermissionCheck);
+        connectionHandler.removeCallbacks(staleGuardPermissionCheck);
         EnhancedRuntime.stopRefreshing(connectionSurface);
+        GmsFreezeGuard.removeListener(gmsGuardListener);
         PushRuntime.remove(stateListener); worker.shutdownNow(); super.onDestroy();
     }
     private void openShizuku() {
@@ -744,6 +793,7 @@ public class MainActivity extends AppCompatActivity {
         lastEnvPolicyRevision = snapshot.revision();
         EnhancedStatus.Snapshot enhanced = EnhancedRuntime.snapshot(this);
         renderEnhanced(enhanced);
+        renderGmsGuardSettings(snapshot.appPolicy().whitelist());
         maybeCompleteManualToolbarRefresh(snapshot, probe, enhanced);
         continuePendingShizukuGrant();
     }
@@ -868,6 +918,12 @@ public class MainActivity extends AppCompatActivity {
                 : R.string.env_deep_doze_info_dialog_body;
     }
 
+    private int gmsFreezerDialogBodyRes() {
+        return GmsFreezeGuard.isEnabled(this)
+                ? R.string.env_gms_freezer_dialog_body_guard_on
+                : R.string.env_gms_freezer_dialog_body;
+    }
+
     private boolean isEnvDialogActionStillValid(EnvironmentUiModel.ActionKind kind) {
         if (lastEnvEval == null) return false;
         if (!envAccessChecker.getAsBoolean()) {
@@ -885,7 +941,8 @@ public class MainActivity extends AppCompatActivity {
                     PushRuntime.isDiagnosticsBusy());
         }
         if (kind == EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG) {
-            return eval.keepAliveAction() == kind;
+            return eval.keepAliveAction() == kind
+                    && activeEnvDialogBodyRes == gmsFreezerDialogBodyRes();
         }
         if (kind == EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG) {
             return eval.deepDozeAction() == kind
@@ -912,18 +969,22 @@ public class MainActivity extends AppCompatActivity {
             case OPEN_GMS_BATTERY_SETTINGS:
                 if (!HyperOsSettings.openGmsBatterySettings(this)) message(getString(R.string.page_missing));
                 break;
-            case SHOW_GMS_FREEZER_DIALOG:
+            case SHOW_GMS_FREEZER_DIALOG: {
+                boolean offerFreezeGuard = GmsFreezeGuard.isHyperOsDevice() && !GmsFreezeGuard.isEnabled(this);
                 showEnvInfoDialog(
                         EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG,
                         R.string.env_gms_freezer_dialog_title,
-                        R.string.env_gms_freezer_dialog_body,
+                        gmsFreezerDialogBodyRes(),
                         R.string.env_action_gms_battery,
                         () -> {
                             if (!HyperOsSettings.openGmsBatterySettings(this)) {
                                 message(getString(R.string.page_missing));
                             }
-                        });
+                        },
+                        offerFreezeGuard ? R.string.env_action_open_gms_guard : 0,
+                        offerFreezeGuard ? this::openGmsGuardSettingsCard : null);
                 break;
+            }
             case OPEN_SETTINGS_TAB:
                 selectTab(R.id.nav_settings);
                 scrollTabToTop(R.id.nav_settings);
@@ -953,11 +1014,22 @@ public class MainActivity extends AppCompatActivity {
             int bodyRes,
             int positiveRes,
             Runnable positiveAction) {
+        showEnvInfoDialog(kind, titleRes, bodyRes, positiveRes, positiveAction, 0, null);
+    }
+
+    private void showEnvInfoDialog(
+            EnvironmentUiModel.ActionKind kind,
+            int titleRes,
+            int bodyRes,
+            int positiveRes,
+            Runnable positiveAction,
+            int neutralRes,
+            Runnable neutralAction) {
         if (isFinishing() || isDestroyed()) return;
         dismissEnvInfoDialog();
         final long dialogGeneration = ++activeEnvDialogGeneration;
         final AlertDialog[] dialogRef = new AlertDialog[1];
-        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
                 .setTitle(titleRes)
                 .setMessage(bodyRes)
                 .setPositiveButton(positiveRes, (d, which) -> {
@@ -970,8 +1042,20 @@ public class MainActivity extends AppCompatActivity {
                     }
                     positiveAction.run();
                 })
-                .setNegativeButton(R.string.about_close_action, null)
-                .create();
+                .setNegativeButton(R.string.about_close_action, null);
+        if (neutralRes != 0 && neutralAction != null) {
+            builder.setNeutralButton(neutralRes, (d, which) -> {
+                if (isFinishing() || isDestroyed()
+                        || activeEnvDialogGeneration != dialogGeneration
+                        || activeEnvInfoDialog != dialogRef[0]
+                        || activeEnvDialogAction != kind
+                        || !isEnvDialogActionStillValid(kind)) {
+                    return;
+                }
+                neutralAction.run();
+            });
+        }
+        AlertDialog dialog = builder.create();
         dialogRef[0] = dialog;
         dialog.setOnDismissListener(d -> {
             if (activeEnvInfoDialog == dialog) {
@@ -1017,7 +1101,8 @@ public class MainActivity extends AppCompatActivity {
         lastGmsPackageInstalled = HyperOsSettings.isPackageInstalled(this, SystemPushPolicy.GMS_PACKAGE);
 
         if (activeEnvDialogAction == EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG
-                && eval.keepAliveAction() != EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG) {
+                && (eval.keepAliveAction() != EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG
+                        || activeEnvDialogBodyRes != gmsFreezerDialogBodyRes())) {
             dismissEnvInfoDialog();
         } else if (activeEnvDialogAction == EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG
                 && (eval.deepDozeAction() != EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG
@@ -1278,26 +1363,39 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String formatKeepAliveDetail(EnvironmentUiModel.KeepAliveDetail detail, SystemPushPolicy policy) {
+        String base;
         switch (detail) {
-            case OK_FULL: return getString(R.string.env_gms_keepalive_ok_full);
-            case OK_DOZE: return getString(R.string.env_gms_keepalive_ok_doze);
-            case UNGRANTED_DOZE_OK: return getString(R.string.env_gms_keepalive_ungranted);
-            case DOZE_ONLY: return getString(R.string.gms_doze_restricted_anomaly);
+            case OK_FULL: base = getString(R.string.env_gms_keepalive_ok_full); break;
+            case OK_DOZE: base = getString(R.string.env_gms_keepalive_ok_doze); break;
+            case UNGRANTED_DOZE_OK: base = getString(R.string.env_gms_keepalive_ungranted); break;
+            case DOZE_ONLY: base = getString(R.string.gms_doze_restricted_anomaly); break;
             case FREEZER_ONLY:
-                return getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+                base = getString(R.string.env_gms_keepalive_ok_doze) + "\n"
                         + formatFreezerAnomaly(policy.gmsFreezer());
+                break;
             case DOZE_AND_FREEZER:
-                return getString(R.string.gms_doze_restricted_anomaly) + "\n"
+                base = getString(R.string.gms_doze_restricted_anomaly) + "\n"
                         + formatFreezerAnomaly(policy.gmsFreezer());
+                break;
             case UNKNOWN_DOZE_AND_FREEZER:
-                return getString(R.string.env_gms_keepalive_doze_unknown) + "\n"
+                base = getString(R.string.env_gms_keepalive_doze_unknown) + "\n"
                         + formatFreezerAnomaly(policy.gmsFreezer());
+                break;
             case HIDDEN: return "";
             case CHECKING: return getString(R.string.checking);
             case UNKNOWN:
             default:
-                return getString(R.string.unknown_state);
+                base = getString(R.string.unknown_state);
+                break;
         }
+        String whitelistRaw = PushRuntime.policySnapshot.appPolicy().whitelist();
+        if (whitelistRaw == null) {
+            whitelistRaw = SettingsGuard.read(this);
+        }
+        if (GmsFreezeGuard.isActivelyProtecting(this, whitelistRaw)) {
+            return base + "\n" + getString(R.string.env_gms_keepalive_guard_active);
+        }
+        return base;
     }
 
     private String formatDeepDozeDetail(EnvironmentUiModel.DeepDozeDetail detail, SystemPushPolicy policy) {
@@ -2046,6 +2144,392 @@ public class MainActivity extends AppCompatActivity {
         locked.setText(getString(R.string.recents_lock_label,
                 flag(row.lockedInRecents, R.string.recents_locked, R.string.recents_not_locked)));
         locked.setTextColor(titleColor);
+    }
+
+    private void bindButtonRole(View row, View.OnClickListener listener) {
+        row.setOnClickListener(listener);
+        ViewCompat.setAccessibilityDelegate(row, new AccessibilityDelegateCompat() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfoCompat info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(Button.class.getName());
+            }
+        });
+    }
+
+    private void openGmsGuardSettingsCard() {
+        selectTab(R.id.nav_settings);
+        NestedScrollView scroll = ui(R.id.settingsScroll);
+        View card = ui(R.id.gmsGuardCard);
+        if (scroll == null || card == null) return;
+        Runnable scrollIntoView = () -> {
+            if (!isFinishing() && !isDestroyed() && card.isShown() && card.getHeight() > 0) {
+                card.requestRectangleOnScreen(
+                        new android.graphics.Rect(0, 0, card.getWidth(), card.getHeight()), false);
+            }
+        };
+        if (card.getHeight() > 0) {
+            scroll.post(scrollIntoView);
+        } else {
+            card.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override public void onGlobalLayout() {
+                    if (card.getViewTreeObserver().isAlive()) {
+                        card.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                    }
+                    scroll.post(scrollIntoView);
+                }
+            });
+        }
+    }
+
+    private void showManualGuardRepairFeedback(GmsFreezeGuard.Outcome outcome) {
+        if (isFinishing() || isDestroyed() || outcome == null || outcome == GmsFreezeGuard.Outcome.NONE) return;
+        if (outcome == GmsFreezeGuard.Outcome.RESTORED) {
+            message(getString(R.string.gms_guard_repair_done));
+        } else if (outcome == GmsFreezeGuard.Outcome.ALREADY_LISTED) {
+            message(getString(R.string.gms_guard_repair_already_listed));
+        } else {
+            message(getString(R.string.gms_guard_repair_failed));
+        }
+    }
+
+    private void onGmsGuardSwitchToggled(boolean isChecked) {
+        if (!isChecked) {
+            GmsFreezeGuard.setEnabled(this, false);
+            renderConnection();
+            return;
+        }
+        if (!GmsFreezeGuard.isHyperOsDevice() || !GmsFreezeGuard.isGmsAvailable(this)) {
+            renderConnection();
+            return;
+        }
+        if (!DiagnosticPreferences.isGmsGuardConsented(this)) {
+            MaterialSwitch sw = ui(R.id.gmsGuardSwitch);
+            if (sw != null) {
+                syncingGmsGuardSwitch = true;
+                try {
+                    sw.setChecked(false);
+                } finally {
+                    syncingGmsGuardSwitch = false;
+                }
+            }
+            showGmsGuardConsentDialog();
+            return;
+        }
+        enableGmsGuardAfterConsent();
+    }
+
+    private void showGmsGuardConsentDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        if (activeGmsGuardConsentDialog != null && activeGmsGuardConsentDialog.isShowing()) {
+            return;
+        }
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.gms_guard_consent_title)
+                .setMessage(R.string.gms_guard_consent_body)
+                .setPositiveButton(R.string.gms_guard_consent_confirm, (d, which) -> {
+                    DiagnosticPreferences.setGmsGuardConsented(this, true);
+                    enableGmsGuardAfterConsent();
+                })
+                .setNegativeButton(R.string.cancel_action, (d, which) -> renderConnection())
+                .setOnCancelListener(d -> renderConnection())
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (activeGmsGuardConsentDialog == dialog) {
+                activeGmsGuardConsentDialog = null;
+            }
+        });
+        activeGmsGuardConsentDialog = dialog;
+        dialog.show();
+    }
+
+    private void enableGmsGuardAfterConsent() {
+        GmsFreezeGuard.setEnabled(this, true);
+        if (ShizukuBridge.isRunning() && !ShizukuBridge.isAuthorized()) {
+            ShizukuBridge.requestGuardPermission(result -> {
+                if (!isDestroyed()) {
+                    if (result == PackageManager.PERMISSION_GRANTED) {
+                        GmsFreezeGuard.requestImmediateRepair(this);
+                    }
+                    renderConnection();
+                }
+            });
+        }
+        renderConnection();
+    }
+
+    private void openSelfAutostartSettings() {
+        if (!HyperOsSettings.openApplicationSettings(this, getPackageName())) {
+            message(getString(R.string.page_missing));
+        }
+    }
+
+    private void openSelfBatterySettings() {
+        if (!HyperOsSettings.openBatterySettings(this, getPackageName())) {
+            message(getString(R.string.page_missing));
+        }
+    }
+
+    private void handleGmsGuardShizukuAction(boolean directDownloadWhenMissing) {
+        GmsFreezeGuardUiModel.Evaluation eval = lastGmsGuardEval;
+        if (eval == null) return;
+        switch (eval.shizukuDetail()) {
+            case NEEDS_AUTH:
+                if (!ShizukuBridge.requestGuardPermission(result -> {
+                    if (!isDestroyed()) {
+                        if (result == PackageManager.PERMISSION_GRANTED) {
+                            GmsFreezeGuard.requestImmediateRepair(this);
+                        }
+                        renderConnection();
+                    }
+                })) {
+                    openShizukuForGuard();
+                }
+                break;
+            case NOT_RUNNING:
+                openShizukuForGuard();
+                break;
+            case NOT_INSTALLED:
+                if (directDownloadWhenMissing) openShizukuDownloadPage();
+                else showShizukuRequiredForGuardDialog();
+                break;
+            case READY:
+            default:
+                openShizukuForGuard();
+                break;
+        }
+    }
+
+    private void openShizukuForGuard() {
+        boolean wasInstalled = shizukuInstalled;
+        shizukuInstalled = ShizukuBridge.isInstalled(this);
+        if (!shizukuInstalled) {
+            if (wasInstalled) renderConnection();
+            showShizukuRequiredForGuardDialog();
+            return;
+        }
+        if (!wasInstalled) renderConnection();
+        try {
+            Intent intent = getPackageManager().getLaunchIntentForPackage(ShizukuBridge.MANAGER_PACKAGE);
+            if (intent != null) {
+                startActivity(intent);
+                return;
+            }
+        } catch (RuntimeException ignored) { }
+        message(getString(R.string.shizuku_open_failed));
+    }
+
+    private void showShizukuRequiredForGuardDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        if (activeGmsGuardShizukuDialog != null && activeGmsGuardShizukuDialog.isShowing()) {
+            activeGmsGuardShizukuDialog.dismiss();
+        }
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.shizuku_not_installed_title)
+                .setMessage(R.string.gms_guard_shizuku_missing_message)
+                .setPositiveButton(R.string.shizuku_get_action, (d, which) -> openShizukuDownloadPage())
+                .setNegativeButton(R.string.about_close_action, null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (activeGmsGuardShizukuDialog == dialog) {
+                activeGmsGuardShizukuDialog = null;
+            }
+        });
+        activeGmsGuardShizukuDialog = dialog;
+        dialog.show();
+    }
+
+    private int guardToneDotColor(View anchor, GmsFreezeGuardUiModel.Tone tone) {
+        if (tone == GmsFreezeGuardUiModel.Tone.OK) return statusOkColor();
+        if (tone == GmsFreezeGuardUiModel.Tone.ADVISORY) {
+            return MaterialColors.getColor(anchor, androidx.appcompat.R.attr.colorPrimary);
+        }
+        if (tone == GmsFreezeGuardUiModel.Tone.ANOMALY) {
+            return MaterialColors.getColor(anchor, androidx.appcompat.R.attr.colorError);
+        }
+        return MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorOutline);
+    }
+
+    private void renderGmsGuardSettings(String whitelistRaw) {
+        MaterialSwitch sw = ui(R.id.gmsGuardSwitch);
+        TextView statusView = ui(R.id.gmsGuardStatusText);
+        View divider = ui(R.id.gmsGuardDivider);
+        View prereqContainer = ui(R.id.gmsGuardPrereqContainer);
+        if (sw == null || statusView == null || divider == null || prereqContainer == null) return;
+
+        boolean romSupported = GmsFreezeGuard.isHyperOsDevice();
+        boolean gmsAvailable = GmsFreezeGuard.isGmsAvailable(this);
+        boolean enabled = GmsFreezeGuard.isEnabled(this);
+        String effectiveWhitelist = whitelistRaw != null ? whitelistRaw : SettingsGuard.read(this);
+        boolean gmsListed = PackageList.containsPackage(effectiveWhitelist, SystemPushPolicy.GMS_PACKAGE);
+        boolean repairInFlight = GmsFreezeGuard.isRepairInFlight();
+        boolean backoffActive = GmsFreezeGuard.isBackoffActive(this, SystemClock.elapsedRealtime());
+        GmsFreezeGuard.Outcome lastOutcome = GmsFreezeGuard.lastOutcome(this);
+        int restoreCount = DiagnosticPreferences.gmsGuardRestoreCount(this);
+        long lastRestoreAt = DiagnosticPreferences.gmsGuardLastRestoreAt(this);
+
+        AutostartStatusReader.Status selfAutostart = AutostartStatusReader.check(
+                this, getPackageName(), android.os.Process.myUid());
+        PowerManager pm = getSystemService(PowerManager.class);
+        boolean selfIgnoresDoze = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        Boolean selfInMilletList = effectiveWhitelist == null
+                ? null
+                : PackageList.containsPackage(effectiveWhitelist, getPackageName());
+        boolean shizukuRunning = ShizukuBridge.isRunning();
+        boolean shizukuAuthorized = ShizukuBridge.isAuthorized();
+        boolean hasShizuku = shizukuInstalled || shizukuRunning || ShizukuBridge.isBinderAlive();
+
+        if (hasShizuku && activeGmsGuardShizukuDialog != null && activeGmsGuardShizukuDialog.isShowing()) {
+            activeGmsGuardShizukuDialog.dismiss();
+        }
+
+        GmsFreezeGuardUiModel.Evaluation eval = GmsFreezeGuardUiModel.evaluate(new GmsFreezeGuardUiModel.Input(
+                romSupported,
+                gmsAvailable,
+                enabled,
+                gmsListed,
+                repairInFlight,
+                backoffActive,
+                lastOutcome,
+                restoreCount,
+                lastRestoreAt,
+                selfAutostart,
+                selfIgnoresDoze,
+                selfInMilletList,
+                hasShizuku,
+                shizukuRunning,
+                shizukuAuthorized));
+        lastGmsGuardEval = eval;
+
+        syncingGmsGuardSwitch = true;
+        try {
+            sw.setChecked(eval.switchChecked());
+            sw.setEnabled(eval.switchEnabled());
+        } finally {
+            syncingGmsGuardSwitch = false;
+        }
+
+        String statusText = formatGmsGuardStatus(eval.statusKind());
+        if (eval.showRestoreStats()) {
+            statusText = statusText + "\n" + getString(R.string.gms_guard_restore_stats, restoreCount, time(lastRestoreAt));
+        }
+        statusView.setText(statusText);
+
+        boolean showPrereqs = eval.prereqVisible();
+        divider.setVisibility(showPrereqs ? View.VISIBLE : View.GONE);
+        prereqContainer.setVisibility(showPrereqs ? View.VISIBLE : View.GONE);
+        if (!showPrereqs) return;
+
+        int emphasisColor = MaterialColors.getColor(statusView, com.google.android.material.R.attr.colorOnSurface);
+        int bodyColor = MaterialColors.getColor(statusView, com.google.android.material.R.attr.colorOnSurfaceVariant);
+
+        bindGuardPrereqRow(
+                ui(R.id.gmsGuardAutostartDot),
+                ui(R.id.gmsGuardAutostartStatus),
+                eval.autostartTone(),
+                formatAutostartPrereq(eval.autostartDetail()),
+                emphasisColor,
+                bodyColor);
+        bindGuardPrereqRow(
+                ui(R.id.gmsGuardBatteryDot),
+                ui(R.id.gmsGuardBatteryStatus),
+                eval.batteryTone(),
+                formatBatteryPrereq(eval.batteryDetail()),
+                emphasisColor,
+                bodyColor);
+        bindGuardPrereqRow(
+                ui(R.id.gmsGuardShizukuDot),
+                ui(R.id.gmsGuardShizukuStatus),
+                eval.shizukuTone(),
+                formatShizukuPrereq(eval.shizukuDetail()),
+                emphasisColor,
+                bodyColor);
+
+        View actionsRow = ui(R.id.gmsGuardActionsRow);
+        MaterialButton repairBtn = ui(R.id.gmsGuardRepairBtn);
+        MaterialButton autostartBtn = ui(R.id.gmsGuardAutostartBtn);
+        MaterialButton batteryBtn = ui(R.id.gmsGuardBatteryBtn);
+        MaterialButton shizukuBtn = ui(R.id.gmsGuardShizukuBtn);
+
+        repairBtn.setVisibility(eval.showRepairAction() ? View.VISIBLE : View.GONE);
+        autostartBtn.setVisibility(eval.showAutostartAction() ? View.VISIBLE : View.GONE);
+        batteryBtn.setVisibility(eval.showBatteryAction() ? View.VISIBLE : View.GONE);
+        if (eval.showShizukuAction()) {
+            int labelRes = eval.shizukuDetail() == GmsFreezeGuardUiModel.ShizukuDetail.NEEDS_AUTH
+                    ? R.string.gms_guard_action_authorize_shizuku
+                    : eval.shizukuDetail() == GmsFreezeGuardUiModel.ShizukuDetail.NOT_RUNNING
+                            ? R.string.gms_guard_action_open_shizuku
+                            : R.string.shizuku_get_action;
+            shizukuBtn.setText(labelRes);
+            shizukuBtn.setVisibility(View.VISIBLE);
+        } else {
+            shizukuBtn.setVisibility(View.GONE);
+        }
+        actionsRow.setVisibility(eval.hasAnyAction() ? View.VISIBLE : View.GONE);
+    }
+
+    private void bindGuardPrereqRow(
+            View dot,
+            TextView statusView,
+            GmsFreezeGuardUiModel.Tone tone,
+            String text,
+            int emphasisColor,
+            int bodyColor) {
+        dot.setBackgroundTintList(ColorStateList.valueOf(guardToneDotColor(statusView, tone)));
+        statusView.setText(text);
+        statusView.setTextColor(tone == GmsFreezeGuardUiModel.Tone.ANOMALY ? emphasisColor : bodyColor);
+    }
+
+    private String formatGmsGuardStatus(GmsFreezeGuardUiModel.StatusKind kind) {
+        switch (kind) {
+            case UNSUPPORTED_ROM: return getString(R.string.gms_guard_unsupported);
+            case GMS_UNAVAILABLE: return getString(R.string.gms_guard_gms_unavailable);
+            case DISABLED_LISTED: return getString(R.string.gms_guard_off_listed);
+            case DISABLED_UNLISTED: return getString(R.string.gms_guard_off_unlisted);
+            case REPAIRING: return getString(R.string.gms_guard_repairing);
+            case ACTIVE_PROTECTED: return getString(R.string.gms_guard_active_ok);
+            case ACTIVE_PROTECTED_PREREQ_RISK: return getString(R.string.gms_guard_active_prereq_risk);
+            case ACTIVE_NEEDS_SHIZUKU_INSTALL: return getString(R.string.gms_guard_active_needs_shizuku_install);
+            case ACTIVE_NEEDS_SHIZUKU_START: return getString(R.string.gms_guard_active_needs_shizuku_start);
+            case ACTIVE_NEEDS_SHIZUKU_AUTH: return getString(R.string.gms_guard_active_needs_shizuku_auth);
+            case ACTIVE_BACKOFF_DEFERRED: return getString(R.string.gms_guard_active_backoff);
+            case ACTIVE_WRITE_FAILED: return getString(R.string.gms_guard_active_write_failed);
+            case ACTIVE_UNLISTED_PENDING:
+            default:
+                return getString(R.string.gms_guard_active_pending);
+        }
+    }
+
+    private String formatAutostartPrereq(GmsFreezeGuardUiModel.AutostartDetail detail) {
+        switch (detail) {
+            case ENABLED: return getString(R.string.gms_guard_prereq_autostart_ok);
+            case DISABLED: return getString(R.string.gms_guard_prereq_autostart_off);
+            case PARTIAL: return getString(R.string.gms_guard_prereq_autostart_partial);
+            case UNKNOWN:
+            default:
+                return getString(R.string.gms_guard_prereq_autostart_unknown);
+        }
+    }
+
+    private String formatBatteryPrereq(GmsFreezeGuardUiModel.BatteryDetail detail) {
+        switch (detail) {
+            case UNRESTRICTED: return getString(R.string.gms_guard_prereq_battery_ok);
+            case DOZE_ONLY_NOT_IN_LIST: return getString(R.string.gms_guard_prereq_battery_doze_only);
+            case NOT_EXEMPT:
+            default:
+                return getString(R.string.gms_guard_prereq_battery_not_exempt);
+        }
+    }
+
+    private String formatShizukuPrereq(GmsFreezeGuardUiModel.ShizukuDetail detail) {
+        switch (detail) {
+            case READY: return getString(R.string.gms_guard_prereq_shizuku_ready);
+            case NEEDS_AUTH: return getString(R.string.gms_guard_prereq_shizuku_needs_auth);
+            case NOT_RUNNING: return getString(R.string.gms_guard_prereq_shizuku_not_running);
+            case NOT_INSTALLED:
+            default:
+                return getString(R.string.gms_guard_prereq_shizuku_not_installed);
+        }
     }
 
     private void renderTileSettings() {

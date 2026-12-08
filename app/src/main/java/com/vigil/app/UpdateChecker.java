@@ -460,6 +460,14 @@ final class UpdateChecker {
     static String buildEnvironmentSummary(String versionName, int versionCode, String packageName,
             String androidRelease, int sdkInt, HyperOsVersion.Info osInfo,
             String manufacturer, String model, boolean is64Bit, boolean directAccessReady) {
+        return buildEnvironmentSummary(versionName, versionCode, packageName,
+                androidRelease, sdkInt, osInfo, manufacturer, model, is64Bit, directAccessReady, null);
+    }
+
+    static String buildEnvironmentSummary(String versionName, int versionCode, String packageName,
+            String androidRelease, int sdkInt, HyperOsVersion.Info osInfo,
+            String manufacturer, String model, boolean is64Bit, boolean directAccessReady,
+            String gmsFreezeGuardSummary) {
         String safeVersion = nonEmptyOrFallback(versionName, "unknown");
         String safePackage = nonEmptyOrFallback(packageName, "com.vigil.app");
         String safeAndroid = nonEmptyOrFallback(androidRelease, "unknown");
@@ -477,6 +485,9 @@ final class UpdateChecker {
         summary.append("Device: ").append(device).append('\n')
                 .append("Architecture: ").append(is64Bit ? "64-bit" : "32-bit").append('\n')
                 .append("Direct diagnostic access: ").append(directAccessReady ? "Ready" : "Not granted");
+        if (gmsFreezeGuardSummary != null && !gmsFreezeGuardSummary.trim().isEmpty()) {
+            summary.append('\n').append("GMS freeze guard: ").append(gmsFreezeGuardSummary.trim());
+        }
         return summary.toString();
     }
 

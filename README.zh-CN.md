@@ -1,11 +1,11 @@
 <div align="center">
   <img src="docs/assets/vigil-logo.svg" width="96" height="96" alt="Vigil 图标" />
   <h1>Vigil</h1>
-  <p><strong>免 Root、零后台的 HyperOS 推送体检工具 — 下拉快捷磁贴随时查看 FCM 状态，快速定位通知延迟并直达对应系统设置。</strong></p>
+  <p><strong>免 Root、默认零后台的 HyperOS 推送体检工具 — 下拉快捷磁贴随时查看 FCM 状态，快速定位通知延迟并直达对应系统设置。</strong></p>
   <p>
     <a href="https://github.com/qhsailing/vigil/releases/latest"><img src="https://img.shields.io/github/v/release/qhsailing/vigil?style=flat-square&label=Release" alt="最新版本" /></a>
     <img src="https://img.shields.io/badge/Root-Not%20Required-2E7D32?style=flat-square" alt="无需 Root" />
-    <img src="https://img.shields.io/badge/Background-Zero-00695C?style=flat-square" alt="零后台常驻" />
+    <img src="https://img.shields.io/badge/Foreground%20Services-Zero-00695C?style=flat-square" alt="零前台服务" />
     <img src="https://img.shields.io/badge/Android-13%2B-3DDC84?style=flat-square" alt="Android 13+" />
     <a href="LICENSE"><img src="https://img.shields.io/github/license/qhsailing/vigil?style=flat-square" alt="MIT 许可协议" /></a>
   </p>
@@ -24,9 +24,9 @@
 
 Vigil 面向日常使用的免 Root HyperOS 设备，无需解锁 Bootloader、无需常驻后台，也不必长期保留调试开关，即可清晰排查推送连接与后台限制：
 
-- **免 Root、锁 BL 友好**：不写入系统私有白名单或省电策略，基础体检与系统设置直达装上即用。
-- **授完即关，不留调试开关**：通过 Shizuku 或电脑 ADB 完成一次[诊断授权](docs/DIRECT_DIAGNOSTIC_ACCESS.md)后，即可停用 Shizuku 并彻底关闭无线调试与开发者选项。
-- **零常驻后台**：无前台服务、无常驻通知、无后台轮询与唤醒锁；仅在界面或磁贴可见时按需刷新，进程自然存活期间网络切换可按需复查一次。
+- **免 Root、锁 BL 友好**：默认严格只读，基础体检与系统设置直达装上即用；HyperOS 设备也可按需在设置中开启可选的 **「Play 服务防冻结守护」**，借助 Shizuku 自动将 `com.google.android.gms` 保持在省电无限制名单中。
+- **诊断授完即关，守护按需开启**：通过 Shizuku 或电脑 ADB 完成一次[诊断授权](docs/DIRECT_DIAGNOSTIC_ACCESS.md)后，即可停用 Shizuku 并彻底关闭调试开关（仅当主动开启可选的「Play 服务防冻结守护」时，才需保持 Shizuku 可用以在名单被系统重置时自动补回）。
+- **零常驻后台**：无前台服务、无常驻通知、无后台轮询与唤醒锁；仅在界面或磁贴可见时按需刷新，可选的防冻结守护也仅通过 Android 系统 `JobScheduler` 内容触发在 `MILLET_NO_RESTRICT_APP` 变更时短暂唤醒。
 - **快捷磁贴与长按直达**：下拉控制中心即可查看实时 FCM 状态并按需尝试重连；长按桌面图标点选 **「FCM 诊断」** 可免授权尝试打开系统诊断页。
 - **逐应用体检与设置直达**：集中检查自启动、通知权限、省电无限制名单、电池优化与任务锁定，存在待检查项的应用自动置顶，点开即可直达该应用的系统设置页。
 
@@ -36,7 +36,7 @@ Vigil 面向日常使用的免 Root HyperOS 设备，无需解锁 Bootloader、�
 
 - **连接**：顶部展示实时 FCM 连接状态、持续在线时长与近 24 小时统计；中部 **「运行环境」** 汇总网络、Play 服务、自动同步与休眠/冻结策略；底部提供 **「关注应用」** 入口。
 - **应用**：自由选择关注应用，集中查看推送与后台设置状态，点开卡片即可直达该应用的各项系统设置。
-- **设置与关于**：支持通过 Shizuku 或电脑 ADB 一次性授权、一键添加快捷磁贴、切换外观主题，以及应用内签名校验更新。
+- **设置与关于**：支持通过 Shizuku 或电脑 ADB 一次性授权、可选的 HyperOS **「Play 服务防冻结守护」**、一键添加快捷磁贴、切换外观主题，以及应用内签名校验更新。
 
 | 连接 | 应用 | 设置 |
 | :---: | :---: | :---: |
@@ -66,6 +66,7 @@ Vigil 面向日常使用的免 Root HyperOS 设备，无需解锁 Bootloader、�
 | --- | --- |
 | **装上即用（无需授权）** | 关注应用体检（自启动、通知权限、省电无限制名单、Android 电池优化豁免、运行状态、常规权限可读取的后台任务锁定）、基础运行环境检查（推送网络、Play 服务启用与电池豁免、系统自动同步）、各应用系统设置直达，以及 **「打开 FCM 诊断」** 与桌面长按 **「FCM 诊断」** |
 | **完成一次性诊断授权后** | 在以上基础上额外解锁：自动读取实时 **FCM 连接状态**（`已连接` / `已断开`）、**持续在线**与 **近 24 小时统计**（当 Play 服务输出可解析数据时显示）、前台 **近 24 小时后台冻结** 与 **系统深度休眠** 检查、快捷磁贴实时状态刷新，以及部分受限机型上的后台任务锁定回退读取 |
+| **可选：Play 服务防冻结守护（HyperOS / MIUI · 需 Shizuku）** | 默认关闭。在 **「设置」** 主动开启后，基于 `JobScheduler` 内容触发（无前台服务与轮询）在系统重置 `MILLET_NO_RESTRICT_APP` 时通过已授权的 Shizuku 仅补回 `com.google.android.gms`（需为 Vigil 开启自启动并保持 Shizuku 运行） |
 
 <a id="一次性诊断授权"></a>
 
@@ -128,7 +129,7 @@ Vigil 面向日常使用的免 Root HyperOS 设备，无需解锁 Bootloader、�
 
 - **先看顶部「近 24 小时统计」**：HyperOS 息屏待机时会周期性触发后台冻结；若顶部的 `断连次数` 很少、`推送最长延迟` 较短，短暂冻结通常不影响收信，无需焦虑。
 - **为什么找不到 Play 服务的「无限制」开关**：部分 HyperOS 固件（如部分国行 HyperOS 4 版本）将 Google Play 服务作为特权系统组件托管，电量详情页并未提供「省电策略 / 无限制」选项，看不到属正常现象。只需确认「运行环境」未提示 Play 服务未豁免 Android 电池优化即可（若你的系统提供了该开关，设为「无限制」）。
-- **关于 `冻结时暂停网络` 与免 Root 边界**：该标记表示在 Play 服务冻结记录中观测到了网络冻结标记（不能单独证明某条具体 FCM 套接字被切断；若部分 ROM 日志不含时间戳，计数会回退为当前日志中的未注明时间记录）。免 Root 设备缺乏通用、持久的系统开关来彻底关闭底层冻结；若频繁断连叠加多次长冻结，请结合第 3 条与 [后台冻结与推送延迟排查指南](docs/PUSH_TROUBLESHOOTING.md) 优化代理与应用配置。
+- **关于 `冻结时暂停网络` 与可选防冻结守护**：该标记表示在 Play 服务冻结记录中观测到了网络冻结标记（不能单独证明某条具体 FCM 套接字被切断；若部分 ROM 日志不含时间戳，计数会回退为当前日志中的未注明时间记录）。在部分 HyperOS / MIUI 版本上，安装/更新/卸载应用或调整省电策略时 PowerKeeper 可能会重置 `MILLET_NO_RESTRICT_APP` 导致 Play 服务息屏被冻结断连；若频繁出现此类问题，可在 **「设置 → Play 服务防冻结守护」** 中按需开启可选的 Shizuku 自动补回守护（需给 Vigil 开启 **自启动**、推荐设为 **无限制**，并保持 Shizuku 运行），同时结合第 3 条与 [后台冻结与推送延迟排查指南](docs/PUSH_TROUBLESHOOTING.md) 优化代理与应用配置。
 
 ### 3. 近 24 小时断连次数多、最长延迟久，提示连接关闭或心跳超时？
 
@@ -161,7 +162,7 @@ Vigil 面向日常使用的免 Root HyperOS 设备，无需解锁 Bootloader、�
 
 ### 7. 授权后可以关闭 Shizuku 和开发者选项吗？重启或更新会掉权限吗？如何撤销？
 
-- **可以彻底关闭**：授权就绪后 Vigil 直接以自身 UID 执行固定只读查询，此时即可停止或卸载 Shizuku，并彻底关闭无线调试、USB 调试与开发者选项。
+- **纯诊断场景可以彻底关闭**：诊断授权就绪后 Vigil 直接以自身 UID 执行固定只读查询，此时即可停止或卸载 Shizuku，并彻底关闭无线调试、USB 调试与开发者选项。仅当你主动开启可选的 **「Play 服务防冻结守护」** 时，才需保持 Shizuku 运行（手机重启后需重新激活一次），用于在系统重置 `MILLET_NO_RESTRICT_APP` 时自动补回 `com.google.android.gms`。
 - **重启与升级通常保留**：重启手机、应用内 **「检查更新」** 或同签名 `adb install -r` 覆盖安装通常保留诊断权限与关注列表（厂商系统策略或卸载重装仍可能清除；应用禁用云端备份，换机需重新配置）。
 - **随时撤销与反馈环境**：按 [一次性诊断授权说明 · 撤销](docs/DIRECT_DIAGNOSTIC_ACCESS.md#撤销) 执行撤销命令（或卸载应用），缓存状态会立即清空回到 `未知`。反馈问题时，点按 **「设置 → 关于 → 复制环境信息」** 可一键复制应用版本、Android 与 HyperOS/MIUI 版本及机型信息。
 
@@ -171,8 +172,8 @@ Vigil 面向日常使用的免 Root HyperOS 设备，无需解锁 Bootloader、�
 
 ## 隐私与运行边界
 
-- **严格只读、零数据收集**：不写入系统白名单或省电策略，不上传任何使用数据；仅在前台网络变化或手动点击时探测 `mtalk.google.com` 连通性，仅在主动点击 **「检查更新」** 或 **「下载并安装」** 时请求 GitHub Releases。
-- **零常驻架构**：不申请前台服务权限，无常驻通知、后台轮询与唤醒锁；仅在连接页或磁贴可见时按 5 秒周期刷新（进程自然存活期间默认网络变化可触发单次复查），进程被系统回收后暂停被动刷新，重新打开应用或展开磁贴即恢复。
+- **默认严格只读、零数据收集**：默认不写入任何系统白名单或省电策略，不上传任何使用数据；仅当你于 **「设置」** 主动开启可选的 HyperOS **「Play 服务防冻结守护」** 时，才会在系统重置名单时通过已授权的 Shizuku 仅将 `com.google.android.gms` 补回 `MILLET_NO_RESTRICT_APP`（每次写完辅助进程立即退出）。仅在前台网络变化或手动点击时探测 `mtalk.google.com` 连通性，仅在主动点击 **「检查更新」** 或 **「下载并安装」** 时请求 GitHub Releases。
+- **零常驻架构**：不申请前台服务权限，无常驻通知、后台轮询与唤醒锁；仅在连接页或磁贴可见时按 5 秒周期刷新（进程自然存活期间默认网络变化可触发单次复查），进程被系统回收后暂停被动刷新，重新打开应用或展开磁贴即恢复。可选防冻结守护基于事件驱动的 `JobScheduler` `TriggerContentUri` 唤醒（仅在开启期间启用轻量开机/升级广播接收器以补注册内容触发任务）。
 - **准确结论**：自动连接结论 15 秒后过期，读取与展示时实时复核权限状态，并在网络切换或使用情况权限变化时刷新或失效，绝不以网络可达冒充 FCM 已连接。
 - **工具定位**：Vigil 用于诊断状态与直达系统设置，不承诺第三方应用通知必达（网络/代理、GMS 服务、通知渠道与应用自身服务端策略均会影响送达）。
 
