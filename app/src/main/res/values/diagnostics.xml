@@ -39,7 +39,7 @@
     <string name="env_a11y_open_gms_battery">Open Play services battery settings</string>
     <string name="env_a11y_open_settings_tab">Go to diagnostic access settings</string>
     <string name="env_gms_freezer_dialog_title">About Play services freezes</string>
-    <string name="env_gms_freezer_dialog_body">Google Play services is already exempt from Android battery optimization. Tap below to open battery settings and confirm its HyperOS battery policy is set to Unrestricted.\n\nIf it is already Unrestricted, brief background freezes while idle are managed by the system and cannot be disabled without root; the freeze count in the list is shown as a reference when diagnosing disconnects.</string>
+    <string name="env_gms_freezer_dialog_body">Google Play services is exempt from Android battery optimization. Some HyperOS builds (such as HyperOS 4 CN) do not show an Unrestricted battery toggle for Play services — not seeing that switch is normal. If your ROM provides one, tap below to confirm it is set to Unrestricted.\n\nBackground freezes during screen-off idle are scheduled by HyperOS and cannot be disabled without root (“network suspended” means network connections were paused while frozen). Compare with the 24-hour disconnect stats at the top: occasional short freezes rarely affect push delivery; if disconnects are frequent or long, see the troubleshooting guide in Settings → About → Documentation &amp; guides.</string>
     <string name="env_deep_doze_dialog_title">System deep sleep</string>
     <string name="env_deep_doze_dialog_body">Android and HyperOS have no Settings switch for the deep-sleep delay (restoring default timings requires ADB). During deep sleep, normal-priority alerts (such as some email) may be deferred, while high-priority push messages can still wake apps.\n\nWhat you can check: tap below to open the Apps tab, select a time-sensitive app, and open its system Battery settings to relax background restrictions (normal-priority FCM may still be deferred in Doze).</string>
     <string name="env_deep_doze_info_dialog_body">Deep sleep (Deep Doze) is Android’s screen-off power-saving mode. High-priority push messages can still wake apps, while normal-priority alerts (such as some email) may be deferred and batched.\n\nTo review an app’s background battery policy, tap below to open the Apps tab, select the app, and open its system Battery settings to relax restrictions (normal-priority FCM may still be deferred in Doze).</string>
@@ -51,7 +51,7 @@
     <string name="env_autosync_disabled">Disabled · background sync and some push updates may be delayed</string>
     <string name="env_item_gms_keepalive_title">Play services background keep-alive</string>
     <string name="env_gms_keepalive_ok_doze">Exempt from battery optimization</string>
-    <string name="env_gms_keepalive_ok_full">Exempt from battery optimization · No recent freezes</string>
+    <string name="env_gms_keepalive_ok_full">Battery exempt · No freezes (24h)</string>
     <string name="env_gms_keepalive_ungranted">Battery exempt · grant diagnostic access to check freezes</string>
     <string name="env_gms_keepalive_doze_unknown">Battery optimization exemption unknown</string>
     <string name="env_item_deep_doze_title">System deep sleep</string>
@@ -63,8 +63,10 @@
     <string name="env_state_expanded">Expanded</string>
     <string name="env_state_collapsed">Collapsed</string>
     <string name="gms_doze_restricted_anomaly">Google Play services is not exempt from battery optimization; push connections may be restricted after the screen turns off.</string>
-    <string name="gms_freezer_anomaly">Recent background freezes of Google Play services: %1$d. Push connections may drop while frozen.</string>
-    <string name="gms_freezer_anomaly_max">Recent background freezes of Google Play services: %1$d (longest %2$s). Push connections may drop while frozen.</string>
+    <string name="gms_freezer_anomaly">Background freezes in 24h: %1$d</string>
+    <string name="gms_freezer_anomaly_net">Background freezes in 24h: %1$d (network suspended)</string>
+    <string name="gms_freezer_anomaly_max">Background freezes in 24h: %1$d (longest %2$s)</string>
+    <string name="gms_freezer_anomaly_max_net">Background freezes in 24h: %1$d (longest %2$s · network suspended)</string>
     <string name="deep_doze_shortened_anomaly">Deep sleep threshold is shortened to about %1$s after screen-off; normal-priority alerts (such as email) may be delayed.</string>
     <string name="duration_seconds">%1$ds</string>
     <string name="duration_minutes">%1$dm</string>
@@ -257,7 +259,7 @@
     <string name="about_issues_title">Feedback &amp; issues</string>
     <string name="about_issues_summary">Report a bug or suggest an improvement on GitHub</string>
     <string name="about_docs_title">Documentation &amp; guides</string>
-    <string name="about_docs_summary">Setup guide, one-time grants, and HyperOS checks</string>
+    <string name="about_docs_summary">One-time grants, freeze/sleep troubleshooting, and guides</string>
     <string name="about_section_tools">App info &amp; utilities</string>
     <string name="about_copy_env_title">Copy diagnostic environment</string>
     <string name="about_copy_env_summary">Copy app version, OS version, and device model for issues</string>

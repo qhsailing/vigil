@@ -39,7 +39,7 @@
     <string name="env_a11y_open_gms_battery">打开 Play 服务电池设置</string>
     <string name="env_a11y_open_settings_tab">前往诊断权限设置</string>
     <string name="env_gms_freezer_dialog_title">Play 服务后台冻结说明</string>
-    <string name="env_gms_freezer_dialog_body">Google Play 服务已豁免 Android 电池优化。请点按下方按钮进入电池设置，确认省电策略为「无限制」。\n\n若已是「无限制」，息屏待机期间偶发的短暂后台冻结由 HyperOS 系统调度控制，免 Root 设备无法彻底关闭；列表中的冻结次数仅作排查推送断连时的参考。</string>
+    <string name="env_gms_freezer_dialog_body">Google Play 服务已豁免 Android 电池优化。部分 HyperOS 机型（如国行 HyperOS 4）不会在 Play 服务电量详情中提供「省电策略 / 无限制」开关，看不到该项属正常系统表现；如果你的系统提供此选项，可点下方进入确认设为「无限制」。\n\n息屏待机期间的后台冻结由 HyperOS 系统底层调度触发，免 Root 设备无法彻底关闭（标注「冻结时暂停网络」代表冻结期间网络连接也被暂停）。建议结合连接页顶部的「近 24 小时统计」对照判断：若断连少、最长延迟短，短暂冻结通常不影响收信；若频繁断连或延迟过长，可前往「设置 → 关于 → 使用文档与指南」查看排查指南。</string>
     <string name="env_deep_doze_dialog_title">系统深度休眠说明</string>
     <string name="env_deep_doze_dialog_body">Android 与 HyperOS 未提供深度休眠阈值的系统设置开关（恢复默认阈值仅能通过电脑 ADB 调整）。深度休眠期间，普通优先级推送（如部分邮件）可能延后送达，高优先级推送仍可正常唤醒。\n\n应对建议：点按下方前往「应用」页，选中需要保活的应用并进入系统「电池设置」放宽后台限制（普通优先级 FCM 在深度休眠中仍可能被系统延迟合并）。</string>
     <string name="env_deep_doze_info_dialog_body">系统深度休眠（Deep Doze）是 Android 息屏待机后的省电机制。深度休眠期间，高优先级推送仍可正常唤醒应用，普通优先级通知（如部分邮件）可能会被延后合并投递。\n\n如需检查特定应用的后台电池策略，可点按下方前往「应用」页，在应用详情中进入系统「电池设置」查看并放宽限制（普通优先级 FCM 在深度休眠中仍可能被延迟）。</string>
@@ -51,7 +51,7 @@
     <string name="env_autosync_disabled">未开启 · 部分账号同步与推送可能延迟</string>
     <string name="env_item_gms_keepalive_title">Play 服务后台保活与冻结</string>
     <string name="env_gms_keepalive_ok_doze">电池优化已豁免</string>
-    <string name="env_gms_keepalive_ok_full">电池优化已豁免 · 近期无后台冻结</string>
+    <string name="env_gms_keepalive_ok_full">电池优化已豁免 · 24 小时无冻结</string>
     <string name="env_gms_keepalive_ungranted">电池优化已豁免 · 需诊断权限才可查冻结记录</string>
     <string name="env_gms_keepalive_doze_unknown">电池优化豁免状态未知</string>
     <string name="env_item_deep_doze_title">系统深度休眠</string>
@@ -63,8 +63,10 @@
     <string name="env_state_expanded">已展开</string>
     <string name="env_state_collapsed">已收起</string>
     <string name="gms_doze_restricted_anomaly">Google Play 服务未豁免系统电池优化，息屏后推送连接可能被限制。</string>
-    <string name="gms_freezer_anomaly">Google Play 服务近期在后台被冻结 %1$d 次，冻结期间推送长连接可能中断。</string>
-    <string name="gms_freezer_anomaly_max">Google Play 服务近期在后台被冻结 %1$d 次（最长 %2$s），冻结期间推送长连接可能中断。</string>
+    <string name="gms_freezer_anomaly">近 24 小时后台冻结 %1$d 次</string>
+    <string name="gms_freezer_anomaly_net">近 24 小时后台冻结 %1$d 次（冻结时暂停网络）</string>
+    <string name="gms_freezer_anomaly_max">近 24 小时后台冻结 %1$d 次（最长 %2$s）</string>
+    <string name="gms_freezer_anomaly_max_net">近 24 小时后台冻结 %1$d 次（最长 %2$s · 冻结时暂停网络）</string>
     <string name="deep_doze_shortened_anomaly">系统深度休眠阈值已缩短至息屏后约 %1$s，邮件等普通优先级通知可能延迟送达。</string>
     <string name="duration_seconds">%1$d&#160;秒</string>
     <string name="duration_minutes">%1$d&#160;分&#8288;钟</string>
@@ -257,7 +259,7 @@
     <string name="about_issues_title">问题反馈与建议</string>
     <string name="about_issues_summary">在 GitHub Issues 报告问题或提交建议</string>
     <string name="about_docs_title">使用文档与指南</string>
-    <string name="about_docs_summary">查看一次性诊断授权说明与 HyperOS 核对指南</string>
+    <string name="about_docs_summary">一次性诊断授权、后台冻结与推送延迟排查指南</string>
     <string name="about_section_tools">应用信息与操作</string>
     <string name="about_copy_env_title">复制环境信息</string>
     <string name="about_copy_env_summary">复制版本号、系统版本与设备型号，方便反馈问题</string>

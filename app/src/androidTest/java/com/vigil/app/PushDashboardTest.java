@@ -715,7 +715,7 @@ public class PushDashboardTest {
     assertEquals(View.VISIBLE, items.getVisibility());
     assertEquals(View.VISIBLE, rowKeepAlive.getVisibility());
     assertEquals(c.getString(R.string.env_gms_keepalive_ok_doze) + "\n"
-        + c.getString(R.string.gms_freezer_anomaly_max, 12,
+        + c.getString(R.string.gms_freezer_anomaly_max_net, 12,
             c.getString(R.string.duration_minutes_seconds, 18, 13)),
         keepAliveStatus.getText().toString());
     assertEquals(bodyColor, keepAliveStatus.getCurrentTextColor());
@@ -744,7 +744,7 @@ public class PushDashboardTest {
     assertEquals(emphasisColor, keepAliveStatus.getCurrentTextColor());
     assertEquals(View.VISIBLE, activity.ui(R.id.envKeepAliveActionBtn).getVisibility());
     assertEquals(c.getString(R.string.gms_doze_restricted_anomaly) + "\n"
-        + c.getString(R.string.gms_freezer_anomaly_max, 12,
+        + c.getString(R.string.gms_freezer_anomaly_max_net, 12,
             c.getString(R.string.duration_minutes_seconds, 18, 13)),
         keepAliveStatus.getText().toString());
 
@@ -942,6 +942,117 @@ public class PushDashboardTest {
     assertFalse(expectedGmsDozeAnomaly);
    }
   });
+ }
+ @Test public void environmentCardRenders24hFreezerVariantsAndGuardsSameRevisionDialogClicks() {
+  EnhancedRuntime.periodicRefreshPausedForTest = true;
+  java.util.concurrent.atomic.AtomicBoolean simulatedAccess = new java.util.concurrent.atomic.AtomicBoolean(false);
+  PushRuntime.PolicySnapshot previousSnapshot = PushRuntime.policySnapshot;
+  try {
+   awaitEnvironmentIdle();
+   GreezerParser.Report maxAndNet = new GreezerParser.Report(7, 125_000L, true);
+   GreezerParser.Report maxNoNet = new GreezerParser.Report(3, 60_000L, false);
+   GreezerParser.Report countAndNet = new GreezerParser.Report(2, null, true);
+   GreezerParser.Report countOnly = new GreezerParser.Report(1, null, false);
+   GreezerParser.Report zeroFreezer = new GreezerParser.Report(0, null, false);
+   DeviceIdleParser.DeepDozeInfo aospDoze = new DeviceIdleParser.DeepDozeInfo(
+       1_800_000L, 240_000L, 30_000L, 1_800_000L);
+   in.runOnMainSync(() -> {
+    activity.envAccessChecker = simulatedAccess::get;
+    activity.selectTab(R.id.nav_connection);
+    activity.setEnvironmentExpanded(true);
+    TextView badge = activity.ui(R.id.envStatusBadge);
+    View rowKeepAlive = activity.ui(R.id.envRowGmsKeepAlive);
+    TextView keepAliveStatus = activity.ui(R.id.envGmsKeepAliveStatus);
+    View keepAliveBtn = activity.ui(R.id.envKeepAliveActionBtn);
+    int bodyColor = com.google.android.material.color.MaterialColors.getColor(
+        keepAliveStatus, com.google.android.material.R.attr.colorOnSurfaceVariant);
+
+    // 1. All four 24h freezer detail variants render cleanly under calm advisory tone.
+    simulatedAccess.set(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE,
+        SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, maxAndNet, aospDoze),
+        true, false, false);
+    assertEquals(c.getString(R.string.env_badge_advisory_one), badge.getText().toString());
+    assertEquals(bodyColor, keepAliveStatus.getCurrentTextColor());
+    assertEquals(View.GONE, keepAliveBtn.getVisibility());
+    assertEquals(c.getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+        + c.getString(R.string.gms_freezer_anomaly_max_net, 7,
+            c.getString(R.string.duration_minutes_seconds, 2, 5)),
+        keepAliveStatus.getText().toString());
+
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE,
+        SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, maxNoNet, aospDoze),
+        true, false, false);
+    assertEquals(c.getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+        + c.getString(R.string.gms_freezer_anomaly_max, 3, c.getString(R.string.duration_minutes, 1)),
+        keepAliveStatus.getText().toString());
+
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE,
+        SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, countAndNet, aospDoze),
+        true, false, false);
+    assertEquals(c.getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+        + c.getString(R.string.gms_freezer_anomaly_net, 2),
+        keepAliveStatus.getText().toString());
+
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE,
+        SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, countOnly, aospDoze),
+        true, false, false);
+    assertEquals(c.getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+        + c.getString(R.string.gms_freezer_anomaly, 1),
+        keepAliveStatus.getText().toString());
+
+    // 2. Zero 24h freezes converges to healthy OK_FULL with 24h copy.
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE,
+        SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreezer, aospDoze),
+        true, false, false);
+    assertEquals(c.getString(R.string.env_badge_normal), badge.getText().toString());
+    assertEquals(c.getString(R.string.env_gms_keepalive_ok_full), keepAliveStatus.getText().toString());
+
+    // 3. Clicking advisory freezer row shows explanation dialog and dismisses when freezes clear.
+    SystemPushPolicy activePolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, maxAndNet, aospDoze);
+    PushRuntime.setProbeStateForTest(NetworkProbe.State.REACHABLE);
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+        new PushRuntime.AppPolicy(null, null), activePolicy, 77);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, activePolicy, true, false, false);
+    rowKeepAlive.performClick();
+    assertNotNull("Expected GMS freezer explanation dialog", activity.activeEnvInfoDialog);
+    assertTrue(activity.activeEnvInfoDialog.isShowing());
+    TextView dialogMsg = activity.activeEnvInfoDialog.findViewById(android.R.id.message);
+    assertEquals(c.getString(R.string.env_gms_freezer_dialog_body), dialogMsg.getText().toString());
+
+    // Same-revision background snapshot clearing freezes must invalidate queued dialog action.
+    SystemPushPolicy clearedPolicy = SystemPushPolicy.evaluate(
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreezer, aospDoze);
+    try {
+     Field revField = MainActivity.class.getDeclaredField("lastEnvPolicyRevision");
+     revField.setAccessible(true);
+     revField.setInt(activity, 77);
+     java.lang.reflect.Method validMethod = MainActivity.class.getDeclaredMethod(
+         "isEnvDialogActionStillValid", EnvironmentUiModel.ActionKind.class);
+     validMethod.setAccessible(true);
+     assertTrue((Boolean) validMethod.invoke(activity, EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG));
+     PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+         new PushRuntime.AppPolicy(null, null), clearedPolicy, 77);
+     assertFalse("Same-revision snapshot clearing freezes must invalidate dialog action",
+         (Boolean) validMethod.invoke(activity, EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG));
+    } catch (ReflectiveOperationException e) {
+     throw new AssertionError(e);
+    }
+
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, clearedPolicy, true, false, false);
+    assertNull("Clearing 24h freezes must dismiss stale freezer dialog", activity.activeEnvInfoDialog);
+   });
+  } finally {
+   EnhancedRuntime.periodicRefreshPausedForTest = false;
+   PushRuntime.policySnapshot = previousSnapshot;
+   in.runOnMainSync(() -> {
+    activity.envAccessChecker = () -> DirectGmsAccess.isReady(activity);
+    activity.setEnvironmentExpanded(false);
+    activity.selectTab(R.id.nav_connection);
+    activity.renderConnection();
+   });
+  }
  }
  @Test public void resumingActivityRescansAppsEvenWhenSystemListsStayUnchanged() throws Exception {
   awaitApps(activity);

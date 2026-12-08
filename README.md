@@ -12,6 +12,7 @@
   <p>
     <strong><a href="https://github.com/qhsailing/vigil/releases/latest/download/Vigil.apk">Download Latest APK</a></strong> ·
     <a href="docs/DIRECT_DIAGNOSTIC_ACCESS.md">One-Time Setup</a> ·
+    <a href="docs/PUSH_TROUBLESHOOTING.md#english-guide">Troubleshooting</a> ·
     <strong>English</strong> / <a href="README.zh-CN.md">简体中文</a>
   </p>
 </div>
@@ -60,7 +61,7 @@ Supports Android 13 (API 33) and newer. Basic checks and settings shortcuts work
 | Check | What Vigil reads | Shortcuts & notes |
 | --- | --- | --- |
 | **Live FCM & stability** | Current-user GMS connection state (`Connected`, `Disconnected`, or `Unknown`), session uptime, and 24-hour disconnects, max push delay, and main disconnect reason | Opens Google Play services’ FCM diagnostics; top-bar refresh button and on-demand **Try reconnect** (rate-limited to 1/min when not connected) |
-| **Environment** | Push server reachability, Google Play services state, system auto-sync, Play services battery exemption, plus foreground HyperOS freeze and Deep Doze policy checks | Separates **actionable issues** (pinned on top with matching settings buttons) from **non-root system tips** (calmly grouped without red alarms); expand to open any relevant settings screen or read tips |
+| **Environment** | Push server reachability, Google Play services state, system auto-sync, Play services battery exemption, plus foreground rolling 24-hour HyperOS freeze (with network-suspended tags) and Deep Doze policy checks | Separates **actionable issues** (pinned on top with matching settings buttons) from **non-root system tips** (calmly grouped without red alarms); expand to open any relevant settings screen or read tips |
 | **Autostart & notifications** | HyperOS Autostart state, Android notification permission (`POST_NOTIFICATIONS`), and force-stopped state (`FLAG_STOPPED`) | Apps needing attention sort first and feed the bottom-nav badge; links straight to that app’s details and notification settings |
 | **Battery & unrestricted list** | HyperOS unrestricted list (`MILLET_NO_RESTRICT_APP`) and Android battery optimization exemption (Doze) | Distinguishes the system reference list from Doze exemption and warns about delayed normal-priority alerts when unexempt; links straight to that app’s battery settings |
 | **Recents task lock** | HyperOS multi-user `locked_apps` state with live updates | Locking protects an app when clearing Recents; standard FCM still delivers unlocked, so it stays neutral without false alarms. Opens HyperOS Security Center’s lock-task screen |
@@ -94,6 +95,7 @@ Once verified, Vigil runs its fixed read-only queries under its own UID, so you 
 - **Requirements & updates**: Supports Android 13 (API 33)+ in English, Simplified Chinese, and Traditional Chinese (following system locale). Open **About → Check for updates** to download updates in-app with automatic signature and SHA-256 verification.
 - **Build & packaging**: Package ID `com.vigil.app`, Material Components 1.14.0 (Material 3 Views), R8 code/resource shrinking, ABI-neutral pure DEX (64-bit compatible, no native libraries). Built with AGP 9.5.1, Gradle 9.9.1, JDK 21, `compileSdk 37.2`, and `targetSdk 37`.
 - **Documentation**:
+  - [HyperOS Push Freeze & Delay Troubleshooting Guide](docs/PUSH_TROUBLESHOOTING.md#english-guide)
   - [One-Time Diagnostic Grants & Validation Scope](docs/DIRECT_DIAGNOSTIC_ACCESS.md)
   - [Building, Signing & Android 17 CI Validation](docs/BUILDING.md)
   - [HyperOS 4 On-Device Verification Checklist](docs/HYPEROS_CHECKS.md)
