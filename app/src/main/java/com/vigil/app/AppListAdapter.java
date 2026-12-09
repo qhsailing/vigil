@@ -67,7 +67,7 @@ final class AppListAdapter extends RecyclerView.Adapter<AppListAdapter.Holder> {
         holder.autostart.setTextColor(row.autostart == AutostartStatusReader.Status.DISABLED ||
                 row.autostart == AutostartStatusReader.Status.PARTIAL ? errorColor : onVariant);
         holder.notifications.setTextColor(Boolean.FALSE.equals(row.notificationPermission) ? errorColor : onVariant);
-        holder.list.setTextColor(Boolean.FALSE.equals(row.inSystemList) ? errorColor : onVariant);
+        holder.list.setTextColor(onVariant);
         holder.locked.setTextColor(onVariant);
 
         if (attention) {
