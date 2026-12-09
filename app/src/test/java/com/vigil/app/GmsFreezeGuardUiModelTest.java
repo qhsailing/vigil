@@ -67,19 +67,21 @@ public class GmsFreezeGuardUiModelTest {
 
         GmsFreezeGuardUiModel.Evaluation ready = GmsFreezeGuardUiModel.evaluate(
                 new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, false, true, true));
-        assertEquals(GmsFreezeGuardUiModel.Tone.ADVISORY, ready.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.Tone.ANOMALY, ready.statusTone());
         assertEquals(GmsFreezeGuardUiModel.StatusKind.UNLISTED_SHIZUKU_READY, ready.statusKind());
         assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, ready.buttonState());
         assertTrue(ready.showPitfallNote());
 
         GmsFreezeGuardUiModel.Evaluation stopped = GmsFreezeGuardUiModel.evaluate(
                 new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, false, true, false));
+        assertEquals(GmsFreezeGuardUiModel.Tone.ANOMALY, stopped.statusTone());
         assertEquals(GmsFreezeGuardUiModel.StatusKind.UNLISTED_SHIZUKU_NOT_RUNNING, stopped.statusKind());
         assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, stopped.buttonState());
         assertTrue(stopped.showPitfallNote());
 
         GmsFreezeGuardUiModel.Evaluation missing = GmsFreezeGuardUiModel.evaluate(
                 new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, false, false, false));
+        assertEquals(GmsFreezeGuardUiModel.Tone.ANOMALY, missing.statusTone());
         assertEquals(GmsFreezeGuardUiModel.StatusKind.UNLISTED_SHIZUKU_MISSING, missing.statusKind());
         assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, missing.buttonState());
         assertTrue(missing.showPitfallNote());

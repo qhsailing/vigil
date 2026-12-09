@@ -6,7 +6,8 @@ final class GmsFreezeGuardUiModel {
     enum Tone {
         NEUTRAL,
         OK,
-        ADVISORY
+        ADVISORY,
+        ANOMALY
     }
 
     enum StatusKind {
@@ -98,7 +99,7 @@ final class GmsFreezeGuardUiModel {
         if (in.shizukuRunning()) {
             return new Evaluation(
                     true,
-                    Tone.ADVISORY,
+                    Tone.ANOMALY,
                     StatusKind.UNLISTED_SHIZUKU_READY,
                     ButtonState.ADD_IDLE,
                     true);
@@ -106,14 +107,14 @@ final class GmsFreezeGuardUiModel {
         if (in.shizukuInstalled()) {
             return new Evaluation(
                     true,
-                    Tone.ADVISORY,
+                    Tone.ANOMALY,
                     StatusKind.UNLISTED_SHIZUKU_NOT_RUNNING,
                     ButtonState.ADD_IDLE,
                     true);
         }
         return new Evaluation(
                 true,
-                Tone.ADVISORY,
+                Tone.ANOMALY,
                 StatusKind.UNLISTED_SHIZUKU_MISSING,
                 ButtonState.ADD_IDLE,
                 true);

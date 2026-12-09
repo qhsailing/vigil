@@ -43,9 +43,6 @@
     <string name="env_gms_freezer_dialog_body_unlisted">Google Play 服务已豁免 Android 电池优化。部分 HyperOS 机型（如国行 HyperOS 4）不会在 Play 服务电量详情中提供「省电策略 / 无限制」开关，看不到该项属正常系统表现；如果你的系统提供此选项，可点下方进入确认设为「无限制」。\n\n息屏待机期间的后台冻结由 HyperOS 系统底层调度触发（标注「冻结时暂停网络」代表冻结期间网络连接也被暂停）。建议结合连接页顶部的「近 24 小时统计」对照判断：若断连少、最长延迟短，短暂冻结通常不影响收信；若因息屏冻结频繁导致 FCM 断连，可在「设置 → Play 服务防冻结（省电无限制名单）」中通过 Shizuku 一次性将其加入省电无限制名单。</string>
     <string name="env_gms_freezer_dialog_body_listed">Google Play 服务已豁免 Android 电池优化，且当前已在 HyperOS 省电无限制名单中。息屏待机期间的后台冻结由 HyperOS 系统底层调度触发（标注「冻结时暂停网络」代表冻结期间网络连接也被暂停）。\n\n近 24 小时内的历史冻结记录会随时间自然消退。注意：在系统设置中修改任意应用的省电策略（或卸载无限制名单中的应用）后，系统可能会重置名单；若后续冻结次数重新增加，可前往「设置」复查补回。</string>
     <string name="env_action_open_gms_guard">前往省电无限制名单</string>
-    <string name="env_gms_keepalive_millet_listed">已在 HyperOS 省电无限制名单中</string>
-    <string name="env_gms_keepalive_millet_unlisted">未在 HyperOS 省电无限制名单中</string>
-    <string name="env_gms_keepalive_millet_unlisted_hint">未在 HyperOS 省电无限制名单中 · 点此查看补回说明</string>
     <string name="env_deep_doze_dialog_title">系统深度休眠说明</string>
     <string name="env_deep_doze_dialog_body">Android 与 HyperOS 未提供深度休眠阈值的系统设置开关（恢复默认阈值仅能通过电脑 ADB 调整）。深度休眠期间，普通优先级推送（如部分邮件）可能延后送达，高优先级推送仍可正常唤醒。\n\n应对建议：点按下方前往「应用」页，选中需要保活的应用并进入系统「电池设置」放宽后台限制（普通优先级 FCM 在深度休眠中仍可能被系统延迟合并）。</string>
     <string name="env_deep_doze_info_dialog_body">系统深度休眠（Deep Doze）是 Android 息屏待机后的省电机制。深度休眠期间，高优先级推送仍可正常唤醒应用，普通优先级通知（如部分邮件）可能会被延后合并投递。\n\n如需检查特定应用的后台电池策略，可点按下方前往「应用」页，在应用详情中进入系统「电池设置」查看并放宽限制（普通优先级 FCM 在深度休眠中仍可能被延迟）。</string>
@@ -60,6 +57,10 @@
     <string name="env_gms_keepalive_ok_full">电池优化已豁免 · 24 小时无冻结</string>
     <string name="env_gms_keepalive_ungranted">电池优化已豁免 · 需诊断权限才可查冻结记录</string>
     <string name="env_gms_keepalive_doze_unknown">电池优化豁免状态未知</string>
+    <string name="env_item_gms_unrestricted_title">Play 服务省电无限制名单</string>
+    <string name="env_gms_unrestricted_listed">已在名单中</string>
+    <string name="env_gms_unrestricted_unlisted">未在名单中 · 息屏时可能被后台冻结</string>
+    <string name="env_gms_unrestricted_unavailable">暂无法读取</string>
     <string name="env_item_deep_doze_title">系统深度休眠</string>
     <string name="env_deep_doze_ok">正常（息屏后约 %1$s 进入深度休眠）</string>
     <string name="env_requires_access">未授权 · 点此前往「设置」开启诊断权限</string>
@@ -211,6 +212,7 @@
     <string name="nav_connection_title">连接</string>
     <string name="nav_apps_title">应用</string>
     <string name="nav_settings_title">设置</string>
+    <string name="nav_settings_badge_a11y">Play 服务未在省电无限制名单中</string>
     <string name="watched_summary_no_issues">已关注 %1$d 个 · 未发现异常</string>
     <string name="watched_summary_partial">已关注 %1$d 个 · 已检查 %2$d 个</string>
     <string name="watched_count_label">已关注 %1$d 个</string>
@@ -300,11 +302,11 @@
     <string name="gms_guard_status_unlisted_shizuku_stopped">未在名单中 · Play 服务息屏时可能被后台冻结。临时启动一次 Shizuku 即可加入，完成后可立即关闭。</string>
     <string name="gms_guard_status_unlisted_no_shizuku">未在名单中 · Play 服务息屏时可能被后台冻结。未检测到 Shizuku，安装并临时运行一次即可加入。</string>
     <string name="gms_guard_repairing">正在通过 Shizuku 加入省电无限制名单…</string>
-    <string name="gms_guard_pitfall_note">避坑提示：日常更新普通应用一般不会移出名单；但在系统设置中修改任意应用的省电策略（或卸载无限制名单中的应用）后，HyperOS 可能会重置名单并将 Play 服务移出，届时回到此处一键补回即可。</string>
+    <string name="gms_guard_pitfall_note">提示：修改任意应用的省电策略或卸载名单内应用后，HyperOS 可能重置名单，届时回此处一键补回即可。</string>
     <string name="gms_guard_add_action">通过 Shizuku 加入省电无限制名单</string>
     <string name="gms_guard_adding_button">正在加入…</string>
     <string name="gms_guard_consent_title">加入省电无限制名单？</string>
-    <string name="gms_guard_consent_body">Vigil 将通过 Shizuku 执行一次写入：读取当前 HyperOS 省电无限制名单，仅追加 Google Play 服务后整份写回。\n\n受 Android 限制，系统不支持原子追加——Vigil 会在写入前复读并在检测到变化时中止，但写入瞬间若系统恰好同时修改其他应用的省电策略，仍可能发生覆盖，写入期间请勿调整其他应用电池设置。\n\n写入完成后临时辅助进程立即退出，届时即可停止 Shizuku 并关闭开发者选项。</string>
+    <string name="gms_guard_consent_body">通过 Shizuku 仅将 Google Play 服务加入 HyperOS 省电无限制名单（写入瞬间请勿同时修改其他应用的省电策略）。\n\n完成后即可停止 Shizuku 并关闭开发者选项。</string>
     <string name="gms_guard_consent_confirm">确认加入</string>
     <string name="gms_guard_shizuku_missing_message">当前用户下未检测到 Shizuku。免 Root 写入 HyperOS 省电无限制名单需临时运行一次 Shizuku（完成后即可停止或卸载）。请先安装并启动 Shizuku 后重试。</string>
     <string name="gms_guard_shizuku_stopped_title">Shizuku 服务未运行</string>

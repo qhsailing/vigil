@@ -14,6 +14,7 @@ final class EnvironmentUiModel {
         OPEN_SYNC_SETTINGS,
         OPEN_GMS_BATTERY_SETTINGS,
         SHOW_GMS_FREEZER_DIALOG,
+        OPEN_GMS_GUARD_SETTINGS,
         OPEN_SETTINGS_TAB,
         SHOW_DEEP_DOZE_DIALOG
     }
@@ -33,6 +34,7 @@ final class EnvironmentUiModel {
         CHECKING,
         UNKNOWN
     }
+    enum UnrestrictedListDetail { HIDDEN, LISTED, UNLISTED, UNAVAILABLE, CHECKING, UNKNOWN }
     enum DeepDozeDetail { OK, SHORTENED, CHECKING, UNKNOWN, REQUIRES_ACCESS }
 
     record Evaluation(
@@ -48,6 +50,9 @@ final class EnvironmentUiModel {
             Tone keepAliveTone,
             KeepAliveDetail keepAliveDetail,
             ActionKind keepAliveAction,
+            Tone unrestrictedListTone,
+            UnrestrictedListDetail unrestrictedListDetail,
+            ActionKind unrestrictedListAction,
             Tone deepDozeTone,
             DeepDozeDetail deepDozeDetail,
             ActionKind deepDozeAction,
@@ -69,6 +74,17 @@ final class EnvironmentUiModel {
             boolean ownAccess,
             boolean networkBusy,
             boolean diagnosticsBusy) {
+        return evaluate(probeState, rawPolicy, ownAccess, networkBusy, diagnosticsBusy, false, null);
+    }
+
+    static Evaluation evaluate(
+            NetworkProbe.State probeState,
+            SystemPushPolicy rawPolicy,
+            boolean ownAccess,
+            boolean networkBusy,
+            boolean diagnosticsBusy,
+            boolean hyperOsSupported,
+            Boolean gmsUnrestrictedListed) {
         NetworkProbe.State safeProbe = probeState == null ? NetworkProbe.State.NOT_CHECKED : probeState;
         SystemPushPolicy basePolicy = rawPolicy == null
                 ? new SystemPushPolicy(null, null, null)
@@ -190,7 +206,36 @@ final class EnvironmentUiModel {
             }
         }
 
-        // 5. System deep sleep (requires DUMP access; shortened threshold has no system UI switch, so advisory).
+        // 5. HyperOS Play services unrestricted battery list (shown only on HyperOS/MIUI while GMS is not disabled).
+        Tone unrestrictedListTone;
+        UnrestrictedListDetail unrestrictedListDetail;
+        ActionKind unrestrictedListAction;
+        boolean unrestrictedApplicable = hyperOsSupported && !gmsDisabled;
+        if (!unrestrictedApplicable) {
+            unrestrictedListTone = Tone.NEUTRAL;
+            unrestrictedListDetail = UnrestrictedListDetail.HIDDEN;
+            unrestrictedListAction = ActionKind.NONE;
+        } else if (!Boolean.TRUE.equals(policy.gmsAvailable())) {
+            unrestrictedListTone = Tone.NEUTRAL;
+            unrestrictedListDetail = diagnosticsBusy
+                    ? UnrestrictedListDetail.CHECKING
+                    : UnrestrictedListDetail.UNKNOWN;
+            unrestrictedListAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
+        } else if (Boolean.TRUE.equals(gmsUnrestrictedListed)) {
+            unrestrictedListTone = Tone.OK;
+            unrestrictedListDetail = UnrestrictedListDetail.LISTED;
+            unrestrictedListAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
+        } else if (Boolean.FALSE.equals(gmsUnrestrictedListed)) {
+            unrestrictedListTone = Tone.ANOMALY;
+            unrestrictedListDetail = UnrestrictedListDetail.UNLISTED;
+            unrestrictedListAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
+        } else {
+            unrestrictedListTone = Tone.NEUTRAL;
+            unrestrictedListDetail = UnrestrictedListDetail.UNAVAILABLE;
+            unrestrictedListAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
+        }
+
+        // 6. System deep sleep (requires DUMP access; shortened threshold has no system UI switch, so advisory).
         Tone deepDozeTone;
         DeepDozeDetail deepDozeDetail;
         ActionKind deepDozeAction;
@@ -216,12 +261,13 @@ final class EnvironmentUiModel {
             deepDozeAction = ActionKind.SHOW_DEEP_DOZE_DIALOG;
         }
 
-        int totalItems = gmsDisabled ? 4 : 5;
+        int totalItems = gmsDisabled ? 4 : (hyperOsSupported ? 6 : 5);
         int anomalyCount = 0;
         if (networkTone == Tone.ANOMALY) anomalyCount++;
         if (gmsTone == Tone.ANOMALY) anomalyCount++;
         if (autoSyncTone == Tone.ANOMALY) anomalyCount++;
         if (!gmsDisabled && keepAliveTone == Tone.ANOMALY) anomalyCount++;
+        if (unrestrictedApplicable && unrestrictedListTone == Tone.ANOMALY) anomalyCount++;
 
         int advisoryCount = 0;
         if (!gmsDisabled && keepAliveTone == Tone.ADVISORY) advisoryCount++;
@@ -234,10 +280,14 @@ final class EnvironmentUiModel {
                         || (!gmsDisabled && policy.gmsIgnoresDoze() == null)
                         || (ownAccess && (policy.deepDoze() == null
                                 || (!gmsDisabled && policy.gmsFreezer() == null)))));
+        boolean unrestrictedResolvedOrUnsupported = !unrestrictedApplicable
+                || unrestrictedListTone == Tone.OK
+                || unrestrictedListDetail == UnrestrictedListDetail.UNAVAILABLE;
         boolean coreChecksOk = networkTone == Tone.OK
                 && gmsTone == Tone.OK
                 && autoSyncTone == Tone.OK
-                && Boolean.TRUE.equals(policy.gmsIgnoresDoze());
+                && Boolean.TRUE.equals(policy.gmsIgnoresDoze())
+                && unrestrictedResolvedOrUnsupported;
         boolean privilegedChecksResolved = !ownAccess
                 || ((keepAliveTone == Tone.OK || keepAliveTone == Tone.ADVISORY)
                         && (deepDozeTone == Tone.OK || deepDozeTone == Tone.ADVISORY));
@@ -277,6 +327,9 @@ final class EnvironmentUiModel {
                 keepAliveTone,
                 keepAliveDetail,
                 keepAliveAction,
+                unrestrictedListTone,
+                unrestrictedListDetail,
+                unrestrictedListAction,
                 deepDozeTone,
                 deepDozeDetail,
                 deepDozeAction,

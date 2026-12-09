@@ -420,7 +420,7 @@ public class PushDashboardTest {
     View actionsRow = activity.ui(R.id.envActionsRow);
     View syncBtn = activity.ui(R.id.syncSettingsBtn);
     int emphasisColor = com.google.android.material.color.MaterialColors.getColor(
-        autoSyncStatus, com.google.android.material.R.attr.colorOnSurface);
+        autoSyncStatus, androidx.appcompat.R.attr.colorError);
     int bodyColor = com.google.android.material.color.MaterialColors.getColor(
         autoSyncStatus, com.google.android.material.R.attr.colorOnSurfaceVariant);
 
@@ -688,7 +688,7 @@ public class PushDashboardTest {
     TextView deepDozeStatus = activity.ui(R.id.envDeepDozeStatus);
     TextView badge = activity.ui(R.id.envStatusBadge);
     int emphasisColor = com.google.android.material.color.MaterialColors.getColor(
-        keepAliveStatus, com.google.android.material.R.attr.colorOnSurface);
+        keepAliveStatus, androidx.appcompat.R.attr.colorError);
     int bodyColor = com.google.android.material.color.MaterialColors.getColor(
         keepAliveStatus, com.google.android.material.R.attr.colorOnSurfaceVariant);
     int secondaryContainer = com.google.android.material.color.MaterialColors.getColor(

@@ -43,9 +43,6 @@
     <string name="env_gms_freezer_dialog_body_unlisted">Google Play services is exempt from Android battery optimization. Some HyperOS builds (such as HyperOS 4 CN) do not show an Unrestricted battery toggle for Play services — not seeing that switch is normal. If your ROM provides one, tap below to confirm it is set to Unrestricted.\n\nBackground freezes during screen-off idle are scheduled by HyperOS (“network suspended” means network connections were paused while frozen). Compare with the 24-hour disconnect stats at the top: occasional short freezes rarely affect push delivery. If freezes frequently drop FCM on HyperOS without root, you can add Play services to the unrestricted list once via Shizuku in Settings.</string>
     <string name="env_gms_freezer_dialog_body_listed">Google Play services is exempt from Android battery optimization and is currently in HyperOS’s unrestricted list. Background freezes during screen-off idle are scheduled by HyperOS (“network suspended” means network connections were paused while frozen).\n\nHistorical freezes from the past 24 hours clear naturally over time. Note that changing any app’s battery policy (or uninstalling an unrestricted app) in system settings may reset the list — check Settings if freezes increase again.</string>
     <string name="env_action_open_gms_guard">Open unrestricted list</string>
-    <string name="env_gms_keepalive_millet_listed">In HyperOS unrestricted list</string>
-    <string name="env_gms_keepalive_millet_unlisted">Not in HyperOS unrestricted list</string>
-    <string name="env_gms_keepalive_millet_unlisted_hint">Not in HyperOS unrestricted list · tap for details</string>
     <string name="env_deep_doze_dialog_title">System deep sleep</string>
     <string name="env_deep_doze_dialog_body">Android and HyperOS have no Settings switch for the deep-sleep delay (restoring default timings requires ADB). During deep sleep, normal-priority alerts (such as some email) may be deferred, while high-priority push messages can still wake apps.\n\nWhat you can check: tap below to open the Apps tab, select a time-sensitive app, and open its system Battery settings to relax background restrictions (normal-priority FCM may still be deferred in Doze).</string>
     <string name="env_deep_doze_info_dialog_body">Deep sleep (Deep Doze) is Android’s screen-off power-saving mode. High-priority push messages can still wake apps, while normal-priority alerts (such as some email) may be deferred and batched.\n\nTo review an app’s background battery policy, tap below to open the Apps tab, select the app, and open its system Battery settings to relax restrictions (normal-priority FCM may still be deferred in Doze).</string>
@@ -60,6 +57,10 @@
     <string name="env_gms_keepalive_ok_full">Battery exempt · No freezes (24h)</string>
     <string name="env_gms_keepalive_ungranted">Battery exempt · grant diagnostic access to check freezes</string>
     <string name="env_gms_keepalive_doze_unknown">Battery optimization exemption unknown</string>
+    <string name="env_item_gms_unrestricted_title">Play services unrestricted list</string>
+    <string name="env_gms_unrestricted_listed">Listed</string>
+    <string name="env_gms_unrestricted_unlisted">Not listed · may be frozen while idle</string>
+    <string name="env_gms_unrestricted_unavailable">Unavailable</string>
     <string name="env_item_deep_doze_title">System deep sleep</string>
     <string name="env_deep_doze_ok">Normal (deep sleep after about %1$s)</string>
     <string name="env_requires_access">Needs diagnostic access · tap to open Settings</string>
@@ -211,6 +212,7 @@
     <string name="nav_connection_title">Connection</string>
     <string name="nav_apps_title">Apps</string>
     <string name="nav_settings_title">Settings</string>
+    <string name="nav_settings_badge_a11y">Play services not in unrestricted list</string>
     <string name="watched_summary_no_issues">Watched: %1$d · No issues found</string>
     <string name="watched_summary_partial">Watched: %1$d · Checked %2$d</string>
     <string name="watched_count_label">Watched: %1$d</string>
@@ -300,11 +302,11 @@
     <string name="gms_guard_status_unlisted_shizuku_stopped">Not listed · Play services may be frozen while idle. Start Shizuku once to add it, then turn Shizuku off.</string>
     <string name="gms_guard_status_unlisted_no_shizuku">Not listed · Play services may be frozen while idle. Shizuku is not detected; install and run it once to add.</string>
     <string name="gms_guard_repairing">Adding Play services via Shizuku…</string>
-    <string name="gms_guard_pitfall_note">Tip: Routine app updates normally keep Play services listed. However, changing any app’s battery policy (or uninstalling an unrestricted app) in system settings may reset HyperOS’s list — return here to add it back in one tap if needed.</string>
+    <string name="gms_guard_pitfall_note">Tip: Changing any app’s battery policy or uninstalling a listed app may reset HyperOS’s list — return here to add Play services back in one tap.</string>
     <string name="gms_guard_add_action">Add to unrestricted list via Shizuku</string>
     <string name="gms_guard_adding_button">Adding…</string>
     <string name="gms_guard_consent_title">Add to unrestricted list?</string>
-    <string name="gms_guard_consent_body">Vigil will use Shizuku once to read HyperOS’s unrestricted battery list, append only Google Play services, and save the list back.\n\nBecause Android has no atomic list-append API, Vigil re-checks the list right before saving and aborts if it changed, but a simultaneous edit by the system at that exact instant could still be overwritten — avoid changing other apps’ battery settings right now.\n\nThe temporary helper exits immediately when done — you can then stop Shizuku and turn off Developer options right away.</string>
+    <string name="gms_guard_consent_body">Add only Google Play services to HyperOS’s unrestricted battery list via Shizuku (avoid editing other apps’ battery settings at the same moment).\n\nAfterward, you can stop Shizuku and turn off Developer options.</string>
     <string name="gms_guard_consent_confirm">Add now</string>
     <string name="gms_guard_shizuku_missing_message">Shizuku wasn’t detected for this user. Adding Play services without root requires running Shizuku once (you can stop or uninstall it afterward). Install and start Shizuku, then try again.</string>
     <string name="gms_guard_shizuku_stopped_title">Shizuku is not running</string>

@@ -16,12 +16,18 @@ import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.SystemClock;
 import android.text.Layout;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.google.android.material.badge.BadgeDrawable;
+import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.material.color.MaterialColors;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -69,6 +75,7 @@ public class GmsFreezeGuardTest {
         ShizukuBridge.runningOverrideForTest = null;
         ShizukuBridge.authorizedOverrideForTest = null;
         ShizukuBridge.guardPermissionTimeoutOverrideMsForTest = -1L;
+        EnhancedRuntime.periodicRefreshPausedForTest = false;
         in.runOnMainSync(ShizukuBridge::cancelGuardPermissionRequestForTest);
     }
 
@@ -305,15 +312,16 @@ public class GmsFreezeGuardTest {
                 activity.selectTab(R.id.nav_settings);
                 activity.renderConnection();
                 assertEquals(View.GONE, activity.ui(R.id.gmsGuardCard).getVisibility());
+                BottomNavigationView bottomNav = activity.ui(R.id.bottomNav);
+                assertNull("Non-HyperOS device must not show Settings red dot badge",
+                        bottomNav.getBadge(R.id.nav_settings));
 
                 activity.envAccessChecker = () -> true;
                 activity.selectTab(R.id.nav_connection);
                 activity.setEnvironmentExpanded(true);
                 activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
-                String keepAliveText = ((TextView) activity.ui(R.id.envGmsKeepAliveStatus)).getText().toString();
-                assertFalse(keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_listed)));
-                assertFalse(keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_unlisted)));
-                assertFalse(keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_unlisted_hint)));
+                assertEquals(View.GONE, activity.ui(R.id.envRowGmsUnrestricted).getVisibility());
+                assertEquals(View.GONE, activity.ui(R.id.envUnrestrictedActionBtn).getVisibility());
 
                 activity.ui(R.id.envRowGmsKeepAlive).performClick();
                 assertNotNull(activity.activeEnvInfoDialog);
@@ -349,47 +357,110 @@ public class GmsFreezeGuardTest {
             awaitRuntimeIdle();
             final MainActivity act = activity;
 
-            // 1. GMS unavailable: visible card, neutral status, button & pitfall note hidden.
+            // 1. GMS unavailable: visible card, neutral status, button & pitfall note hidden, no Settings red dot.
             in.runOnMainSync(() -> {
                 act.selectTab(R.id.nav_settings);
                 act.renderConnection();
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                int outlineColor = MaterialColors.getColor(
+                        statusDot, com.google.android.material.R.attr.colorOutline);
+                assertNull("Settings badge must stay absent when GMS is unavailable",
+                        nav.getBadge(R.id.nav_settings));
                 assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
+                assertEquals(outlineColor, statusDot.getBackgroundTintList().getDefaultColor());
                 assertEquals(context.getString(R.string.gms_guard_gms_unavailable),
-                        ((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString());
+                        statusView.getText().toString());
+                assertErrorPrefixSpanCount(statusView, 0, 0);
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardDivider).getVisibility());
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardNoteText).getVisibility());
             });
 
-            // 2. GMS available but MILLET_NO_RESTRICT_APP absent (null): Unknown / Unavailable, button hidden.
+            // 2. GMS available but MILLET_NO_RESTRICT_APP absent (null): Unknown / Unavailable, button hidden, no red dot.
             GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
             in.runOnMainSync(() -> {
                 act.renderConnection();
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                int outlineColor = MaterialColors.getColor(
+                        statusDot, com.google.android.material.R.attr.colorOutline);
+                assertNull("Settings badge must stay absent when list key is unreadable",
+                        nav.getBadge(R.id.nav_settings));
+                assertEquals(outlineColor, statusDot.getBackgroundTintList().getDefaultColor());
                 assertEquals(context.getString(R.string.gms_guard_list_unavailable),
-                        ((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString());
+                        statusView.getText().toString());
+                assertErrorPrefixSpanCount(statusView, 0, 0);
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardDivider).getVisibility());
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardNoteText).getVisibility());
             });
             assertEquals("Unknown", GmsFreezeGuard.formatEnvironmentSummary(context));
 
-            // 3. MILLET_NO_RESTRICT_APP readable & omits GMS: shows primary button + pitfall note.
+            // 3. MILLET_NO_RESTRICT_APP readable & omits GMS: red dot on Settings tab, red status dot & red prefix span.
             putSystemWhitelist(user, "com.example.only");
             awaitCondition(5_000L, "Expected Settings card to show unlisted state once key is readable", () ->
                     act.ui(R.id.gmsGuardAddBtn).getVisibility() == View.VISIBLE
                             && context.getString(R.string.gms_guard_status_unlisted_no_shizuku)
                                     .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString())
                             && act.ui(R.id.gmsGuardNoteText).getVisibility() == View.VISIBLE);
+            in.runOnMainSync(() -> {
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                BadgeDrawable badge = nav.getBadge(R.id.nav_settings);
+                assertNotNull("Expected numberless red dot badge on Settings tab when unlisted", badge);
+                assertTrue(badge.isVisible());
+                assertFalse("Settings tab badge must be a numberless red dot", badge.hasNumber());
+                assertEquals(context.getString(R.string.nav_settings_badge_a11y),
+                        String.valueOf(badge.getContentDescription()));
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                int errorColor = MaterialColors.getColor(statusDot, androidx.appcompat.R.attr.colorError);
+                assertEquals(errorColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertErrorPrefixSpanCount(statusView, 1, errorColor);
+            });
             assertEquals("Not listed", GmsFreezeGuard.formatEnvironmentSummary(context));
 
-            // 4. External write adds GMS -> live observer updates card to Protected & hides write button.
+            // 4. External write adds GMS -> live observer clears Settings badge, switches dot to OK green, clears red span.
             putSystemWhitelist(user, "com.example.only," + SystemPushPolicy.GMS_PACKAGE);
             awaitCondition(5_000L, "Expected Settings card to update live when GMS is added to MILLET list", () ->
                     act.ui(R.id.gmsGuardAddBtn).getVisibility() == View.GONE
                             && context.getString(R.string.gms_guard_status_protected)
                                     .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString())
                             && act.ui(R.id.gmsGuardNoteText).getVisibility() == View.VISIBLE);
+            in.runOnMainSync(() -> {
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                assertNull("Settings red dot must clear immediately once GMS is listed",
+                        nav.getBadge(R.id.nav_settings));
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                int okColor = MaterialColors.harmonizeWithPrimary(act, act.getColor(R.color.md_status_ok));
+                assertEquals(okColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertErrorPrefixSpanCount(statusView, 0, 0);
+            });
             assertEquals("Listed", GmsFreezeGuard.formatEnvironmentSummary(context));
+
+            // 5. Stale snapshot still says GMS enabled, but GMS just became disabled while list omits GMS:
+            //    Home Environment row/button, Settings card, and Settings tab red dot must all clear in one pass.
+            putSystemWhitelist(user, "com.example.only");
+            GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.FALSE;
+            PushRuntime.PolicySnapshot staleEnabledSnapshot = new PushRuntime.PolicySnapshot(
+                    new PushRuntime.AppPolicy("com.example.only", null),
+                    SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE),
+                    999);
+            in.runOnMainSync(() -> {
+                act.setEnvironmentExpanded(true);
+                act.renderConnection(staleEnabledSnapshot);
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                assertNull("Settings badge must clear immediately when GMS becomes disabled despite stale snapshot",
+                        nav.getBadge(R.id.nav_settings));
+                assertEquals(View.GONE, act.ui(R.id.envRowGmsUnrestricted).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+                assertEquals(context.getString(R.string.gms_guard_gms_unavailable),
+                        ((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString());
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
+            });
         } finally {
             if (activity != null) {
                 activity.finish();
@@ -571,6 +642,14 @@ public class GmsFreezeGuardTest {
                 assertTrue("Unowned request ID must not cancel active permission request",
                         ShizukuBridge.isRequestingGuardPermission(reqId[0]));
                 act.renderConnection();
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                int primaryColor = MaterialColors.getColor(statusDot, androidx.appcompat.R.attr.colorPrimary);
+                assertEquals("Connecting state should switch status dot to primary advisory color",
+                        primaryColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertEquals("Connecting state should announce connection progress instead of repeating unlisted text",
+                        context.getString(R.string.shizuku_grant_connect_first), statusView.getText().toString());
+                assertErrorPrefixSpanCount(statusView, 0, 0);
                 assertFalse("Guard button must disable while awaiting permission",
                         act.ui(R.id.gmsGuardAddBtn).isEnabled());
                 assertFalse("Diagnostic Shizuku button must disable while guard awaits permission",
@@ -583,6 +662,13 @@ public class GmsFreezeGuardTest {
             in.runOnMainSync(() -> {
                 assertFalse(ShizukuBridge.isRequestingGuardPermission());
                 act.renderConnection();
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                int errorColor = MaterialColors.getColor(statusDot, androidx.appcompat.R.attr.colorError);
+                assertEquals("Returning from connecting to unlisted must restore error dot color",
+                        errorColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertEquals(context.getString(R.string.gms_guard_status_unlisted), statusView.getText().toString());
+                assertErrorPrefixSpanCount(statusView, 1, errorColor);
                 assertTrue(act.ui(R.id.gmsGuardAddBtn).isEnabled());
             });
             ShizukuBridge.guardPermissionTimeoutOverrideMsForTest = -1L;
@@ -609,6 +695,9 @@ public class GmsFreezeGuardTest {
                 act.renderConnection();
                 act.ui(R.id.gmsGuardAddBtn).performClick();
                 assertNotNull(act.activeGmsGuardConsentDialog);
+                TextView consentMsg = act.activeGmsGuardConsentDialog.findViewById(android.R.id.message);
+                assertEquals(context.getString(R.string.gms_guard_consent_body),
+                        consentMsg.getText().toString());
                 act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
             });
             in.waitForIdleSync();
@@ -637,35 +726,78 @@ public class GmsFreezeGuardTest {
         GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
         GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
         MainActivity activity = null;
+        EnhancedRuntime.periodicRefreshPausedForTest = true;
+        PushRuntime.setMonitoringEnabledForTest(context, false);
         try {
             putSystemWhitelist(user, "com.example.a");
             activity = launchMain();
             awaitRuntimeIdle();
             final MainActivity act = activity;
+            GreezerParser.Report zeroFreeze = new GreezerParser.Report(0, null, false);
             GreezerParser.Report freezeReport = new GreezerParser.Report(2, 12000L, true);
+            DeviceIdleParser.DeepDozeInfo normalDoze = new DeviceIdleParser.DeepDozeInfo(
+                    1_800_000L, 240_000L, 30_000L, 1_800_000L);
+            SystemPushPolicy healthyPolicy = SystemPushPolicy.evaluate(
+                    Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreeze, normalDoze);
             SystemPushPolicy freezerOnlyPolicy = SystemPushPolicy.evaluate(
-                    Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, freezeReport, null);
-            SystemPushPolicy unknownDozeFreezerPolicy = SystemPushPolicy.evaluate(
-                    Boolean.TRUE, null, Boolean.TRUE, freezeReport, null);
+                    Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, freezeReport, normalDoze);
 
-            // 1. UNKNOWN_DOZE_AND_FREEZER (opens battery settings, not freezer dialog): plain unlisted subline, no "tap for details".
+            // 1. Collapsed unlisted state pins envRowGmsUnrestricted in red with action button -> jumps to Settings card.
             in.runOnMainSync(() -> {
                 act.envAccessChecker = () -> true;
                 act.selectTab(R.id.nav_connection);
-                act.setEnvironmentExpanded(true);
-                act.renderEnvironment(NetworkProbe.State.REACHABLE, unknownDozeFreezerPolicy, true, false, false);
-                String keepAliveText = ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString();
-                assertTrue(keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_unlisted)));
-                assertFalse("Must not promise freezer details when row action opens battery settings",
-                        keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_unlisted_hint)));
+                act.setEnvironmentExpanded(false);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                TextView badge = act.ui(R.id.envStatusBadge);
+                View rowUnrestricted = act.ui(R.id.envRowGmsUnrestricted);
+                View dotUnrestricted = act.ui(R.id.envGmsUnrestrictedDot);
+                TextView statusUnrestricted = act.ui(R.id.envGmsUnrestrictedStatus);
+                Button actionBtn = act.ui(R.id.envUnrestrictedActionBtn);
+                TextView expandText = act.ui(R.id.envExpandText);
+                LinearLayout items = act.ui(R.id.envItemsContainer);
+                int errorColor = MaterialColors.getColor(statusUnrestricted, androidx.appcompat.R.attr.colorError);
+
+                assertEquals(context.getString(R.string.env_badge_attention_one), badge.getText().toString());
+                assertEquals(View.VISIBLE, items.getVisibility());
+                assertEquals(View.VISIBLE, rowUnrestricted.getVisibility());
+                assertEquals(0, items.indexOfChild(rowUnrestricted));
+                assertEquals(context.getString(R.string.env_gms_unrestricted_unlisted),
+                        statusUnrestricted.getText().toString());
+                assertEquals(errorColor, statusUnrestricted.getCurrentTextColor());
+                assertEquals(errorColor, dotUnrestricted.getBackgroundTintList().getDefaultColor());
+                assertEquals(View.VISIBLE, actionBtn.getVisibility());
+                assertEquals(context.getString(R.string.env_action_open_gms_guard), actionBtn.getText().toString());
+                assertEquals(context.getString(R.string.env_expand_all_details, 6), expandText.getText().toString());
+                actionBtn.performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals(R.id.nav_settings, act.currentTab());
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
+                // Also verify tapping the row itself jumps to the Settings card.
+                act.selectTab(R.id.nav_connection);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                act.ui(R.id.envRowGmsUnrestricted).performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals(R.id.nav_settings, act.currentTab());
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
             });
 
-            // 2. FREEZER_ONLY + unlisted: hint subline; dialog promotes Open unrestricted list to Positive, Battery to Neutral.
+            // 2. Expanded with 24h freezes: keep-alive row stays deduplicated; freezer dialog links to Settings card.
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(true);
+            });
+            awaitRuntimeIdle();
             in.runOnMainSync(() -> {
                 act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
                 String keepAliveText = ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString();
-                assertTrue("Expected unlisted hint subline on HyperOS with 24h freezes",
-                        keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_unlisted_hint)));
+                assertEquals(context.getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+                        + context.getString(R.string.gms_freezer_anomaly_max_net, 2,
+                                context.getString(R.string.duration_seconds, 12)),
+                        keepAliveText);
 
                 act.ui(R.id.envRowGmsKeepAlive).performClick();
                 assertNotNull("Expected freezer explanation dialog", act.activeEnvInfoDialog);
@@ -685,16 +817,32 @@ public class GmsFreezeGuardTest {
                 assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
             });
 
-            // 3. List absent (null): no MILLET subline; dialog uses generic body (no Settings prompt) & hides Neutral.
+            // 3. List absent (null): stays neutral (never pins red or traps card in INCOMPLETE); dialog hides Neutral.
             deleteSystemWhitelist(user);
             in.runOnMainSync(() -> {
                 act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(false);
+            });
+            awaitRuntimeIdle();
+            in.runOnMainSync(() -> {
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                assertEquals(context.getString(R.string.env_badge_normal),
+                        ((TextView) act.ui(R.id.envStatusBadge)).getText().toString());
+                assertEquals(context.getString(R.string.env_summary_healthy_full),
+                        ((TextView) act.ui(R.id.envSummaryText)).getText().toString());
+                assertEquals(View.GONE, act.ui(R.id.envItemsContainer).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+
                 act.setEnvironmentExpanded(true);
                 act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
-                String keepAliveText = ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString();
-                assertFalse(keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_listed)));
-                assertFalse(keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_unlisted)));
-                assertFalse(keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_unlisted_hint)));
+                TextView statusUnrestricted = act.ui(R.id.envGmsUnrestrictedStatus);
+                int bodyColor = MaterialColors.getColor(
+                        statusUnrestricted, com.google.android.material.R.attr.colorOnSurfaceVariant);
+                assertEquals(View.VISIBLE, act.ui(R.id.envRowGmsUnrestricted).getVisibility());
+                assertEquals(context.getString(R.string.env_gms_unrestricted_unavailable),
+                        statusUnrestricted.getText().toString());
+                assertEquals(bodyColor, statusUnrestricted.getCurrentTextColor());
+
                 act.ui(R.id.envRowGmsKeepAlive).performClick();
                 assertNotNull(act.activeEnvInfoDialog);
                 TextView msg = act.activeEnvInfoDialog.findViewById(android.R.id.message);
@@ -706,15 +854,33 @@ public class GmsFreezeGuardTest {
                 act.activeEnvInfoDialog.dismiss();
             });
 
-            // 4. Listed: row shows listed subline; dialog uses listed body & hides Neutral.
+            // 4. Listed: collapsed converges to Healthy (6 items); expanded shows OK green dot + Listed; dialog uses listed body.
             putSystemWhitelist(user, "com.example.a," + SystemPushPolicy.GMS_PACKAGE);
             in.runOnMainSync(() -> {
                 act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(false);
+            });
+            awaitRuntimeIdle();
+            in.runOnMainSync(() -> {
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                assertEquals(context.getString(R.string.env_badge_normal),
+                        ((TextView) act.ui(R.id.envStatusBadge)).getText().toString());
+                assertEquals(context.getString(R.string.env_expand_details, 6),
+                        ((TextView) act.ui(R.id.envExpandText)).getText().toString());
+                assertEquals(View.GONE, act.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+
                 act.setEnvironmentExpanded(true);
                 act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
-                String keepAliveText = ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString();
-                assertTrue("Expected listed subline on HyperOS",
-                        keepAliveText.contains(context.getString(R.string.env_gms_keepalive_millet_listed)));
+                View dotUnrestricted = act.ui(R.id.envGmsUnrestrictedDot);
+                TextView statusUnrestricted = act.ui(R.id.envGmsUnrestrictedStatus);
+                int okColor = MaterialColors.harmonizeWithPrimary(act, act.getColor(R.color.md_status_ok));
+                int bodyColor = MaterialColors.getColor(
+                        statusUnrestricted, com.google.android.material.R.attr.colorOnSurfaceVariant);
+                assertEquals(okColor, dotUnrestricted.getBackgroundTintList().getDefaultColor());
+                assertEquals(context.getString(R.string.env_gms_unrestricted_listed),
+                        statusUnrestricted.getText().toString());
+                assertEquals(bodyColor, statusUnrestricted.getCurrentTextColor());
+
                 act.ui(R.id.envRowGmsKeepAlive).performClick();
                 assertNotNull(act.activeEnvInfoDialog);
                 TextView msg = act.activeEnvInfoDialog.findViewById(android.R.id.message);
@@ -728,6 +894,8 @@ public class GmsFreezeGuardTest {
                 act.activeEnvInfoDialog.dismiss();
             });
         } finally {
+            EnhancedRuntime.periodicRefreshPausedForTest = false;
+            PushRuntime.setMonitoringEnabledForTest(context, true);
             if (activity != null) {
                 activity.finish();
                 in.waitForIdleSync();
@@ -773,6 +941,42 @@ public class GmsFreezeGuardTest {
         divider.setVisibility(View.GONE);
         note.setVisibility(View.GONE);
         measureAndAssertNoEllipsis(root, card, widthPx, title, status);
+
+        // State 4: Connection tab Environment card with pinned unrestricted-list anomaly row and button.
+        View connRoot = LayoutInflater.from(compactContext).inflate(R.layout.tab_connection, null);
+        View envCard = connRoot.findViewById(R.id.environmentCard);
+        View envItems = connRoot.findViewById(R.id.envItemsContainer);
+        View rowUnrestricted = connRoot.findViewById(R.id.envRowGmsUnrestricted);
+        TextView unrestrictedStatus = connRoot.findViewById(R.id.envGmsUnrestrictedStatus);
+        View actionsRow = connRoot.findViewById(R.id.envActionsRow);
+        Button unrestrictedBtn = connRoot.findViewById(R.id.envUnrestrictedActionBtn);
+        envItems.setVisibility(View.VISIBLE);
+        rowUnrestricted.setVisibility(View.VISIBLE);
+        unrestrictedStatus.setText(R.string.env_gms_unrestricted_unlisted);
+        actionsRow.setVisibility(View.VISIBLE);
+        unrestrictedBtn.setVisibility(View.VISIBLE);
+        measureAndAssertNoEllipsis(connRoot, envCard, widthPx, unrestrictedStatus, unrestrictedBtn);
+    }
+
+    private static void assertErrorPrefixSpanCount(TextView tv, int expectedCount, int expectedColor) {
+        CharSequence cs = tv.getText();
+        if (expectedCount == 0) {
+            if (cs instanceof Spanned) {
+                ForegroundColorSpan[] spans = ((Spanned) cs).getSpans(0, cs.length(), ForegroundColorSpan.class);
+                assertEquals("Expected no ForegroundColorSpan on " + cs, 0, spans.length);
+            }
+            return;
+        }
+        assertTrue("Expected Spanned text for error prefix highlight: " + cs, cs instanceof Spanned);
+        Spanned spanned = (Spanned) cs;
+        ForegroundColorSpan[] spans = spanned.getSpans(0, cs.length(), ForegroundColorSpan.class);
+        assertEquals(expectedCount, spans.length);
+        assertEquals(expectedColor, spans[0].getForegroundColor());
+        String plain = cs.toString();
+        int sep = plain.indexOf(" · ");
+        int expectedEnd = sep > 0 ? sep : plain.length();
+        assertEquals(0, spanned.getSpanStart(spans[0]));
+        assertEquals(expectedEnd, spanned.getSpanEnd(spans[0]));
     }
 
     private static void measureAndAssertNoEllipsis(View root, View card, int widthPx, TextView... views) {

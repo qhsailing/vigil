@@ -326,6 +326,101 @@ public class EnvironmentUiModelTest {
     }
 
     @Test
+    public void hyperOsUnrestrictedListEvaluatesListedUnlistedUnavailableAndDisabledGms() {
+        GreezerParser.Report zeroFreezes = new GreezerParser.Report(0, null, false);
+        GreezerParser.Report activeFreezes = new GreezerParser.Report(3, 60_000L, true);
+        DeviceIdleParser.DeepDozeInfo normalDoze = new DeviceIdleParser.DeepDozeInfo(
+                1_800_000L, 240_000L, 30_000L, 1_800_000L);
+        SystemPushPolicy healthyGms = SystemPushPolicy.evaluate(
+                Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreezes, normalDoze);
+
+        // Non-HyperOS ignores gmsUnrestrictedListed completely and stays 5 items.
+        EnvironmentUiModel.Evaluation nonHyperOs = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, healthyGms, true, false, false, false, Boolean.FALSE);
+        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.HIDDEN, nonHyperOs.unrestrictedListDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, nonHyperOs.unrestrictedListTone());
+        assertEquals(EnvironmentUiModel.ActionKind.NONE, nonHyperOs.unrestrictedListAction());
+        assertEquals(5, nonHyperOs.totalItems());
+        assertEquals(0, nonHyperOs.anomalyCount());
+        assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, nonHyperOs.badgeState());
+
+        // HyperOS + GMS disabled hides both keep-alive and unrestricted list rows (4 items).
+        SystemPushPolicy disabledGms = SystemPushPolicy.evaluate(
+                Boolean.FALSE, Boolean.FALSE, Boolean.TRUE, null, normalDoze);
+        EnvironmentUiModel.Evaluation disabledEval = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, disabledGms, true, false, false, true, Boolean.FALSE);
+        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.HIDDEN, disabledEval.unrestrictedListDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, disabledEval.unrestrictedListTone());
+        assertEquals(EnvironmentUiModel.ActionKind.NONE, disabledEval.unrestrictedListAction());
+        assertEquals(4, disabledEval.totalItems());
+        assertEquals(1, disabledEval.anomalyCount());
+
+        // HyperOS + GMS availability unresolved must never raise a premature red anomaly.
+        SystemPushPolicy pendingGms = SystemPushPolicy.evaluate(null, null, Boolean.TRUE);
+        EnvironmentUiModel.Evaluation pendingBusy = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, pendingGms, false, false, true, true, Boolean.FALSE);
+        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.CHECKING, pendingBusy.unrestrictedListDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, pendingBusy.unrestrictedListTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, pendingBusy.unrestrictedListAction());
+        assertEquals(6, pendingBusy.totalItems());
+        assertEquals(0, pendingBusy.anomalyCount());
+        assertEquals(EnvironmentUiModel.BadgeState.CHECKING, pendingBusy.badgeState());
+
+        EnvironmentUiModel.Evaluation pendingIdle = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, pendingGms, false, false, false, true, Boolean.FALSE);
+        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.UNKNOWN, pendingIdle.unrestrictedListDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, pendingIdle.unrestrictedListTone());
+        assertEquals(0, pendingIdle.anomalyCount());
+        assertEquals(EnvironmentUiModel.BadgeState.INCOMPLETE, pendingIdle.badgeState());
+
+        // HyperOS + GMS enabled + Listed -> OK, 6 items, healthy.
+        EnvironmentUiModel.Evaluation listedFull = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, healthyGms, true, false, false, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.LISTED, listedFull.unrestrictedListDetail());
+        assertEquals(EnvironmentUiModel.Tone.OK, listedFull.unrestrictedListTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, listedFull.unrestrictedListAction());
+        assertEquals(6, listedFull.totalItems());
+        assertEquals(0, listedFull.anomalyCount());
+        assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, listedFull.badgeState());
+        assertEquals(EnvironmentUiModel.SummaryKind.HEALTHY_FULL, listedFull.summaryKind());
+
+        EnvironmentUiModel.Evaluation listedBasic = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, healthyGms, false, false, false, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, listedBasic.badgeState());
+        assertEquals(EnvironmentUiModel.SummaryKind.HEALTHY_BASIC, listedBasic.summaryKind());
+
+        // HyperOS + GMS enabled + Unlisted -> ANOMALY (+1), ATTENTION badge, actionable.
+        EnvironmentUiModel.Evaluation unlisted = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, healthyGms, true, false, false, true, Boolean.FALSE);
+        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.UNLISTED, unlisted.unrestrictedListDetail());
+        assertEquals(EnvironmentUiModel.Tone.ANOMALY, unlisted.unrestrictedListTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, unlisted.unrestrictedListAction());
+        assertEquals(6, unlisted.totalItems());
+        assertEquals(1, unlisted.anomalyCount());
+        assertTrue(unlisted.hasActionableAnomalies());
+        assertEquals(EnvironmentUiModel.BadgeState.ATTENTION, unlisted.badgeState());
+
+        // HyperOS + GMS enabled + list unavailable (null) -> NEUTRAL row without permanently trapping card in INCOMPLETE.
+        EnvironmentUiModel.Evaluation unavailable = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, healthyGms, true, false, false, true, null);
+        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.UNAVAILABLE, unavailable.unrestrictedListDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, unavailable.unrestrictedListTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, unavailable.unrestrictedListAction());
+        assertEquals(6, unavailable.totalItems());
+        assertEquals(0, unavailable.anomalyCount());
+        assertFalse(unavailable.hasActionableAnomalies());
+        assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, unavailable.badgeState());
+        assertEquals(EnvironmentUiModel.SummaryKind.HEALTHY_FULL, unavailable.summaryKind());
+
+        SystemPushPolicy advisoryGms = SystemPushPolicy.evaluate(
+                Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, activeFreezes, normalDoze);
+        EnvironmentUiModel.Evaluation unavailableAdvisory = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, advisoryGms, true, false, false, true, null);
+        assertEquals(EnvironmentUiModel.BadgeState.ADVISORY, unavailableAdvisory.badgeState());
+        assertEquals(EnvironmentUiModel.SummaryKind.ADVISORY, unavailableAdvisory.summaryKind());
+    }
+
+    @Test
     public void stabilityMetricsStackOnlyOnNarrowLargeFontScreens() {
         assertFalse(MainActivity.shouldStackStabilityMetrics(411, 1.0f));
         assertFalse(MainActivity.shouldStackStabilityMetrics(411, 1.3f));
