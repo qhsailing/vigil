@@ -1,11 +1,11 @@
 <div align="center">
   <img src="docs/assets/vigil-logo.svg" width="96" height="96" alt="Vigil logo" />
   <h1>Vigil</h1>
-  <p><strong>No-root, default zero-background push diagnostics for HyperOS — check live FCM status from Quick Settings, spot background limits, and jump straight to the right system settings.</strong></p>
+  <p><strong>No-root, zero-background push diagnostics for HyperOS — check live FCM status from Quick Settings, spot background limits, and jump straight to the right system settings.</strong></p>
   <p>
     <a href="https://github.com/qhsailing/vigil/releases/latest"><img src="https://img.shields.io/github/v/release/qhsailing/vigil?style=flat-square&label=Release" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/Root-Not%20Required-2E7D32?style=flat-square" alt="No root required" />
-    <img src="https://img.shields.io/badge/Foreground%20Services-Zero-00695C?style=flat-square" alt="Zero foreground services" />
+    <img src="https://img.shields.io/badge/Background-Zero-00695C?style=flat-square" alt="Zero background" />
     <img src="https://img.shields.io/badge/Android-13%2B-3DDC84?style=flat-square" alt="Android 13+" />
     <a href="LICENSE"><img src="https://img.shields.io/github/license/qhsailing/vigil?style=flat-square" alt="MIT License" /></a>
   </p>
@@ -24,9 +24,9 @@
 
 Built for unrooted daily-driver HyperOS devices that want clear push visibility without unlocking the bootloader, rooting, running background services, or leaving debugging switches enabled:
 
-- **No root, locked bootloader friendly** — read-only by default, with core checks and system settings shortcuts out of the box; an optional HyperOS **Play services freeze guard** can be enabled in Settings to keep `com.google.android.gms` in HyperOS’s unrestricted list via Shizuku.
-- **Grant once for diagnostics, optional guard when needed** — complete the optional [one-time diagnostic grant](docs/DIRECT_DIAGNOSTIC_ACCESS.md#english) via Shizuku or ADB once, then stop Shizuku and disable debugging completely (unless you opt in to the HyperOS **Play services freeze guard**, which uses Shizuku on demand when HyperOS resets the list).
-- **Zero-background architecture** — no foreground service, no persistent notification, no background polling, and no wake locks; active refreshes run only while the UI or Quick Settings panel is visible, and the optional freeze guard wakes briefly only via Android’s `JobScheduler` content trigger when `MILLET_NO_RESTRICT_APP` changes.
+- **No root, locked bootloader friendly** — strictly read-only by default, with core checks and system settings shortcuts out of the box; on HyperOS / MIUI, Vigil also checks whether `com.google.android.gms` is in the unrestricted battery list and offers an optional one-time Shizuku helper to append it.
+- **Grant once, then turn debugging off** — complete the optional [one-time diagnostic grant](docs/DIRECT_DIAGNOSTIC_ACCESS.md#english) via Shizuku or ADB (and optionally add Play services to HyperOS’s unrestricted list once via Shizuku), then stop Shizuku and disable debugging and Developer options completely.
+- **Zero-background architecture** — no foreground service, no persistent notification, no background jobs, no boot receivers, no background polling, and no wake locks; active refreshes run only while the UI or Quick Settings panel is visible.
 - **Quick Settings tile & launcher shortcut** — pull down Quick Settings to check live FCM status and trigger rate-limited reconnects, or long-press the app icon and tap **FCM diagnostics** with zero extra permissions.
 - **Per-app health & direct shortcuts** — inspect Autostart, notification permission, the unrestricted battery list, Android battery exemption, and Recents lock in one place, with apps needing review sorted first and quick jumps to system settings.
 
@@ -36,7 +36,7 @@ Built for unrooted daily-driver HyperOS devices that want clear push visibility 
 
 - **Connection** shows live FCM status, session uptime, and **Last 24 hours** stats at the top; a unified **Environment** card for network, Play services, auto-sync, and sleep/freeze policies in the middle; and a **Watched apps** entry at the bottom.
 - **Apps** lets you choose watched apps, review push and background settings at a glance, and jump directly to each app’s system settings.
-- **Settings & About** handle one-time Shizuku or ADB grants, the optional HyperOS **Play services freeze guard**, the Quick Settings tile, appearance themes, and verified in-app updates.
+- **Settings & About** handle one-time Shizuku or ADB grants, the HyperOS **Play services unrestricted list** check and one-time add flow, the Quick Settings tile, appearance themes, and verified in-app updates.
 
 | Connection | Apps | Settings |
 | :---: | :---: | :---: |
@@ -66,7 +66,7 @@ Seeing `FCM connection: unknown` on first launch is normal — core checks work 
 | --- | --- |
 | **Out of the box (no grant required)** | Per-app checks (Autostart, notification permission, unrestricted battery list, Android battery exemption, force-stopped state, and Recents lock where directly readable), core **Environment** checks (push network, Play services enabled & battery exemption, system auto-sync), system settings shortcuts, **Open FCM diagnostics**, and the launcher **FCM diagnostics** shortcut |
 | **After one-time diagnostic grant** | Adds automatic live **FCM connection** verdicts (`Connected` / `Disconnected`), **Session uptime** and **Last 24 hours** stats (when Play services exposes parsable telemetry), foreground rolling 24-hour Play services freeze and **System deep sleep** checks, live Quick Settings tile refreshes, and fallback Recents lock reads on restricted ROMs |
-| **Optional: Play services freeze guard (HyperOS / MIUI, Shizuku)** | Off by default. When explicitly enabled in **Settings**, uses Android’s `JobScheduler` content trigger (zero foreground service) and authorized Shizuku to re-append only `com.google.android.gms` into `MILLET_NO_RESTRICT_APP` if the system resets it (requires Vigil Autostart and Shizuku kept active) |
+| **Optional: Play services unrestricted list (HyperOS / MIUI, one-time Shizuku)** | Read-only status check works out of the box with zero permissions. When Play services is missing from `MILLET_NO_RESTRICT_APP`, tap **Add to unrestricted list via Shizuku** in **Settings** and confirm to append only `com.google.android.gms` once; the helper exits immediately so you can turn off Shizuku and Developer options right away |
 
 <a id="one-time-diagnostic-access"></a>
 
@@ -127,7 +127,7 @@ Seeing `FCM connection: unknown` on first launch is normal — core checks work 
 
 - **Check Last 24 hours first**: HyperOS periodically triggers background freezes during screen-off idle. If **Disconnects** is low and **Max push delay** is short, occasional brief freezes rarely disrupt delivery, so Vigil classifies them as a calm **tip**.
 - **Why Play services has no “Unrestricted” switch**: Some HyperOS builds (such as certain HyperOS 4 CN builds) manage Google Play services as a privileged system component and omit the battery **Unrestricted** toggle on its details screen. Not seeing that toggle is normal; just confirm **Environment** does not warn that Play services lacks Android battery exemption (if your ROM exposes the switch, set it to **Unrestricted**).
-- **About `network suspended` and the optional freeze guard**: This tag means network-freeze markers appeared in Play services’ freeze logs (it does not prove an individual FCM socket was cut; if a ROM omits timestamps, the count falls back to untimestamped dump entries). On some HyperOS / MIUI builds where `greezer` frequently freezes Play services and drops FCM after screen-off (for example if PowerKeeper resets `MILLET_NO_RESTRICT_APP` on app installs/updates/uninstalls or battery edits), you can enable the optional **Settings → Play services freeze guard** (requires Vigil **Autostart**, recommended **Unrestricted** battery for Vigil, and an active Shizuku service). Also check Question 3 and the [Push Freeze & Delay Troubleshooting Guide](docs/PUSH_TROUBLESHOOTING.md#english-guide).
+- **About `network suspended` and HyperOS’s unrestricted list**: This tag means network-freeze markers appeared in Play services’ freeze logs (it does not prove an individual FCM socket was cut; if a ROM omits timestamps, the count falls back to untimestamped dump entries). On HyperOS / MIUI builds where `greezer` frequently freezes Play services and drops FCM after screen-off, open **Settings → Play services unrestricted list** to see whether Play services is listed and, if needed, tap **Add to unrestricted list via Shizuku** once (afterward you can turn off Shizuku and Developer options immediately). Routine app updates normally keep Play services listed, but changing any app’s battery policy (or uninstalling an unrestricted app) in system settings may reset HyperOS’s list — return to **Settings** to add it back in one tap if needed. Also check Question 3 and the [Push Freeze & Delay Troubleshooting Guide](docs/PUSH_TROUBLESHOOTING.md#english-guide).
 
 ### 3. How do I fix high 24-hour disconnects, long max push delay, or closed and timed-out connections?
 
@@ -160,7 +160,7 @@ When **Main disconnect reason** repeatedly shows **Connection closed by network 
 
 ### 7. Can Shizuku and Developer options stay off after granting? Do updates keep grants, and how do I revoke?
 
-- **Yes, turn everything off (for diagnostics)**: Once diagnostic access is ready, Vigil runs its fixed read-only queries under its own UID, so you can stop or uninstall Shizuku and turn off wireless debugging, USB debugging, and Developer options completely. Only if you explicitly enable the optional HyperOS **Play services freeze guard** does Vigil require Shizuku to stay running (restarting Shizuku after reboots) so it can re-append `com.google.android.gms` when HyperOS resets `MILLET_NO_RESTRICT_APP`.
+- **Yes, turn everything off**: Once diagnostic access is ready (and, if desired on HyperOS, Play services has been added to the unrestricted list), Vigil runs its fixed read-only queries under its own UID and requires no background Shizuku service — you can stop or uninstall Shizuku and turn off wireless debugging, USB debugging, and Developer options completely. If changing another app’s battery policy in system settings later resets HyperOS’s unrestricted list, start Shizuku briefly once to add Play services back and turn it off again.
 - **Reboots & updates normally keep grants**: Reboots, in-app **Check for updates**, and same-certificate `adb install -r` upgrades normally preserve diagnostic grants and your watched list (OEM policies or uninstalling can still clear them; cloud backup is disabled, so a new device needs one-time setup again).
 - **Revoking & reporting issues**: Revoke anytime via the commands in [One-Time Diagnostic Grants · Revoke](docs/DIRECT_DIAGNOSTIC_ACCESS.md#revoke) (or by uninstalling); cached FCM verdicts clear back to `unknown`. When filing an issue, tap **Settings → About → Copy diagnostic environment** to copy the app version, Android and HyperOS/MIUI versions, and device model.
 
@@ -170,8 +170,8 @@ When **Main disconnect reason** repeatedly shows **Connection closed by network 
 
 ## Privacy and Boundaries
 
-- **Read-only by default, no telemetry**: Strictly read-only out of the box and collects no analytics. Only if you explicitly turn on the optional HyperOS **Play services freeze guard** in **Settings** will Vigil write only `com.google.android.gms` back into `MILLET_NO_RESTRICT_APP` via authorized Shizuku when HyperOS resets the list (exiting the helper immediately after each write). Vigil probes `mtalk.google.com` only on foreground network changes or manual refresh, and contacts GitHub Releases only when you tap **Check for updates** or **Install update**.
-- **Zero-background architecture**: Declares no foreground service permission, persistent notification, background polling, or wake locks. Active 5-second refreshes run only while the Connection tab or Quick Settings tile is visible (a default-network change may trigger a single refresh while the process naturally remains in memory), pause if Android reclaims the process, and resume when you open Vigil or expand the tile. The optional freeze guard uses Android’s event-driven `JobScheduler` `TriggerContentUri` (and enables a minimal `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` receiver only while turned on to re-register that trigger).
+- **Read-only by default, no telemetry**: Strictly read-only out of the box and collects no analytics. Only when you explicitly tap **Add to unrestricted list via Shizuku** in **Settings** on HyperOS and confirm will Vigil run a one-time Shizuku helper call to append only `com.google.android.gms` into `MILLET_NO_RESTRICT_APP` (exiting the helper immediately when done). Vigil probes `mtalk.google.com` only on foreground network changes or manual refresh, and contacts GitHub Releases only when you tap **Check for updates** or **Install update**.
+- **Zero-background architecture**: Declares no foreground service permission, boot receiver, background job, persistent notification, background polling, or wake locks. Active 5-second refreshes run only while the Connection tab or Quick Settings tile is visible (a default-network change may trigger a single refresh while the process naturally remains in memory), pause if Android reclaims the process, and resume when you open Vigil or expand the tile.
 - **Accurate verdicts**: Automatic FCM verdicts expire after 15 seconds, re-verify permissions on read and render, and refresh or clear on network or usage-access changes. Network reachability never reports FCM as Connected.
 - **Diagnostic scope**: Vigil inspects device push health and links to system settings; it cannot guarantee delivery for every third-party app (network/proxy routing, GMS, notification channels, and each app’s own server policies all apply).
 

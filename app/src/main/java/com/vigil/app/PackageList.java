@@ -47,7 +47,7 @@ final class PackageList {
             }
             for (int i = 0; i < currentRaw.length(); i++) {
                 char ch = currentRaw.charAt(i);
-                if (ch == '\0' || ch == '\r' || ch == '\n' || (ch < 0x20 && ch != '\t')) {
+                if (Character.isISOControl(ch) && ch != '\t') {
                     throw new IllegalArgumentException("Whitelist contains control characters");
                 }
             }

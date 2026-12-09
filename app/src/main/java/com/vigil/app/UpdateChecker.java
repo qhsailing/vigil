@@ -486,7 +486,7 @@ final class UpdateChecker {
                 .append("Architecture: ").append(is64Bit ? "64-bit" : "32-bit").append('\n')
                 .append("Direct diagnostic access: ").append(directAccessReady ? "Ready" : "Not granted");
         if (gmsFreezeGuardSummary != null && !gmsFreezeGuardSummary.trim().isEmpty()) {
-            summary.append('\n').append("GMS freeze guard: ").append(gmsFreezeGuardSummary.trim());
+            summary.append('\n').append("GMS unrestricted list: ").append(gmsFreezeGuardSummary.trim());
         }
         return summary.toString();
     }

@@ -79,7 +79,9 @@ public class PackageListTest {
     }
 
     @Test public void appendIfAbsentRejectsControlCharactersAndOversizedPayloads() {
-        for (String bad : new String[]{"com.a\ncom.b", "com.a\rcom.b", "com.a\r", "com.a\0com.b", "\u0007com.a"}) {
+        for (String bad : new String[]{
+                "com.a\ncom.b", "com.a\rcom.b", "com.a\r", "com.a\0com.b", "\u0007com.a",
+                "com.a\u007fcom.b", "com.a\u0080com.b", "com.a\u009fcom.b"}) {
             try {
                 PackageList.appendIfAbsent(bad, SystemPushPolicy.GMS_PACKAGE);
                 fail("Expected IllegalArgumentException for control chars");

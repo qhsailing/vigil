@@ -5,122 +5,83 @@ import static org.junit.Assert.*;
 
 public class GmsFreezeGuardUiModelTest {
 
-    @Test public void disablesCleanlyOnNonHyperOsAndUnavailableGms() {
+    @Test public void hidesCardOnUnsupportedRomAndHandlesNullInput() {
+        GmsFreezeGuardUiModel.Evaluation nullEval = GmsFreezeGuardUiModel.evaluate(null);
+        assertFalse(nullEval.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.NEUTRAL, nullEval.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.HIDDEN_UNSUPPORTED_ROM, nullEval.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, nullEval.buttonState());
+        assertFalse(nullEval.showPitfallNote());
+
         GmsFreezeGuardUiModel.Evaluation nonHyperOs = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        false, true, false, false, false, false, GmsFreezeGuard.Outcome.NONE,
-                        0, 0L, AutostartStatusReader.Status.DISABLED, false, false, false, false, false));
-        assertFalse(nonHyperOs.switchChecked());
-        assertFalse(nonHyperOs.switchEnabled());
-        assertFalse(nonHyperOs.prereqVisible());
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.UNSUPPORTED_ROM, nonHyperOs.statusKind());
-        assertFalse(nonHyperOs.hasAnyAction());
-
-        GmsFreezeGuardUiModel.Evaluation noGmsOff = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, false, false, false, false, false, GmsFreezeGuard.Outcome.NONE,
-                        0, 0L, AutostartStatusReader.Status.ENABLED, true, true, true, true, true));
-        assertFalse(noGmsOff.switchChecked());
-        assertFalse(noGmsOff.switchEnabled());
-        assertFalse(noGmsOff.prereqVisible());
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.GMS_UNAVAILABLE, noGmsOff.statusKind());
-
-        // If previously enabled before GMS got disabled, switch stays enabled so user can turn it off.
-        GmsFreezeGuardUiModel.Evaluation noGmsOn = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, false, true, false, false, false, GmsFreezeGuard.Outcome.GMS_UNAVAILABLE,
-                        0, 0L, AutostartStatusReader.Status.ENABLED, true, true, true, true, true));
-        assertTrue(noGmsOn.switchChecked());
-        assertTrue(noGmsOn.switchEnabled());
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.GMS_UNAVAILABLE, noGmsOn.statusKind());
+                new GmsFreezeGuardUiModel.Input(false, true, Boolean.FALSE, false, false, true, true));
+        assertFalse(nonHyperOs.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.HIDDEN_UNSUPPORTED_ROM, nonHyperOs.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, nonHyperOs.buttonState());
+        assertFalse(nonHyperOs.showPitfallNote());
     }
 
-    @Test public void offStateDistinguishesListedVsUnlistedWithoutShowingPrereqs() {
-        GmsFreezeGuardUiModel.Evaluation offListed = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, true, false, true, false, false, GmsFreezeGuard.Outcome.NONE,
-                        0, 0L, AutostartStatusReader.Status.DISABLED, false, false, false, false, false));
-        assertFalse(offListed.switchChecked());
-        assertTrue(offListed.switchEnabled());
-        assertFalse(offListed.prereqVisible());
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.DISABLED_LISTED, offListed.statusKind());
+    @Test public void hidesActionAndPitfallNoteWhenGmsOrListUnavailable() {
+        GmsFreezeGuardUiModel.Evaluation noGms = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, false, Boolean.FALSE, false, false, true, true));
+        assertTrue(noGms.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.NEUTRAL, noGms.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.GMS_UNAVAILABLE, noGms.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, noGms.buttonState());
+        assertFalse(noGms.showPitfallNote());
 
-        GmsFreezeGuardUiModel.Evaluation offUnlisted = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, true, false, false, false, false, GmsFreezeGuard.Outcome.NONE,
-                        0, 0L, AutostartStatusReader.Status.DISABLED, false, false, false, false, false));
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.DISABLED_UNLISTED, offUnlisted.statusKind());
+        GmsFreezeGuardUiModel.Evaluation noList = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, null, false, false, true, true));
+        assertTrue(noList.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.NEUTRAL, noList.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.LIST_UNAVAILABLE, noList.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, noList.buttonState());
+        assertFalse(noList.showPitfallNote());
     }
 
-    @Test public void activeStatesCoverHealthyPrereqRiskShizukuBlockersAndBackoff() {
-        // Fully healthy with restore stats
-        GmsFreezeGuardUiModel.Evaluation healthy = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, true, true, true, false, false, GmsFreezeGuard.Outcome.RESTORED,
-                        3, 1_700_000_000_000L, AutostartStatusReader.Status.ENABLED, true, true,
-                        true, true, true));
-        assertTrue(healthy.switchChecked());
-        assertTrue(healthy.prereqVisible());
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.ACTIVE_PROTECTED, healthy.statusKind());
-        assertTrue(healthy.showRestoreStats());
-        assertEquals(GmsFreezeGuardUiModel.Tone.OK, healthy.autostartTone());
-        assertEquals(GmsFreezeGuardUiModel.Tone.OK, healthy.batteryTone());
-        assertEquals(GmsFreezeGuardUiModel.Tone.OK, healthy.shizukuTone());
-        assertFalse(healthy.hasAnyAction());
+    @Test public void protectedStateShowsOkToneHidesWriteButtonAndKeepsPitfallNote() {
+        GmsFreezeGuardUiModel.Evaluation protectedEval = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.TRUE, false, false, false, false));
+        assertTrue(protectedEval.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.OK, protectedEval.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.PROTECTED, protectedEval.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, protectedEval.buttonState());
+        assertTrue(protectedEval.showPitfallNote());
+    }
 
-        // Listed, but Autostart disabled + battery not exempt -> prereq risk + action buttons
-        GmsFreezeGuardUiModel.Evaluation risk = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, true, true, true, false, false, GmsFreezeGuard.Outcome.ALREADY_LISTED,
-                        0, 0L, AutostartStatusReader.Status.DISABLED, false, false,
-                        true, true, true));
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.ACTIVE_PROTECTED_PREREQ_RISK, risk.statusKind());
-        assertFalse(risk.showRestoreStats());
-        assertEquals(GmsFreezeGuardUiModel.Tone.ANOMALY, risk.autostartTone());
-        assertEquals(GmsFreezeGuardUiModel.Tone.ADVISORY, risk.batteryTone());
-        assertFalse(risk.showRepairAction());
-        assertTrue(risk.showAutostartAction());
-        assertTrue(risk.showBatteryAction());
-        assertFalse(risk.showShizukuAction());
+    @Test public void unlistedStatesCoverInFlightConnectingAndThreeShizukuStates() {
+        GmsFreezeGuardUiModel.Evaluation adding = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, true, false, true, true));
+        assertTrue(adding.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.ADVISORY, adding.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.ADDING, adding.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.ADDING, adding.buttonState());
+        assertTrue(adding.showPitfallNote());
 
-        // Unlisted + Shizuku not running
-        GmsFreezeGuardUiModel.Evaluation noShizukuStart = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, true, true, false, false, false, GmsFreezeGuard.Outcome.SHIZUKU_UNAVAILABLE,
-                        1, 1_700_000_000_000L, AutostartStatusReader.Status.ENABLED, true, true,
-                        true, false, false));
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.ACTIVE_NEEDS_SHIZUKU_START, noShizukuStart.statusKind());
-        assertFalse(noShizukuStart.showRepairAction());
-        assertTrue(noShizukuStart.showShizukuAction());
-        assertEquals(GmsFreezeGuardUiModel.ShizukuDetail.NOT_RUNNING, noShizukuStart.shizukuDetail());
+        GmsFreezeGuardUiModel.Evaluation connecting = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, true, true, true));
+        assertEquals(GmsFreezeGuardUiModel.Tone.ADVISORY, connecting.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.CONNECTING_SHIZUKU, connecting.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.CONNECTING, connecting.buttonState());
+        assertTrue(connecting.showPitfallNote());
 
-        // Unlisted + Shizuku running but unauthorized
-        GmsFreezeGuardUiModel.Evaluation needsAuth = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, true, true, false, false, false, GmsFreezeGuard.Outcome.SHIZUKU_UNAUTHORIZED,
-                        0, 0L, AutostartStatusReader.Status.ENABLED, true, true,
-                        true, true, false));
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.ACTIVE_NEEDS_SHIZUKU_AUTH, needsAuth.statusKind());
-        assertEquals(GmsFreezeGuardUiModel.ShizukuDetail.NEEDS_AUTH, needsAuth.shizukuDetail());
-        assertTrue(needsAuth.showShizukuAction());
+        GmsFreezeGuardUiModel.Evaluation ready = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, false, true, true));
+        assertEquals(GmsFreezeGuardUiModel.Tone.ADVISORY, ready.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.UNLISTED_SHIZUKU_READY, ready.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, ready.buttonState());
+        assertTrue(ready.showPitfallNote());
 
-        // Unlisted + Shizuku ready + backoff deferred -> exposes manual Repair now button
-        GmsFreezeGuardUiModel.Evaluation backoff = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, true, true, false, false, true, GmsFreezeGuard.Outcome.BACKOFF_DEFERRED,
-                        4, 1_700_000_000_000L, AutostartStatusReader.Status.ENABLED, true, true,
-                        true, true, true));
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.ACTIVE_BACKOFF_DEFERRED, backoff.statusKind());
-        assertTrue(backoff.showRepairAction());
-        assertFalse(backoff.showShizukuAction());
+        GmsFreezeGuardUiModel.Evaluation stopped = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, false, true, false));
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.UNLISTED_SHIZUKU_NOT_RUNNING, stopped.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, stopped.buttonState());
+        assertTrue(stopped.showPitfallNote());
 
-        // Repairing in flight suppresses Repair now button
-        GmsFreezeGuardUiModel.Evaluation repairing = GmsFreezeGuardUiModel.evaluate(
-                new GmsFreezeGuardUiModel.Input(
-                        true, true, true, false, true, false, GmsFreezeGuard.Outcome.NONE,
-                        0, 0L, AutostartStatusReader.Status.ENABLED, true, true,
-                        true, true, true));
-        assertEquals(GmsFreezeGuardUiModel.StatusKind.REPAIRING, repairing.statusKind());
-        assertFalse(repairing.showRepairAction());
+        GmsFreezeGuardUiModel.Evaluation missing = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, false, false, false));
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.UNLISTED_SHIZUKU_MISSING, missing.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, missing.buttonState());
+        assertTrue(missing.showPitfallNote());
     }
 }

@@ -68,15 +68,26 @@ public final class SettingsUserService extends ISettingsService.Stub {
 
     @Override public synchronized int ensureGmsUnrestricted() {
         int userId = verifyOwnCallerUserId();
-        String current = readWhitelistRaw(userId);
-        PackageList.AppendResult next = PackageList.appendIfAbsent(current, SystemPushPolicy.GMS_PACKAGE);
+        String initial = readWhitelistRaw(userId);
+        if (initial == null) {
+            throw new IllegalStateException("Whitelist key is absent on this ROM");
+        }
+        PackageList.AppendResult next = PackageList.appendIfAbsent(initial, SystemPushPolicy.GMS_PACKAGE);
         if (!next.changed()) {
             return GmsFreezeGuard.HELPER_RESULT_ALREADY_PRESENT;
+        }
+        // Re-read immediately before writing and abort if another process modified the list
+        // between reads, shrinking the non-atomic read-modify-write window on Settings.System.
+        String beforeWrite = readWhitelistRaw(userId);
+        if (!initial.equals(beforeWrite)) {
+            throw new IllegalStateException("Whitelist changed concurrently before write");
         }
         String user = Integer.toString(userId);
         run("/system/bin/settings", "--user", user, "put", "system", SettingsGuard.KEY, next.value());
         String verified = readWhitelistRaw(userId);
-        if (!PackageList.containsPackage(verified, SystemPushPolicy.GMS_PACKAGE)) {
+        if (verified == null
+                || !PackageList.containsPackage(verified, SystemPushPolicy.GMS_PACKAGE)
+                || !PackageList.parse(verified).containsAll(PackageList.parse(initial))) {
             throw new IllegalStateException("Whitelist update verification failed");
         }
         return GmsFreezeGuard.HELPER_RESULT_APPLIED;

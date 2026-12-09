@@ -12,7 +12,7 @@ Vigil 可以用应用自身的诊断权限读取自动连接状态。授予该�
 
 授权完成后，应用会自动释放自己的辅助进程并关闭临时连接，同时在「设置 → 诊断权限」显示「诊断权限已就绪」；之后回到连接页即可自动刷新出实时连接状态与「上次检查」时间，此时你可以停止 Shizuku、关闭 USB／无线调试及开发者选项。若受限设置仍处于拦截状态未能自动放行，授权反馈和「设置 → 诊断权限」都会给出温和提示，以便后续必要时通过 **「设置 → 关于 → 系统应用信息」** 手动允许受限设置。系统可能拒绝部分授权，此时显示未完成；不会把未成功的操作显示为已授权，也不会在撤销后自动重新授权。
 
-普通诊断检查默认保持只读；此处一次性诊断授权仅在用户确认后授予本应用自身诊断权限，不修改 GMS 名单或电池策略。若你后续在「设置 → Play 服务防冻结守护」中主动开启可选的 HyperOS / MIUI 防冻结守护，Vigil 才会通过同一受控辅助进程的独立固定接口（同样校验调用方 UID 为 `com.vigil.app`，硬编码键名 `MILLET_NO_RESTRICT_APP` 与目标包名 `com.google.android.gms`，不接受外部任意命令或参数）在内容触发防抖稳定后按原条目保留格式仅追加 Play 服务，并在每次写入后立即退出独立的守护辅助进程；该可选功能依赖保持 Shizuku 运行及开启 Vigil 自启动，且随时关闭开关即停止后续写入（注：Android `Settings.System` 不提供原子列表追加 API，因此采用内容触发防抖延迟降低并发写入窗口）。
+普通诊断检查默认保持只读；此处一次性诊断授权仅在用户确认后授予本应用自身诊断权限，不修改 GMS 名单或电池策略。若你后续在 HyperOS / MIUI 设备的「设置 → Play 服务防冻结（省电无限制名单）」中主动点击「通过 Shizuku 加入省电无限制名单」并二次确认，Vigil 才会通过同一受控辅助进程的独立固定接口（同样校验调用方 UID 为 `com.vigil.app`，硬编码键名 `MILLET_NO_RESTRICT_APP` 与目标包名 `com.google.android.gms`，不接受外部任意命令或参数）仅追加 Play 服务，并在本次写入完成后立即销毁独立的 `:settings_guard` 辅助进程；之后即可立即停止 Shizuku 并关闭调试，全程无后台任务、无开机自启接收器（注：Android `Settings.System` 不提供原子列表追加 API，辅助进程会在写入前复读并在检测到变化时中止，但写入瞬间若系统同时修改其他应用省电策略仍可能覆盖，因此确认弹窗会提示执行此刻勿同时调整其他应用电池设置）。
 
 ## 手动通过 ADB 授权
 
@@ -28,7 +28,7 @@ adb shell cmd appops set --user 0 com.vigil.app GET_USAGE_STATS allow
 
 `0` 对应设备主用户；如果 Vigil 安装在次级用户、应用双开或工作资料中，先运行 `adb shell pm list users` 查出对应用户编号，并将命令中的 `0` 替换为实际用户编号。这不是普通运行时权限弹窗。
 
-执行完成后返回连接页或展开磁贴，连接页将自动读取实时状态并显示「上次检查」时间（不再提示前往设置授权），「设置 → 诊断权限」显示「诊断权限已就绪」。此时可关闭无线调试、停止 Shizuku。Android 通常在重启和同签名更新后保留这些授权；卸载、撤销或厂商策略可能使其失效。权限具备比连接状态更广的系统诊断、应用使用信息读取能力，应用通过新路径仅执行当前用户的固定 GMS 服务读取（含连接稳定性摘要）、前台可见时的系统休眠／冻结只读诊断（`greezer` 与 `deviceidle`）以及直接读取受限时的后台任务锁定（`locked_apps`）只读提取，不提供任意命令或系统策略写入接口；新增的一次性授权仅作用于本应用的诊断权限。
+执行完成后返回连接页或展开磁贴，连接页将自动读取实时状态并显示「上次检查」时间（不再提示前往设置授权），「设置 → 诊断权限」显示「诊断权限已就绪」。此时可关闭无线调试、停止 Shizuku。Android 通常在重启和同签名更新后保留这些授权；卸载、撤销或厂商策略可能使其失效。权限具备比连接状态更广的系统诊断、应用使用信息读取能力，该诊断读取路径仅执行当前用户的固定 GMS 服务读取（含连接稳定性摘要）、前台可见时的系统休眠／冻结只读诊断（`greezer` 与 `deviceidle`）以及直接读取受限时的后台任务锁定（`locked_apps`）只读提取，不提供任意命令或系统策略写入接口；新增的一次性授权仅作用于本应用的诊断权限。
 
 ## 撤销
 
@@ -99,4 +99,4 @@ adb shell cmd appops set --user 0 com.vigil.app ACCESS_RESTRICTED_SETTINGS deny
 
 - Vigil reports live connection verdicts only when `DUMP`, `PACKAGE_USAGE_STATS`, and `GET_USAGE_STATS` (allowed or default) are ready; `ACCESS_RESTRICTED_SETTINGS` is optional/best-effort.
 - Unknown, unsupported, and expired evidence remain distinct from Disconnected. Diagnostic reads after one-time setup remain strictly read-only and work without Shizuku afterward.
-- Separately, if you opt in to the HyperOS / MIUI **Play services freeze guard** in **Settings**, Vigil uses a fixed, caller-UID-verified helper method to preserve existing entries verbatim and append only `com.google.android.gms` back into `MILLET_NO_RESTRICT_APP` via authorized Shizuku after a short content-trigger settle delay (exiting the dedicated guard helper immediately after each write, using `JobScheduler` `TriggerContentUri` with zero foreground service or polling; requires Vigil Autostart and an active Shizuku service; note Android `Settings.System` does not expose an atomic CAS append API).
+- Separately, on HyperOS / MIUI devices, if you explicitly tap **Add to unrestricted list via Shizuku** in **Settings → Play services unrestricted list** and confirm, Vigil uses a fixed, caller-UID-verified helper method to read `MILLET_NO_RESTRICT_APP`, append only `com.google.android.gms`, re-check right before writing (aborting if the list changed), and exit the dedicated `:settings_guard` helper immediately — no background jobs, no boot receivers, and Shizuku / debugging can be turned off right afterward (note Android `Settings.System` does not expose an atomic CAS append API, so a simultaneous edit by the system at that exact instant could still be overwritten; avoid editing another app’s battery settings at confirmation time).
