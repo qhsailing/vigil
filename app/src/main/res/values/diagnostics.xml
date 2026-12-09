@@ -30,7 +30,6 @@
     <string name="env_action_vpn_settings">VPN settings</string>
     <string name="env_action_gms_settings">Play services settings</string>
     <string name="env_action_gms_battery">Play services battery</string>
-    <string name="env_action_open_apps_tab">Open Apps</string>
     <string name="env_action_view_details">View details and tips</string>
     <string name="env_a11y_open_network_settings">Open network settings</string>
     <string name="env_a11y_open_vpn_settings">Open VPN settings</string>
@@ -41,8 +40,8 @@
     <string name="env_gms_freezer_dialog_title">About Play services freezes</string>
     <string name="env_gms_freezer_dialog_body">Google Play services is exempt from Android battery optimization. Some HyperOS builds (such as HyperOS 4 CN) do not show an Unrestricted battery toggle for Play services — not seeing that switch is normal. If your ROM provides one, tap below to confirm it is set to Unrestricted.\n\nBackground freezes during screen-off idle are scheduled by HyperOS and cannot be disabled without root (“network suspended” means network connections were paused while frozen). Compare with the 24-hour disconnect stats at the top: occasional short freezes rarely affect push delivery; if disconnects are frequent or long, see the troubleshooting guide in Settings → About → Documentation &amp; guides.</string>
     <string name="env_deep_doze_dialog_title">System deep sleep</string>
-    <string name="env_deep_doze_dialog_body">Android and HyperOS have no Settings switch for the deep-sleep delay (restoring default timings requires ADB). During deep sleep, normal-priority alerts (such as some email) may be deferred, while high-priority push messages can still wake apps.\n\nWhat you can check: tap below to open the Apps tab, select a time-sensitive app, and open its system Battery settings to relax background restrictions (normal-priority FCM may still be deferred in Doze).</string>
-    <string name="env_deep_doze_info_dialog_body">Deep sleep (Deep Doze) is Android’s screen-off power-saving mode. High-priority push messages can still wake apps, while normal-priority alerts (such as some email) may be deferred and batched.\n\nTo review an app’s background battery policy, tap below to open the Apps tab, select the app, and open its system Battery settings to relax restrictions (normal-priority FCM may still be deferred in Doze).</string>
+    <string name="env_deep_doze_dialog_body">Android and HyperOS have no Settings switch for the deep-sleep delay. During deep sleep, high-priority FCM messages can still wake apps, while normal-priority FCM (such as some email) may be deferred into maintenance windows at the system and Play services layer — per-app battery exemption does not change FCM priority or guarantee immediate delivery.\n\nWhat you can check: confirm Battery Saver or scheduled Sleep mode power rules are not active. If a prior tool or script wrote custom device_idle_constants, see the reversible ADB check in Settings → About → Documentation &amp; guides.</string>
+    <string name="env_deep_doze_info_dialog_body">Deep sleep (Deep Doze) is Android’s screen-off power-saving mode. High-priority FCM messages can still wake apps without per-app Unrestricted battery, while normal-priority FCM (such as some email) may be deferred and batched at the system and Play services layer — per-app battery exemption does not guarantee immediate delivery.\n\nPer-app Unrestricted battery is only needed for VPN / proxy apps or non-FCM apps that keep their own background connection.</string>
     <string name="env_item_network_title">Push server network</string>
     <string name="env_item_gms_title">Google Play services</string>
     <string name="env_gms_enabled">Enabled</string>
@@ -67,7 +66,7 @@
     <string name="gms_freezer_anomaly_net">Background freezes in 24h: %1$d (network suspended)</string>
     <string name="gms_freezer_anomaly_max">Background freezes in 24h: %1$d (longest %2$s)</string>
     <string name="gms_freezer_anomaly_max_net">Background freezes in 24h: %1$d (longest %2$s · network suspended)</string>
-    <string name="deep_doze_shortened_anomaly">Deep sleep threshold is shortened to about %1$s after screen-off; normal-priority alerts (such as email) may be delayed.</string>
+    <string name="deep_doze_shortened_anomaly">Deep sleep threshold is shortened to about %1$s after screen-off; normal-priority alerts (such as some email) may be delayed.</string>
     <string name="duration_seconds">%1$ds</string>
     <string name="duration_minutes">%1$dm</string>
     <string name="duration_minutes_seconds">%1$dm&#160;%2$ds</string>
@@ -98,7 +97,7 @@
     <string name="permission_unknown">Unknown</string>
     <string name="notifications_label">Notification permission: %1$s</string>
     <string name="doze_label">Android battery exemption: %1$s</string>
-    <string name="doze_normal_priority_hint">Normal-priority alerts (such as email) may be deferred by the system while idle.</string>
+    <string name="battery_policy_hint">FCM apps generally don’t need Unrestricted battery. Reserve it for VPN / proxy apps or non-FCM apps that keep their own background connection.</string>
     <string name="stopped_yes">Force-stopped: Yes (open the app once to resume)</string>
     <string name="stopped_no">Force-stopped: No</string>
     <string name="stopped_unknown">Force-stopped: Unknown</string>

@@ -1128,68 +1128,67 @@ public class PushDashboardTest {
    workerExited.await(10, TimeUnit.SECONDS);
   }
  }
- @Test public void appDetailsSheetDisplaysConditionalDozeHintImmediatelyBelowDozeRow() {
+ @Test public void appDetailsSheetDisplaysNeutralBatteryRowsAndAlwaysVisiblePolicyHint() {
   in.runOnMainSync(() -> {
    try {
     FcmAppScanner.AppEntry app = new FcmAppScanner.AppEntry("com.example.mail", "Mail App", true);
-    Set<String> whitelist = Collections.singleton(app.packageName);
-    Field dozeField = AppDiagnostics.class.getDeclaredField("ignoresDoze");
-    dozeField.setAccessible(true);
+    Boolean[][] pairs = {
+        { Boolean.FALSE, Boolean.FALSE },
+        { Boolean.TRUE, Boolean.TRUE },
+        { null, null },
+        { Boolean.FALSE, Boolean.TRUE }
+    };
+    for (Boolean[] pair : pairs) {
+     Boolean listed = pair[0];
+     Boolean exempt = pair[1];
+     AppDiagnostics row = new AppDiagnostics(
+         app, AutostartStatusReader.Status.ENABLED, listed,
+         Boolean.TRUE, exempt, Boolean.FALSE, Boolean.FALSE, false);
+     assertFalse("Battery list / Doze states must not mark app as needing attention", row.needsAttention());
 
-    AppDiagnostics notExempt = healthyRow(activity, app, whitelist, Collections.emptySet());
-    dozeField.set(notExempt, Boolean.FALSE);
-    assertFalse("Per-app Doze exemption off must not mark app as needing attention", notExempt.needsAttention());
+     activity.showApp(row);
+     assertNotNull(activity.activeAppSheet);
+     assertTrue(activity.activeAppSheet.isShowing());
+     View detailRoot = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+     TextView detailAutostart = detailRoot.findViewById(R.id.detailAutostart);
+     TextView detailStopped = detailRoot.findViewById(R.id.detailStopped);
+     TextView detailLocked = detailRoot.findViewById(R.id.detailLocked);
+     TextView detailList = detailRoot.findViewById(R.id.detailList);
+     TextView detailDoze = detailRoot.findViewById(R.id.detailDoze);
+     TextView detailDozeHint = detailRoot.findViewById(R.id.detailDozeHint);
+     assertTrue(detailDoze.getParent() instanceof android.view.ViewGroup);
+     android.view.ViewGroup backgroundContainer = (android.view.ViewGroup) detailDoze.getParent();
+     assertSame(backgroundContainer, detailAutostart.getParent());
+     assertSame(backgroundContainer, detailStopped.getParent());
+     assertSame(backgroundContainer, detailLocked.getParent());
+     assertSame(backgroundContainer, detailList.getParent());
+     assertSame(backgroundContainer, detailDozeHint.getParent());
+     int autostartIndex = backgroundContainer.indexOfChild(detailAutostart);
+     assertEquals(autostartIndex + 1, backgroundContainer.indexOfChild(detailStopped));
+     assertEquals(autostartIndex + 2, backgroundContainer.indexOfChild(detailLocked));
+     assertEquals(autostartIndex + 3, backgroundContainer.indexOfChild(detailList));
+     assertEquals(autostartIndex + 4, backgroundContainer.indexOfChild(detailDoze));
+     assertEquals(autostartIndex + 5, backgroundContainer.indexOfChild(detailDozeHint));
+     assertEquals(backgroundContainer.getChildCount() - 1, backgroundContainer.indexOfChild(detailDozeHint));
 
-    activity.showApp(notExempt);
-    assertNotNull(activity.activeAppSheet);
-    assertTrue(activity.activeAppSheet.isShowing());
-    View detailRoot = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
-    TextView detailDoze = detailRoot.findViewById(R.id.detailDoze);
-    TextView detailDozeHint = detailRoot.findViewById(R.id.detailDozeHint);
-    TextView detailStopped = detailRoot.findViewById(R.id.detailStopped);
-    assertTrue(detailDoze.getParent() instanceof android.view.ViewGroup);
-    android.view.ViewGroup backgroundContainer = (android.view.ViewGroup) detailDoze.getParent();
-    assertSame(backgroundContainer, detailDozeHint.getParent());
-    assertSame(backgroundContainer, detailStopped.getParent());
-    int dozeIndex = backgroundContainer.indexOfChild(detailDoze);
-    assertEquals(dozeIndex + 1, backgroundContainer.indexOfChild(detailDozeHint));
-    assertEquals(dozeIndex + 2, backgroundContainer.indexOfChild(detailStopped));
-
-    int titleColor = com.google.android.material.color.MaterialColors.getColor(
-        detailDoze, com.google.android.material.R.attr.colorOnSurface);
-    int errorColor = com.google.android.material.color.MaterialColors.getColor(
-        detailDoze, androidx.appcompat.R.attr.colorError);
-    assertEquals(c.getString(R.string.doze_label, c.getString(R.string.disabled_state)),
-        detailDoze.getText().toString());
-    assertEquals(titleColor, detailDoze.getCurrentTextColor());
-    assertNotEquals(errorColor, detailDoze.getCurrentTextColor());
-    assertEquals(View.VISIBLE, detailDozeHint.getVisibility());
-    assertEquals(c.getString(R.string.doze_normal_priority_hint), detailDozeHint.getText().toString());
-    activity.activeAppSheet.dismiss();
-
-    AppDiagnostics exempt = healthyRow(activity, app, whitelist, Collections.emptySet());
-    dozeField.set(exempt, Boolean.TRUE);
-    activity.showApp(exempt);
-    detailRoot = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
-    detailDoze = detailRoot.findViewById(R.id.detailDoze);
-    detailDozeHint = detailRoot.findViewById(R.id.detailDozeHint);
-    assertEquals(c.getString(R.string.doze_label, c.getString(R.string.enabled_state)),
-        detailDoze.getText().toString());
-    assertEquals(titleColor, detailDoze.getCurrentTextColor());
-    assertEquals(View.GONE, detailDozeHint.getVisibility());
-    activity.activeAppSheet.dismiss();
-
-    AppDiagnostics unknown = healthyRow(activity, app, whitelist, Collections.emptySet());
-    dozeField.set(unknown, null);
-    activity.showApp(unknown);
-    detailRoot = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
-    detailDoze = detailRoot.findViewById(R.id.detailDoze);
-    detailDozeHint = detailRoot.findViewById(R.id.detailDozeHint);
-    assertEquals(c.getString(R.string.doze_label, c.getString(R.string.unknown_state)),
-        detailDoze.getText().toString());
-    assertEquals(titleColor, detailDoze.getCurrentTextColor());
-    assertEquals(View.GONE, detailDozeHint.getVisibility());
-    activity.activeAppSheet.dismiss();
+     int titleColor = com.google.android.material.color.MaterialColors.getColor(
+         detailDoze, com.google.android.material.R.attr.colorOnSurface);
+     int errorColor = com.google.android.material.color.MaterialColors.getColor(
+         detailDoze, androidx.appcompat.R.attr.colorError);
+     int expectedListState = listed == null ? R.string.unknown_state : listed ? R.string.listed : R.string.not_listed;
+     int expectedDozeState = exempt == null ? R.string.unknown_state : exempt ? R.string.enabled_state : R.string.disabled_state;
+     assertEquals(c.getString(R.string.list_label, c.getString(expectedListState)),
+         detailList.getText().toString());
+     assertEquals(titleColor, detailList.getCurrentTextColor());
+     assertNotEquals(errorColor, detailList.getCurrentTextColor());
+     assertEquals(c.getString(R.string.doze_label, c.getString(expectedDozeState)),
+         detailDoze.getText().toString());
+     assertEquals(titleColor, detailDoze.getCurrentTextColor());
+     assertNotEquals(errorColor, detailDoze.getCurrentTextColor());
+     assertEquals(View.VISIBLE, detailDozeHint.getVisibility());
+     assertEquals(c.getString(R.string.battery_policy_hint), detailDozeHint.getText().toString());
+     activity.activeAppSheet.dismiss();
+    }
    } catch (Exception e) { throw new AssertionError(e); }
   });
  }
@@ -2057,6 +2056,149 @@ public class PushDashboardTest {
    assertEquals(c.getString(R.string.tile_stale), tile.getSubtitle().toString());
   });
  }
+ @Test public void unrestrictedBatteryListExclusionStaysNeutralAcrossListSummaryBadgeAndSorting() {
+  in.runOnMainSync(() -> {
+   try {
+    Field rowsField = MainActivity.class.getDeclaredField("rows");
+    rowsField.setAccessible(true);
+    Field showAllField = MainActivity.class.getDeclaredField("showAll");
+    showAllField.setAccessible(true);
+    Field appsLoadedField = MainActivity.class.getDeclaredField("appsLoaded");
+    appsLoadedField.setAccessible(true);
+
+    FcmAppScanner.AppEntry mailApp = new FcmAppScanner.AppEntry("com.example.mail", "Mail", true);
+    FcmAppScanner.AppEntry proxyApp = new FcmAppScanner.AppEntry("com.example.proxy", "Proxy", false);
+    FcmAppScanner.AppEntry extraApp = new FcmAppScanner.AppEntry("com.example.extra", "Extra", true);
+    AppDiagnostics mailRow = new AppDiagnostics(
+        mailApp, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+        Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+    AppDiagnostics proxyRow = new AppDiagnostics(
+        proxyApp, AutostartStatusReader.Status.UNKNOWN, Boolean.FALSE,
+        Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+    AppDiagnostics extraRow = new AppDiagnostics(
+        extraApp, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+        Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+
+    Set<String> watched = new HashSet<>(Arrays.asList(mailApp.packageName, proxyApp.packageName));
+    DiagnosticPreferences.selected(c, watched);
+    appsLoadedField.setBoolean(activity, true);
+    showAllField.setBoolean(activity, false);
+    rowsField.set(activity, Arrays.asList(mailRow, proxyRow, extraRow));
+    activity.selectTab(R.id.nav_apps);
+    activity.renderApps();
+
+    BottomNavigationView nav = activity.ui(R.id.bottomNav);
+    assertNull("Unlisted apps alone must not show bottom-nav attention badge", nav.getBadge(R.id.nav_apps));
+    TextView summaryBody = activity.ui(R.id.appsSummaryBody);
+    assertEquals(c.getString(R.string.watched_summary_no_issues, 2), summaryBody.getText().toString());
+    if (summaryBody.getText() instanceof android.text.Spanned spanned) {
+     assertEquals(0, spanned.getSpans(0, spanned.length(), android.text.style.ForegroundColorSpan.class).length);
+    }
+
+    AppListAdapter adapter = activity.appAdapter;
+    assertEquals(2, adapter.getItemCount());
+    AppListAdapter.Holder holder = adapter.createViewHolder(activity.ui(R.id.scroll), 0);
+    int onSurface = com.google.android.material.color.MaterialColors.getColor(
+        holder.title, com.google.android.material.R.attr.colorOnSurface);
+    int onVariant = com.google.android.material.color.MaterialColors.getColor(
+        holder.list, com.google.android.material.R.attr.colorOnSurfaceVariant);
+    int errorColor = com.google.android.material.color.MaterialColors.getColor(
+        holder.list, androidx.appcompat.R.attr.colorError);
+
+    // proxyRow (UNKNOWN -> bucket 3) sorts before mailRow (ENABLED -> bucket 4); neither is red.
+    adapter.bindViewHolder(holder, 0);
+    assertEquals("app:com.example.proxy", holder.itemView.getTag());
+    assertEquals(onSurface, holder.title.getCurrentTextColor());
+    assertEquals(onVariant, holder.list.getCurrentTextColor());
+    assertNotEquals(errorColor, holder.list.getCurrentTextColor());
+    assertEquals(c.getString(R.string.list_label, c.getString(R.string.not_listed)), holder.list.getText().toString());
+    assertEquals(View.VISIBLE, holder.badge.getVisibility());
+    assertEquals(c.getString(R.string.badge_watched), holder.badge.getText().toString());
+
+    adapter.bindViewHolder(holder, 1);
+    assertEquals("app:com.example.mail", holder.itemView.getTag());
+    assertEquals(onSurface, holder.title.getCurrentTextColor());
+    assertEquals(onVariant, holder.list.getCurrentTextColor());
+    assertEquals(View.VISIBLE, holder.badge.getVisibility());
+    assertEquals(c.getString(R.string.badge_watched), holder.badge.getText().toString());
+
+    // In showAll mode, unwatched app with inSystemList=false hides the badge completely.
+    showAllField.setBoolean(activity, true);
+    activity.renderApps();
+    assertEquals(3, adapter.getItemCount());
+    adapter.bindViewHolder(holder, 1);
+    assertEquals("app:com.example.extra", holder.itemView.getTag());
+    assertEquals(View.GONE, holder.badge.getVisibility());
+    assertEquals(onVariant, holder.list.getCurrentTextColor());
+
+    // DiffUtil refreshes when ONLY inSystemList flips FALSE -> TRUE (keeping ignoresDoze unchanged).
+    showAllField.setBoolean(activity, false);
+    activity.renderApps();
+    List<int[]> changedRanges = new ArrayList<>();
+    androidx.recyclerview.widget.RecyclerView.AdapterDataObserver observer =
+        new androidx.recyclerview.widget.RecyclerView.AdapterDataObserver() {
+         @Override public void onItemRangeChanged(int positionStart, int itemCount, Object payload) {
+          changedRanges.add(new int[] { positionStart, itemCount });
+         }
+         @Override public void onItemRangeChanged(int positionStart, int itemCount) {
+          changedRanges.add(new int[] { positionStart, itemCount });
+         }
+        };
+    adapter.registerAdapterDataObserver(observer);
+    try {
+     AppDiagnostics mailListed = new AppDiagnostics(
+         mailApp, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+         Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+     rowsField.set(activity, Arrays.asList(mailListed, proxyRow, extraRow));
+     activity.renderApps();
+    } finally {
+     adapter.unregisterAdapterDataObserver(observer);
+    }
+    assertEquals("DiffUtil must dispatch exactly one change for the Mail row", 1, changedRanges.size());
+    assertEquals("Changed position must be Mail row index", 1, changedRanges.get(0)[0]);
+    assertEquals("Changed item count must be 1", 1, changedRanges.get(0)[1]);
+    adapter.bindViewHolder(holder, 1);
+    assertEquals("app:com.example.mail", holder.itemView.getTag());
+    assertEquals(c.getString(R.string.list_label, c.getString(R.string.listed)), holder.list.getText().toString());
+
+    // Mixing real attention items counts only real issues and preserves strict priority sorting.
+    FcmAppScanner.AppEntry disabledApp = new FcmAppScanner.AppEntry("com.example.zdisabled", "Z Disabled", true);
+    FcmAppScanner.AppEntry partialApp = new FcmAppScanner.AppEntry("com.example.zpartial", "Z Partial", true);
+    FcmAppScanner.AppEntry deniedApp = new FcmAppScanner.AppEntry("com.example.adenied", "A Denied", true);
+    FcmAppScanner.AppEntry stoppedApp = new FcmAppScanner.AppEntry("com.example.bstopped", "B Stopped", true);
+    AppDiagnostics disabledRow = new AppDiagnostics(
+        disabledApp, AutostartStatusReader.Status.DISABLED, Boolean.TRUE,
+        Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, false);
+    AppDiagnostics partialRow = new AppDiagnostics(
+        partialApp, AutostartStatusReader.Status.PARTIAL, Boolean.TRUE,
+        Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, false);
+    AppDiagnostics deniedRow = new AppDiagnostics(
+        deniedApp, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+        Boolean.FALSE, Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, false);
+    AppDiagnostics stoppedRow = new AppDiagnostics(
+        stoppedApp, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+        Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, false);
+
+    Set<String> mixedWatched = new HashSet<>(Arrays.asList(
+        mailApp.packageName, proxyApp.packageName,
+        disabledApp.packageName, partialApp.packageName,
+        deniedApp.packageName, stoppedApp.packageName));
+    DiagnosticPreferences.selected(c, mixedWatched);
+    rowsField.set(activity, Arrays.asList(mailRow, stoppedRow, proxyRow, deniedRow, partialRow, disabledRow));
+    activity.renderApps();
+
+    assertEquals(6, adapter.getItemCount());
+    assertEquals("com.example.zdisabled", adapter.row(0).app.packageName);
+    assertEquals("com.example.zpartial", adapter.row(1).app.packageName);
+    assertEquals("com.example.adenied", adapter.row(2).app.packageName);
+    assertEquals("com.example.bstopped", adapter.row(3).app.packageName);
+    assertEquals("com.example.proxy", adapter.row(4).app.packageName);
+    assertEquals("com.example.mail", adapter.row(5).app.packageName);
+    assertNotNull(nav.getBadge(R.id.nav_apps));
+    assertEquals(4, nav.getBadge(R.id.nav_apps).getNumber());
+   } catch (Exception e) { throw new AssertionError(e); }
+  });
+ }
  @Test public void recentsLockStateDisplaysNeutrallyWithoutAffectingAttentionOrOrder() {
   in.runOnMainSync(() -> {
    try {
@@ -2222,6 +2364,8 @@ public class PushDashboardTest {
     assertEquals(0, c.getResources().getIdentifier("deep_doze_standard", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("deep_doze_shortened", "string", pkg));
     assertEquals(0, c.getResources().getIdentifier("deep_doze_shortened_hint", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("env_action_open_apps_tab", "string", pkg));
+    assertEquals(0, c.getResources().getIdentifier("doze_normal_priority_hint", "string", pkg));
 
     LinearLayout cardsContainer = activity.ui(R.id.connectionCardsContainer);
     assertEquals(3, cardsContainer.getChildCount());
@@ -3261,8 +3405,8 @@ public class PushDashboardTest {
    // Drain pause/resume and refresh callbacks queued by steps 1-5 before opening synthetic granted dialogs.
    awaitEnvironmentIdle();
    in.runOnMainSync(() -> {
-    // 6. Granted FREEZER_ONLY opens Play services freeze dialog; revoking access dismisses it;
-    // tapping positive button opens Play services battery settings.
+    // 6a. Granted FREEZER_ONLY opens Play services freeze dialog; Close button dismisses without launching settings;
+    // revoking access also dismisses it.
     simulatedAccess.set(true);
     activity.setEnvironmentExpanded(true);
     activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
@@ -3271,11 +3415,54 @@ public class PushDashboardTest {
     assertTrue(activity.activeEnvInfoDialog.isShowing());
     TextView freezerMsg = activity.activeEnvInfoDialog.findViewById(android.R.id.message);
     assertEquals(c.getString(R.string.env_gms_freezer_dialog_body), freezerMsg.getText().toString());
+    android.widget.Button freezerClose =
+        activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE);
+    assertNotNull(freezerClose);
+    assertEquals(View.VISIBLE, freezerClose.getVisibility());
+    assertEquals(c.getString(R.string.about_close_action), freezerClose.getText().toString());
+    freezerClose.performClick();
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertNull("GMS freezer Close button must dismiss dialog", activity.activeEnvInfoDialog);
+    assertEquals("GMS freezer Close button must not launch settings", 10, opened.size());
+
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
+    activity.ui(R.id.envRowGmsKeepAlive).performClick();
+    assertNotNull("Expected GMS freezer explanation dialog", activity.activeEnvInfoDialog);
     // Revoking diagnostic access immediately dismisses stale privileged explanation dialog.
     simulatedAccess.set(false);
     activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, false, false, false);
     assertNull("Revoking diagnostic access must dismiss GMS freezer dialog", activity.activeEnvInfoDialog);
 
+    // 6b-1. Queued positive click must NOT launch settings if access is revoked and rendered before handler runs.
+    simulatedAccess.set(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
+    activity.ui(R.id.envRowGmsKeepAlive).performClick();
+    assertNotNull(activity.activeEnvInfoDialog);
+    activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+    simulatedAccess.set(false);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, false, false, false);
+    assertNull("Revoking access before callback runs must dismiss dialog", activity.activeEnvInfoDialog);
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertEquals("Queued positive callback after revocation must not launch settings", 10, opened.size());
+
+    // 6b-2. Live revocation WITHOUT prior UI re-render must still block queued positive callback.
+    simulatedAccess.set(true);
+    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
+    activity.ui(R.id.envRowGmsKeepAlive).performClick();
+    assertNotNull(activity.activeEnvInfoDialog);
+    activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+    simulatedAccess.set(false);
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertNull(activity.activeEnvInfoDialog);
+    assertEquals("Queued positive callback must re-check live access even before UI refreshes", 10, opened.size());
+
+    // 6c. Normal FREEZER_ONLY positive click opens Play services battery settings.
     simulatedAccess.set(true);
     activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
     activity.ui(R.id.envRowGmsKeepAlive).performClick();
@@ -3285,8 +3472,8 @@ public class PushDashboardTest {
    in.waitForIdleSync();
    in.runOnMainSync(() -> {
     assertNull(activity.activeEnvInfoDialog);
-    assertEquals("Step 6 (GMS freezer dialog positive button) should reach 11 intents", 11, opened.size());
-    // 7a. Normal Deep Doze uses neutral explanation; state change to SHORTENED dismisses stale dialog.
+    assertEquals("Step 6c (GMS freezer dialog positive button) should reach 11 intents", 11, opened.size());
+    // 7a. Normal Deep Doze uses neutral single-button close explanation; state change to SHORTENED dismisses it.
     activity.selectTab(R.id.nav_connection);
     activity.setEnvironmentExpanded(true);
     activity.renderEnvironment(NetworkProbe.State.REACHABLE, normalDozePolicy, true, false, false);
@@ -3294,39 +3481,45 @@ public class PushDashboardTest {
     assertNotNull("Expected neutral Deep Doze info dialog", activity.activeEnvInfoDialog);
     TextView infoDozeMsg = activity.activeEnvInfoDialog.findViewById(android.R.id.message);
     assertEquals(c.getString(R.string.env_deep_doze_info_dialog_body), infoDozeMsg.getText().toString());
+    android.widget.Button normalPositive =
+        activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+    android.widget.Button normalNegative =
+        activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE);
+    android.widget.Button normalNeutral =
+        activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL);
+    assertNotNull(normalPositive);
+    assertEquals(View.VISIBLE, normalPositive.getVisibility());
+    assertEquals(c.getString(R.string.about_close_action), normalPositive.getText().toString());
+    assertTrue("Deep Doze info dialog should not show a negative button",
+        normalNegative == null || normalNegative.getVisibility() != View.VISIBLE);
+    assertTrue("Deep Doze info dialog should not show a neutral button",
+        normalNeutral == null || normalNeutral.getVisibility() != View.VISIBLE);
     activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
     assertNull("Deep Doze state change must dismiss dialog with outdated body", activity.activeEnvInfoDialog);
 
-    // 7b-1. Queued positive click must NOT navigate if access is revoked and rendered before handler runs.
+    // 7b. SHORTENED Deep Doze uses single-button close dialog and dismisses on access revocation.
     activity.ui(R.id.envRowDeepDoze).performClick();
     assertNotNull("Expected SHORTENED Deep Doze dialog", activity.activeEnvInfoDialog);
     TextView dozeMsg = activity.activeEnvInfoDialog.findViewById(android.R.id.message);
     assertEquals(c.getString(R.string.env_deep_doze_dialog_body), dozeMsg.getText().toString());
-    activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+    android.widget.Button shortenedPositive =
+        activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+    android.widget.Button shortenedNegative =
+        activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE);
+    android.widget.Button shortenedNeutral =
+        activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL);
+    assertNotNull(shortenedPositive);
+    assertEquals(View.VISIBLE, shortenedPositive.getVisibility());
+    assertEquals(c.getString(R.string.about_close_action), shortenedPositive.getText().toString());
+    assertTrue("SHORTENED Deep Doze dialog should not show a negative button",
+        shortenedNegative == null || shortenedNegative.getVisibility() != View.VISIBLE);
+    assertTrue("SHORTENED Deep Doze dialog should not show a neutral button",
+        shortenedNeutral == null || shortenedNeutral.getVisibility() != View.VISIBLE);
     simulatedAccess.set(false);
     activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, false, false, false);
-    assertNull("Revoking access before callback runs must dismiss dialog", activity.activeEnvInfoDialog);
-   });
-   in.waitForIdleSync();
-   in.runOnMainSync(() -> {
-    assertEquals("Queued positive callback after revocation must not navigate",
-        R.id.nav_connection, activity.currentTab());
+    assertNull("Revoking diagnostic access must dismiss Deep Doze dialog", activity.activeEnvInfoDialog);
 
-    // 7b-2. Live revocation WITHOUT prior UI re-render must still block queued positive callback.
-    simulatedAccess.set(true);
-    activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
-    activity.ui(R.id.envRowDeepDoze).performClick();
-    assertNotNull(activity.activeEnvInfoDialog);
-    activity.activeEnvInfoDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
-    simulatedAccess.set(false);
-   });
-   in.waitForIdleSync();
-   in.runOnMainSync(() -> {
-    assertNull(activity.activeEnvInfoDialog);
-    assertEquals("Queued positive callback must re-check live access even before UI refreshes",
-        R.id.nav_connection, activity.currentTab());
-
-    // 7c. Normal SHORTENED Deep Doze positive click navigates to Apps tab.
+    // 7c. Tapping Close dismisses the dialog and stays on the Connection tab without launching settings.
     simulatedAccess.set(true);
     activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
     activity.ui(R.id.envRowDeepDoze).performClick();
@@ -3337,7 +3530,8 @@ public class PushDashboardTest {
    in.runOnMainSync(() -> {
     assertNull(activity.activeEnvInfoDialog);
     assertEquals("Step 7c should keep total settings intents at 11", 11, opened.size());
-    assertEquals(R.id.nav_apps, activity.currentTab());
+    assertEquals("Closing Deep Doze dialog must keep user on Connection tab",
+        R.id.nav_connection, activity.currentTab());
    });
 
    assertEquals(11, opened.size());

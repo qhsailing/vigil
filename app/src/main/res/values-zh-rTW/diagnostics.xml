@@ -30,7 +30,6 @@
     <string name="env_action_vpn_settings">VPN 設定</string>
     <string name="env_action_gms_settings">Play 服務設定</string>
     <string name="env_action_gms_battery">Play 服務電池設定</string>
-    <string name="env_action_open_apps_tab">前往應用程式頁</string>
     <string name="env_action_view_details">查看說明與建議</string>
     <string name="env_a11y_open_network_settings">開啟網路設定</string>
     <string name="env_a11y_open_vpn_settings">開啟 VPN 設定</string>
@@ -41,8 +40,8 @@
     <string name="env_gms_freezer_dialog_title">Play 服務背景凍結說明</string>
     <string name="env_gms_freezer_dialog_body">Google Play 服務已豁免 Android 電池最佳化。部分 HyperOS 機型（如陸版 HyperOS 4）不會在 Play 服務電量詳情中提供「省電策略 / 無限制」開關，看不到該項屬正常系統表現；如果你的系統提供此選項，可點選下方進入確認設為「無限制」。\n\n螢幕關閉待機期間的背景凍結由 HyperOS 系統底層排程觸發，免 Root 裝置無法徹底關閉（標註「凍結時暫停網路」代表凍結期間網路連線也被暫停）。建議結合連線頁頂部的「近 24 小時統計」對照判斷：若斷線少、最長延遲短，短暫凍結通常不影響收信；若頻繁斷線或延遲過長，可前往「設定 → 關於 → 使用文件與指南」查看排查指南。</string>
     <string name="env_deep_doze_dialog_title">系統深度休眠說明</string>
-    <string name="env_deep_doze_dialog_body">Android 與 HyperOS 未提供深度休眠閾值的系統設定開關（恢復預設閾值僅能透過電腦 ADB 調整）。深度休眠期間，一般優先順序推播（如部分郵件）可能延後送達，高優先順序推播仍可正常喚醒。\n\n應對建議：點選下方前往「應用程式」頁，選擇需要保活的應用程式並進入系統「電池設定」放寬背景限制（一般優先順序 FCM 在深度休眠中仍可能被系統延遲合併）。</string>
-    <string name="env_deep_doze_info_dialog_body">系統深度休眠（Deep Doze）是 Android 螢幕關閉待機後的省電機制。深度休眠期間，高優先順序推播仍可正常喚醒應用程式，一般優先順序通知（如部分郵件）可能會被延後合併投遞。\n\n如需檢查特定應用程式的背景電池策略，可點選下方前往「應用程式」頁，在應用程式詳情中進入系統「電池設定」查看並放寬限制（一般優先順序 FCM 在深度休眠中仍可能被延遲）。</string>
+    <string name="env_deep_doze_dialog_body">Android 與 HyperOS 未提供深度休眠閾值的系統設定開關。深度休眠期間，高優先順序 FCM 仍可正常喚醒應用程式；一般優先順序 FCM（如部分郵件）可能由系統與 Play 服務排程層延後合併至維護視窗投遞，為單一應用程式開啟電池豁免不會改變 FCM 優先順序，也無法保證即時送達。\n\n排查建議：請確認未開啟省電模式或睡眠模式自動省電；若曾透過指令碼或工具寫入自訂休眠參數（device_idle_constants），可前往「設定 → 關於 → 使用文件與指南」查看可復原的 ADB 自查方法。</string>
+    <string name="env_deep_doze_info_dialog_body">系統深度休眠（Deep Doze）是 Android 螢幕關閉待機後的省電機制。深度休眠期間，高優先順序 FCM 無需開啟單一應用程式省電無限制即可喚醒；一般優先順序 FCM（如部分郵件）可能由系統與 Play 服務排程層延後合併，開啟單一應用程式電池豁免也無法保證即時送達。\n\n僅代理 / VPN 應用程式，或不含 FCM、需自行維持背景連線的應用程式需要開啟「省電無限制」。</string>
     <string name="env_item_network_title">推播伺服器網路</string>
     <string name="env_item_gms_title">Google Play 服務</string>
     <string name="env_gms_enabled">已啟用</string>
@@ -67,7 +66,7 @@
     <string name="gms_freezer_anomaly_net">近 24 小時背景凍結 %1$d 次（凍結時暫停網路）</string>
     <string name="gms_freezer_anomaly_max">近 24 小時背景凍結 %1$d 次（最長 %2$s）</string>
     <string name="gms_freezer_anomaly_max_net">近 24 小時背景凍結 %1$d 次（最長 %2$s · 凍結時暫停網路）</string>
-    <string name="deep_doze_shortened_anomaly">系統深度休眠閾值已縮短至螢幕關閉後約 %1$s，郵件等一般優先順序通知可能延遲送達。</string>
+    <string name="deep_doze_shortened_anomaly">系統深度休眠閾值已縮短至螢幕關閉後約 %1$s，部分郵件等一般優先順序通知可能延遲送達。</string>
     <string name="duration_seconds">%1$d&#160;秒</string>
     <string name="duration_minutes">%1$d&#160;分&#8288;鐘</string>
     <string name="duration_minutes_seconds">%1$d&#160;分&#160;%2$d&#160;秒</string>
@@ -98,7 +97,7 @@
     <string name="permission_unknown">未知</string>
     <string name="notifications_label">通知權限：%1$s</string>
     <string name="doze_label">Android 電池最佳化豁免：%1$s</string>
-    <string name="doze_normal_priority_hint">一般優先順序推播（如郵件）在螢幕關閉休眠期間可能被系統延遲合併投遞。</string>
+    <string name="battery_policy_hint">使用 FCM 的應用程式通常無需開啟省電無限制；僅代理 / VPN 或不含 FCM、需自行維持背景連線的應用程式按需開啟。</string>
     <string name="stopped_yes">執行狀態：已被強制停止（請先開啟一次應用程式）</string>
     <string name="stopped_no">執行狀態：正常（未被強制停止）</string>
     <string name="stopped_unknown">執行狀態：未知</string>
