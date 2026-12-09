@@ -1902,8 +1902,11 @@ public class PushDashboardTest {
    showExamples(activity);
    assertEquals(4, activity.appAdapter.getItemCount());
    BottomNavigationView nav = activity.ui(R.id.bottomNav);
-   assertNotNull(nav.getBadge(R.id.nav_apps));
-   assertEquals(2, nav.getBadge(R.id.nav_apps).getNumber());
+   BadgeDrawable initialBadge = nav.getBadge(R.id.nav_apps);
+   assertNotNull(initialBadge);
+   assertTrue(initialBadge.isVisible());
+   assertFalse(initialBadge.hasNumber());
+   assertEquals(c.getString(R.string.watched_attention_count, 2), String.valueOf(initialBadge.getContentDescription()));
    activity.showApp(activity.appAdapter.row(0));
    assertNotNull(activity.activeAppSheet);
    assertTrue(activity.activeAppSheet.isShowing());
@@ -1913,13 +1916,19 @@ public class PushDashboardTest {
    assertFalse(DiagnosticPreferences.selected(c).contains("com.example.disabled"));
    assertEquals(c.getString(R.string.watch_this_app), watchBtn.getText().toString());
    assertEquals(3, activity.appAdapter.getItemCount());
-   assertNotNull(nav.getBadge(R.id.nav_apps));
-   assertEquals(1, nav.getBadge(R.id.nav_apps).getNumber());
+   BadgeDrawable oneBadge = nav.getBadge(R.id.nav_apps);
+   assertNotNull(oneBadge);
+   assertTrue(oneBadge.isVisible());
+   assertFalse(oneBadge.hasNumber());
+   assertEquals(c.getString(R.string.watched_attention_one), String.valueOf(oneBadge.getContentDescription()));
    watchBtn.performClick();
    assertTrue(DiagnosticPreferences.selected(c).contains("com.example.disabled"));
    assertEquals(4, activity.appAdapter.getItemCount());
-   assertNotNull(nav.getBadge(R.id.nav_apps));
-   assertEquals(2, nav.getBadge(R.id.nav_apps).getNumber());
+   BadgeDrawable restoredBadge = nav.getBadge(R.id.nav_apps);
+   assertNotNull(restoredBadge);
+   assertTrue(restoredBadge.isVisible());
+   assertFalse(restoredBadge.hasNumber());
+   assertEquals(c.getString(R.string.watched_attention_count, 2), String.valueOf(restoredBadge.getContentDescription()));
    activity.activeAppSheet.dismiss();
   });
  }
@@ -1954,9 +1963,10 @@ public class PushDashboardTest {
     BadgeDrawable badge = nav.getBadge(R.id.nav_apps);
     assertNotNull(badge);
     assertTrue(badge.isVisible());
-    assertEquals(2, badge.getNumber());
+    assertFalse(badge.hasNumber());
     TextView summaryBody = activity.ui(R.id.appsSummaryBody);
     String expectedAttention = c.getString(R.string.watched_attention_count, 2);
+    assertEquals(expectedAttention, String.valueOf(badge.getContentDescription()));
     String expectedSummary = c.getString(R.string.watched_summary_join,
         c.getString(R.string.watched_count_label, 4), expectedAttention);
     assertEquals(expectedSummary, summaryBody.getText().toString());

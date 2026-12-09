@@ -2128,6 +2128,14 @@ public class MainActivity extends AppCompatActivity {
                 if (row.needsAttention()) attentionCount++;
             }
         }
+        String attentionPart = null;
+        if (attentionCount > 0) {
+            attentionPart = attentionCount > 99
+                    ? getString(R.string.watched_attention_overflow)
+                    : attentionCount == 1
+                            ? getString(R.string.watched_attention_one)
+                            : getString(R.string.watched_attention_count, attentionCount);
+        }
         TextView body = ui(R.id.appsSummaryBody);
         if (!appsLoaded && rows.isEmpty()) {
             body.setText(R.string.checking);
@@ -2141,11 +2149,6 @@ public class MainActivity extends AppCompatActivity {
             }
         } else {
             String countPart = getString(R.string.watched_count_label, chosen.size());
-            String attentionPart = attentionCount > 99
-                    ? getString(R.string.watched_attention_overflow)
-                    : attentionCount == 1
-                            ? getString(R.string.watched_attention_one)
-                            : getString(R.string.watched_attention_count, attentionCount);
             String full = getString(R.string.watched_summary_join, countPart, attentionPart);
             SpannableStringBuilder styled = new SpannableStringBuilder(full);
             int start = full.lastIndexOf(attentionPart);
@@ -2160,8 +2163,8 @@ public class MainActivity extends AppCompatActivity {
         if (nav != null) {
             if (attentionCount > 0) {
                 BadgeDrawable badge = nav.getOrCreateBadge(R.id.nav_apps);
-                badge.setMaxCharacterCount(3);
-                badge.setNumber(attentionCount);
+                badge.clearNumber();
+                badge.setContentDescriptionNumberless(attentionPart);
                 badge.setVisible(true);
             } else {
                 nav.removeBadge(R.id.nav_apps);
