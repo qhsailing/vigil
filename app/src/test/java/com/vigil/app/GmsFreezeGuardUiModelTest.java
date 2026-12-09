@@ -1,0 +1,89 @@
+package com.vigil.app;
+
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class GmsFreezeGuardUiModelTest {
+
+    @Test public void hidesCardOnUnsupportedRomAndHandlesNullInput() {
+        GmsFreezeGuardUiModel.Evaluation nullEval = GmsFreezeGuardUiModel.evaluate(null);
+        assertFalse(nullEval.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.NEUTRAL, nullEval.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.HIDDEN_UNSUPPORTED_ROM, nullEval.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, nullEval.buttonState());
+        assertFalse(nullEval.showPitfallNote());
+
+        GmsFreezeGuardUiModel.Evaluation nonHyperOs = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(false, true, Boolean.FALSE, false, false, true, true));
+        assertFalse(nonHyperOs.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.HIDDEN_UNSUPPORTED_ROM, nonHyperOs.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, nonHyperOs.buttonState());
+        assertFalse(nonHyperOs.showPitfallNote());
+    }
+
+    @Test public void hidesActionAndPitfallNoteWhenGmsOrListUnavailable() {
+        GmsFreezeGuardUiModel.Evaluation noGms = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, false, Boolean.FALSE, false, false, true, true));
+        assertTrue(noGms.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.NEUTRAL, noGms.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.GMS_UNAVAILABLE, noGms.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, noGms.buttonState());
+        assertFalse(noGms.showPitfallNote());
+
+        GmsFreezeGuardUiModel.Evaluation noList = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, null, false, false, true, true));
+        assertTrue(noList.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.NEUTRAL, noList.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.LIST_UNAVAILABLE, noList.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, noList.buttonState());
+        assertFalse(noList.showPitfallNote());
+    }
+
+    @Test public void protectedStateShowsOkToneHidesWriteButtonAndKeepsPitfallNote() {
+        GmsFreezeGuardUiModel.Evaluation protectedEval = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.TRUE, false, false, false, false));
+        assertTrue(protectedEval.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.OK, protectedEval.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.PROTECTED, protectedEval.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.HIDDEN, protectedEval.buttonState());
+        assertTrue(protectedEval.showPitfallNote());
+    }
+
+    @Test public void unlistedStatesCoverInFlightConnectingAndThreeShizukuStates() {
+        GmsFreezeGuardUiModel.Evaluation adding = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, true, false, true, true));
+        assertTrue(adding.cardVisible());
+        assertEquals(GmsFreezeGuardUiModel.Tone.ADVISORY, adding.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.ADDING, adding.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.ADDING, adding.buttonState());
+        assertTrue(adding.showPitfallNote());
+
+        GmsFreezeGuardUiModel.Evaluation connecting = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, true, true, true));
+        assertEquals(GmsFreezeGuardUiModel.Tone.ADVISORY, connecting.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.CONNECTING_SHIZUKU, connecting.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.CONNECTING, connecting.buttonState());
+        assertTrue(connecting.showPitfallNote());
+
+        GmsFreezeGuardUiModel.Evaluation ready = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, false, true, true));
+        assertEquals(GmsFreezeGuardUiModel.Tone.ANOMALY, ready.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.UNLISTED_SHIZUKU_READY, ready.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, ready.buttonState());
+        assertTrue(ready.showPitfallNote());
+
+        GmsFreezeGuardUiModel.Evaluation stopped = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, false, true, false));
+        assertEquals(GmsFreezeGuardUiModel.Tone.ANOMALY, stopped.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.UNLISTED_SHIZUKU_NOT_RUNNING, stopped.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, stopped.buttonState());
+        assertTrue(stopped.showPitfallNote());
+
+        GmsFreezeGuardUiModel.Evaluation missing = GmsFreezeGuardUiModel.evaluate(
+                new GmsFreezeGuardUiModel.Input(true, true, Boolean.FALSE, false, false, false, false));
+        assertEquals(GmsFreezeGuardUiModel.Tone.ANOMALY, missing.statusTone());
+        assertEquals(GmsFreezeGuardUiModel.StatusKind.UNLISTED_SHIZUKU_MISSING, missing.statusKind());
+        assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, missing.buttonState());
+        assertTrue(missing.showPitfallNote());
+    }
+}

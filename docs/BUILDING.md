@@ -44,7 +44,7 @@ The package name is `com.vigil.app`, signed with the repository's release certif
 
 ## Android 17 checks
 
-`bash tools/run_device_checks.sh` requires a disposable emulator before changing any settings. It builds the APKs, exercises the read-only helper as shell UID 2000, runs instrumentation, and exports native screenshots. `FCMGUARD_REQUIRE_64BIT=true` checks the app and helper bitness. Device CI runs on Android 17 using both ATD and Google APIs images. The Google APIs image additionally runs the GMS connection, native launcher, Shizuku grant, direct access, and SystemUI process-reclamation smoke tests.
+`bash tools/run_device_checks.sh` requires a disposable emulator before changing any settings. It builds the APKs, exercises the helper ABI as shell UID 2000 (verifying read-only queries and confirming non-app callers are rejected for both diagnostic grants and one-time GMS unrestricted-list writes), runs instrumentation, and exports native screenshots. `FCMGUARD_REQUIRE_64BIT=true` checks the app and helper bitness. Device CI runs on Android 17 using both ATD and Google APIs images. The Google APIs image additionally runs the GMS connection, native launcher, Shizuku grant, direct access, and SystemUI process-reclamation smoke tests.
 
 The emulator runner must use the pinned command-line tools through its `latest` path so AVD target metadata is `android-37.0`. Its software graphics configuration enables GLDirectMem and disables Vulkan to avoid the older tools’ Android 0 / SurfaceFlinger failure.
 

@@ -12,6 +12,17 @@ import java.util.Set;
 final class DiagnosticPreferences {
     static final String QUICK_SETTINGS_TILE_ADDED = "quick_settings_tile_added";
     private static final String KEY_SELECTED = "selected";
+    private static final String[] LEGACY_GMS_GUARD_KEYS = {
+            "gms_guard_enabled",
+            "gms_guard_consented",
+            "gms_guard_restore_count",
+            "gms_guard_last_restore_at",
+            "gms_guard_last_outcome",
+            "gms_guard_last_write_elapsed",
+            "gms_guard_window_start_elapsed",
+            "gms_guard_window_writes",
+            "gms_guard_backoff_until_elapsed"
+    };
     private static final Object SELECTED_LOCK = new Object();
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("push_diagnostics_v3", Context.MODE_PRIVATE); }
@@ -20,6 +31,26 @@ final class DiagnosticPreferences {
     }
     static void setQuickSettingsTileAdded(Context c, boolean added) {
         prefs(c).edit().putBoolean(QUICK_SETTINGS_TILE_ADDED, added).apply();
+    }
+    /** Returns true if any legacy preview auto-guard preference key is still present. */
+    static boolean hasLegacyGmsGuardPrefs(Context c) {
+        SharedPreferences sp = prefs(c);
+        for (String key : LEGACY_GMS_GUARD_KEYS) {
+            if (sp.contains(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    /** Removes legacy preview auto-guard keys if present; no-ops with zero disk writes otherwise. */
+    static boolean clearLegacyGmsGuardPrefs(Context c) {
+        if (!hasLegacyGmsGuardPrefs(c)) return false;
+        SharedPreferences.Editor editor = prefs(c).edit();
+        for (String key : LEGACY_GMS_GUARD_KEYS) {
+            editor.remove(key);
+        }
+        editor.apply();
+        return true;
     }
     static Set<String> selected(Context c) {
         synchronized (SELECTED_LOCK) {

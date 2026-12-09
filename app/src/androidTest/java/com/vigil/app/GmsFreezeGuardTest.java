@@ -1,0 +1,1000 @@
+package com.vigil.app;
+
+import android.app.Instrumentation;
+import android.app.job.JobScheduler;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
+import android.os.LocaleList;
+import android.os.ParcelFileDescriptor;
+import android.os.Process;
+import android.os.SystemClock;
+import android.text.Layout;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import com.google.android.material.badge.BadgeDrawable;
+import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.material.color.MaterialColors;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.*;
+
+@RunWith(AndroidJUnit4.class)
+public class GmsFreezeGuardTest {
+
+    private Instrumentation in;
+    private Context context;
+
+    @Before public void setUp() {
+        in = InstrumentationRegistry.getInstrumentation();
+        context = in.getTargetContext();
+        resetOverrides();
+        GmsFreezeGuard.awaitWorkerIdleForTest();
+    }
+
+    @After public void tearDown() {
+        resetOverrides();
+        GmsFreezeGuard.awaitWorkerIdleForTest();
+    }
+
+    private void resetOverrides() {
+        GmsFreezeGuard.hyperOsOverrideForTest = null;
+        GmsFreezeGuard.gmsAvailableOverrideForTest = null;
+        GmsFreezeGuard.rpcRunnerForTest = null;
+        GmsFreezeGuard.legacyJobCancellerForTest = null;
+        GmsFreezeGuard.setDebugSimulateHyperOs(false);
+        ShizukuBridge.installedOverrideForTest = null;
+        ShizukuBridge.runningOverrideForTest = null;
+        ShizukuBridge.authorizedOverrideForTest = null;
+        ShizukuBridge.guardPermissionTimeoutOverrideMsForTest = -1L;
+        EnhancedRuntime.periodicRefreshPausedForTest = false;
+        in.runOnMainSync(ShizukuBridge::cancelGuardPermissionRequestForTest);
+    }
+
+    private static String shellRaw(String command) throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        try (ParcelFileDescriptor descriptor = instrumentation.getUiAutomation().executeShellCommand(command);
+                InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(descriptor);
+                ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String shellScript(String script) throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        ParcelFileDescriptor[] fds = instrumentation.getUiAutomation().executeShellCommandRw("sh");
+        try (OutputStream stdin = new ParcelFileDescriptor.AutoCloseOutputStream(fds[1]);
+                InputStream stdout = new ParcelFileDescriptor.AutoCloseInputStream(fds[0]);
+                ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            stdin.write(script.getBytes(StandardCharsets.UTF_8));
+            stdin.flush();
+            stdin.close();
+            byte[] buffer = new byte[1024];
+            int count;
+            while ((count = stdout.read(buffer)) != -1) output.write(buffer, 0, count);
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String stripSingleNewline(String text) {
+        if (text.endsWith("\r\n")) return text.substring(0, text.length() - 2);
+        if (text.endsWith("\n")) return text.substring(0, text.length() - 1);
+        return text;
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
+    }
+
+    private static void requireEmulator() throws Exception {
+        assertEquals("Settings-mutating instrumentation tests must run only on an emulator",
+                "1", shellRaw("getprop ro.kernel.qemu").trim());
+    }
+
+    private static String readSystemWhitelistRaw(int user) throws Exception {
+        return stripSingleNewline(shellRaw("settings --user " + user + " get system " + SettingsGuard.KEY));
+    }
+
+    private static void putSystemWhitelist(int user, String value) throws Exception {
+        shellScript("settings --user " + user + " put system " + SettingsGuard.KEY + " " + shellQuote(value) + "\n");
+    }
+
+    private static void deleteSystemWhitelist(int user) throws Exception {
+        shellRaw("settings --user " + user + " delete system " + SettingsGuard.KEY);
+    }
+
+    private static void restoreSystemWhitelist(int user, String originalRaw) throws Exception {
+        if ("null".equals(originalRaw)) {
+            deleteSystemWhitelist(user);
+        } else {
+            putSystemWhitelist(user, originalRaw);
+        }
+        assertEquals("Whitelist must be restored cleanly after test",
+                originalRaw, readSystemWhitelistRaw(user));
+    }
+
+    private MainActivity launchMain() {
+        Intent intent = new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        MainActivity activity = (MainActivity) in.startActivitySync(intent);
+        in.waitForIdleSync();
+        return activity;
+    }
+
+    private void awaitRuntimeIdle() {
+        PushRuntime.awaitProbeWorkerIdleForTest();
+        EnhancedRuntime.awaitWorkerIdleForTest();
+        GmsFreezeGuard.awaitWorkerIdleForTest();
+        long deadline = SystemClock.elapsedRealtime() + 10_000L;
+        while ((PushRuntime.isDiagnosticsBusy() || PushRuntime.busy())
+                && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(20L);
+        }
+        in.waitForIdleSync();
+    }
+
+    private void awaitCondition(long timeoutMs, String message, java.util.function.BooleanSupplier condition) {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            boolean[] matched = new boolean[1];
+            in.runOnMainSync(() -> matched[0] = condition.getAsBoolean());
+            if (matched[0]) return;
+            SystemClock.sleep(40L);
+        }
+        boolean[] matched = new boolean[1];
+        in.runOnMainSync(() -> matched[0] = condition.getAsBoolean());
+        assertTrue(message, matched[0]);
+    }
+
+    @Test public void normalAppIdentityCannotInvokeEnsureGmsUnrestrictedAndManifestStaysZeroBackground()
+            throws Exception {
+        SettingsUserService service = new SettingsUserService();
+        try {
+            service.ensureGmsUnrestricted();
+            fail("Ordinary app UID must not be allowed to invoke ensureGmsUnrestricted directly");
+        } catch (SecurityException expected) { }
+
+        PackageManager pm = context.getPackageManager();
+        PackageInfo info = pm.getPackageInfo(
+                context.getPackageName(),
+                PackageManager.PackageInfoFlags.of(
+                        PackageManager.GET_PERMISSIONS
+                                | PackageManager.GET_SERVICES
+                                | PackageManager.GET_RECEIVERS));
+        if (info.requestedPermissions != null) {
+            for (String permission : info.requestedPermissions) {
+                assertNotEquals("Zero-background app must not request RECEIVE_BOOT_COMPLETED",
+                        android.Manifest.permission.RECEIVE_BOOT_COMPLETED, permission);
+            }
+        }
+        if (info.services != null) {
+            for (ServiceInfo si : info.services) {
+                assertFalse("GmsGuardJobService must be removed",
+                        si.name.endsWith(".GmsGuardJobService"));
+            }
+        }
+        if (info.receivers != null) {
+            for (ActivityInfo ri : info.receivers) {
+                assertFalse("GmsGuardBootReceiver must be removed",
+                        ri.name.endsWith(".GmsGuardBootReceiver"));
+            }
+        }
+        assertEquals("Legacy switch ID must not exist",
+                0, context.getResources().getIdentifier("gmsGuardSwitch", "id", context.getPackageName()));
+    }
+
+    @Test public void legacyPreviewPreferencesAndJobsCleanUpWithoutTouchingWatchedApps() {
+        SharedPreferences sp = DiagnosticPreferences.prefs(context);
+        Set<String> prevSelected = new HashSet<>(DiagnosticPreferences.selected(context));
+        boolean prevTileAdded = DiagnosticPreferences.isQuickSettingsTileAdded(context);
+        long prevRequestElapsed = sp.getLong("request_elapsed", Long.MIN_VALUE);
+        long prevRequestTime = sp.getLong("request_time", Long.MIN_VALUE);
+        String[] legacyKeys = {
+                "gms_guard_enabled",
+                "gms_guard_consented",
+                "gms_guard_restore_count",
+                "gms_guard_last_restore_at",
+                "gms_guard_last_outcome",
+                "gms_guard_last_write_elapsed",
+                "gms_guard_window_start_elapsed",
+                "gms_guard_window_writes",
+                "gms_guard_backoff_until_elapsed"
+        };
+        try {
+            Set<String> sentinelSelected = new HashSet<>(Collections.singletonList("com.example.watched"));
+            sp.edit()
+                    .putStringSet("selected", sentinelSelected)
+                    .putBoolean(DiagnosticPreferences.QUICK_SETTINGS_TILE_ADDED, true)
+                    .putLong("request_elapsed", 12345L)
+                    .putLong("request_time", 1_700_000_000_000L)
+                    .putBoolean("gms_guard_enabled", true)
+                    .putBoolean("gms_guard_consented", true)
+                    .putInt("gms_guard_restore_count", 4)
+                    .putLong("gms_guard_last_restore_at", 1_700_000_000_000L)
+                    .putString("gms_guard_last_outcome", "RESTORED")
+                    .putLong("gms_guard_last_write_elapsed", 555L)
+                    .putLong("gms_guard_window_start_elapsed", 500L)
+                    .putInt("gms_guard_window_writes", 2)
+                    .putLong("gms_guard_backoff_until_elapsed", 999L)
+                    .commit();
+            assertTrue(DiagnosticPreferences.hasLegacyGmsGuardPrefs(context));
+
+            // 1. If cancelling a legacy job fails, legacy markers remain so the next startup retries.
+            GmsFreezeGuard.legacyJobCancellerForTest = (app, jobId) -> {
+                throw new IllegalStateException("Simulated JobScheduler failure");
+            };
+            GmsFreezeGuard.cleanupLegacyState(context);
+            assertTrue("Legacy markers must stay intact if JobScheduler.cancel fails",
+                    DiagnosticPreferences.hasLegacyGmsGuardPrefs(context));
+
+            // 2. When cancellation succeeds, both 4101 and 4102 are cancelled before prefs are removed.
+            List<Integer> cancelledIds = new ArrayList<>();
+            GmsFreezeGuard.legacyJobCancellerForTest = (app, jobId) -> cancelledIds.add(jobId);
+            GmsFreezeGuard.cleanupLegacyState(context);
+
+            assertEquals(java.util.Arrays.asList(
+                    GmsFreezeGuard.LEGACY_JOB_ID_CONTENT_TRIGGER,
+                    GmsFreezeGuard.LEGACY_JOB_ID_RETRY_BACKOFF), cancelledIds);
+            assertFalse(DiagnosticPreferences.hasLegacyGmsGuardPrefs(context));
+            for (String key : legacyKeys) {
+                assertFalse("Legacy key must be removed: " + key, sp.contains(key));
+            }
+            JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+            assertNotNull(scheduler);
+            assertNull(scheduler.getPendingJob(GmsFreezeGuard.LEGACY_JOB_ID_CONTENT_TRIGGER));
+            assertNull(scheduler.getPendingJob(GmsFreezeGuard.LEGACY_JOB_ID_RETRY_BACKOFF));
+
+            assertEquals(sentinelSelected, DiagnosticPreferences.selected(context));
+            assertTrue(DiagnosticPreferences.isQuickSettingsTileAdded(context));
+            assertEquals(12345L, sp.getLong("request_elapsed", -1L));
+            assertEquals(1_700_000_000_000L, sp.getLong("request_time", -1L));
+
+            // 3. Subsequent cleanup calls must be zero-write, zero-JobScheduler no-ops.
+            cancelledIds.clear();
+            GmsFreezeGuard.cleanupLegacyState(context);
+            assertTrue("Clean startup must not invoke JobScheduler.cancel", cancelledIds.isEmpty());
+            assertFalse("Second cleanup call must be a zero-write no-op",
+                    DiagnosticPreferences.clearLegacyGmsGuardPrefs(context));
+        } finally {
+            SharedPreferences.Editor restore = sp.edit()
+                    .putStringSet("selected", prevSelected)
+                    .putBoolean(DiagnosticPreferences.QUICK_SETTINGS_TILE_ADDED, prevTileAdded);
+            if (prevRequestElapsed == Long.MIN_VALUE) restore.remove("request_elapsed");
+            else restore.putLong("request_elapsed", prevRequestElapsed);
+            if (prevRequestTime == Long.MIN_VALUE) restore.remove("request_time");
+            else restore.putLong("request_time", prevRequestTime);
+            for (String key : legacyKeys) restore.remove(key);
+            restore.commit();
+        }
+    }
+
+    @Test public void nonHyperOsDeviceHidesGmsGuardCardAndPreservesDefaultEnvironmentCopy() {
+        GmsFreezeGuard.hyperOsOverrideForTest = Boolean.FALSE;
+        MainActivity activity = launchMain();
+        try {
+            awaitRuntimeIdle();
+            GreezerParser.Report freezeReport = new GreezerParser.Report(2, 12000L, true);
+            SystemPushPolicy advisoryPolicy = SystemPushPolicy.evaluate(
+                    Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, freezeReport, null);
+
+            in.runOnMainSync(() -> {
+                activity.selectTab(R.id.nav_settings);
+                activity.renderConnection();
+                assertEquals(View.GONE, activity.ui(R.id.gmsGuardCard).getVisibility());
+                BottomNavigationView bottomNav = activity.ui(R.id.bottomNav);
+                assertNull("Non-HyperOS device must not show Settings red dot badge",
+                        bottomNav.getBadge(R.id.nav_settings));
+
+                activity.envAccessChecker = () -> true;
+                activity.selectTab(R.id.nav_connection);
+                activity.setEnvironmentExpanded(true);
+                activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
+                assertEquals(View.GONE, activity.ui(R.id.envRowGmsUnrestricted).getVisibility());
+                assertEquals(View.GONE, activity.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+
+                activity.ui(R.id.envRowGmsKeepAlive).performClick();
+                assertNotNull(activity.activeEnvInfoDialog);
+                TextView msg = activity.activeEnvInfoDialog.findViewById(android.R.id.message);
+                assertEquals(context.getString(R.string.env_gms_freezer_dialog_body), msg.getText().toString());
+                Button positive = activity.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_POSITIVE);
+                assertEquals(context.getString(R.string.env_action_gms_battery), positive.getText().toString());
+                Button neutral = activity.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                assertTrue("Non-HyperOS freezer dialog must not expose unrestricted-list jump button",
+                        neutral == null || neutral.getVisibility() != View.VISIBLE);
+                activity.activeEnvInfoDialog.dismiss();
+            });
+            assertNull(GmsFreezeGuard.formatEnvironmentSummary(context));
+        } finally {
+            activity.finish();
+            in.waitForIdleSync();
+        }
+    }
+
+    @Test public void hyperOsCardReflectsLiveReadOnlyMilletStateAndHidesButtonWhenProtectedOrUnavailable()
+            throws Exception {
+        requireEmulator();
+        int user = Process.myUid() / 100000;
+        String original = readSystemWhitelistRaw(user);
+        GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
+        GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.FALSE;
+        ShizukuBridge.installedOverrideForTest = Boolean.FALSE;
+        ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+        MainActivity activity = null;
+        try {
+            deleteSystemWhitelist(user);
+            activity = launchMain();
+            awaitRuntimeIdle();
+            final MainActivity act = activity;
+
+            // 1. GMS unavailable: visible card, neutral status, button & pitfall note hidden, no Settings red dot.
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_settings);
+                act.renderConnection();
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                int outlineColor = MaterialColors.getColor(
+                        statusDot, com.google.android.material.R.attr.colorOutline);
+                assertNull("Settings badge must stay absent when GMS is unavailable",
+                        nav.getBadge(R.id.nav_settings));
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
+                assertEquals(outlineColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertEquals(context.getString(R.string.gms_guard_gms_unavailable),
+                        statusView.getText().toString());
+                assertErrorPrefixSpanCount(statusView, 0, 0);
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardDivider).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardNoteText).getVisibility());
+            });
+
+            // 2. GMS available but MILLET_NO_RESTRICT_APP absent (null): Unknown / Unavailable, button hidden, no red dot.
+            GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+            in.runOnMainSync(() -> {
+                act.renderConnection();
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                int outlineColor = MaterialColors.getColor(
+                        statusDot, com.google.android.material.R.attr.colorOutline);
+                assertNull("Settings badge must stay absent when list key is unreadable",
+                        nav.getBadge(R.id.nav_settings));
+                assertEquals(outlineColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertEquals(context.getString(R.string.gms_guard_list_unavailable),
+                        statusView.getText().toString());
+                assertErrorPrefixSpanCount(statusView, 0, 0);
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardDivider).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardNoteText).getVisibility());
+            });
+            assertEquals("Unknown", GmsFreezeGuard.formatEnvironmentSummary(context));
+
+            // 3. MILLET_NO_RESTRICT_APP readable & omits GMS: red dot on Settings tab, red status dot & red prefix span.
+            putSystemWhitelist(user, "com.example.only");
+            awaitCondition(5_000L, "Expected Settings card to show unlisted state once key is readable", () ->
+                    act.ui(R.id.gmsGuardAddBtn).getVisibility() == View.VISIBLE
+                            && context.getString(R.string.gms_guard_status_unlisted_no_shizuku)
+                                    .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString())
+                            && act.ui(R.id.gmsGuardNoteText).getVisibility() == View.VISIBLE);
+            in.runOnMainSync(() -> {
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                BadgeDrawable badge = nav.getBadge(R.id.nav_settings);
+                assertNotNull("Expected numberless red dot badge on Settings tab when unlisted", badge);
+                assertTrue(badge.isVisible());
+                assertFalse("Settings tab badge must be a numberless red dot", badge.hasNumber());
+                assertEquals(context.getString(R.string.nav_settings_badge_a11y),
+                        String.valueOf(badge.getContentDescription()));
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                int errorColor = MaterialColors.getColor(statusDot, androidx.appcompat.R.attr.colorError);
+                assertEquals(errorColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertErrorPrefixSpanCount(statusView, 1, errorColor);
+            });
+            assertEquals("Not listed", GmsFreezeGuard.formatEnvironmentSummary(context));
+
+            // 4. External write adds GMS -> live observer clears Settings badge, switches dot to OK green, clears red span.
+            putSystemWhitelist(user, "com.example.only," + SystemPushPolicy.GMS_PACKAGE);
+            awaitCondition(5_000L, "Expected Settings card to update live when GMS is added to MILLET list", () ->
+                    act.ui(R.id.gmsGuardAddBtn).getVisibility() == View.GONE
+                            && context.getString(R.string.gms_guard_status_protected)
+                                    .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString())
+                            && act.ui(R.id.gmsGuardNoteText).getVisibility() == View.VISIBLE);
+            in.runOnMainSync(() -> {
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                assertNull("Settings red dot must clear immediately once GMS is listed",
+                        nav.getBadge(R.id.nav_settings));
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                int okColor = MaterialColors.harmonizeWithPrimary(act, act.getColor(R.color.md_status_ok));
+                assertEquals(okColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertErrorPrefixSpanCount(statusView, 0, 0);
+            });
+            assertEquals("Listed", GmsFreezeGuard.formatEnvironmentSummary(context));
+
+            // 5. Stale snapshot still says GMS enabled, but GMS just became disabled while list omits GMS:
+            //    Home Environment row/button, Settings card, and Settings tab red dot must all clear in one pass.
+            putSystemWhitelist(user, "com.example.only");
+            GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.FALSE;
+            PushRuntime.PolicySnapshot staleEnabledSnapshot = new PushRuntime.PolicySnapshot(
+                    new PushRuntime.AppPolicy("com.example.only", null),
+                    SystemPushPolicy.evaluate(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE),
+                    999);
+            in.runOnMainSync(() -> {
+                act.setEnvironmentExpanded(true);
+                act.renderConnection(staleEnabledSnapshot);
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                assertNull("Settings badge must clear immediately when GMS becomes disabled despite stale snapshot",
+                        nav.getBadge(R.id.nav_settings));
+                assertEquals(View.GONE, act.ui(R.id.envRowGmsUnrestricted).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+                assertEquals(context.getString(R.string.gms_guard_gms_unavailable),
+                        ((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString());
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
+            });
+        } finally {
+            if (activity != null) {
+                activity.finish();
+                in.waitForIdleSync();
+            }
+            restoreSystemWhitelist(user, original);
+        }
+    }
+
+    @Test public void consentCancelStaysReadOnlyAndConfirmAppendsGmsOnceWhenShizukuReady() throws Exception {
+        requireEmulator();
+        int user = Process.myUid() / 100000;
+        String original = readSystemWhitelistRaw(user);
+        GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
+        GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+        ShizukuBridge.installedOverrideForTest = Boolean.TRUE;
+        ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+        ShizukuBridge.authorizedOverrideForTest = Boolean.TRUE;
+        AtomicInteger rpcCalls = new AtomicInteger();
+        GmsFreezeGuard.rpcRunnerForTest = timeoutMs -> {
+            rpcCalls.incrementAndGet();
+            try {
+                String current = readSystemWhitelistRaw(user);
+                PackageList.AppendResult appended = PackageList.appendIfAbsent(
+                        "null".equals(current) ? "" : current,
+                        SystemPushPolicy.GMS_PACKAGE);
+                if (!appended.changed()) {
+                    return new ShizukuBridge.GuardRpcResult(ShizukuBridge.GuardRpcStatus.ALREADY_PRESENT, false);
+                }
+                putSystemWhitelist(user, appended.value());
+                return new ShizukuBridge.GuardRpcResult(ShizukuBridge.GuardRpcStatus.APPLIED, false);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        };
+        MainActivity activity = null;
+        try {
+            putSystemWhitelist(user, "com.example.a, com.example.b");
+            activity = launchMain();
+            awaitRuntimeIdle();
+            final MainActivity act = activity;
+
+            // 1. Tap Add -> Cancel -> zero RPCs and list stays untouched.
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_settings);
+                act.renderConnection();
+                act.ui(R.id.gmsGuardAddBtn).performClick();
+                assertNotNull("Expected consent dialog before writing", act.activeGmsGuardConsentDialog);
+                assertTrue(act.activeGmsGuardConsentDialog.isShowing());
+                act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+            });
+            in.waitForIdleSync();
+            GmsFreezeGuard.awaitWorkerIdleForTest();
+            assertEquals(0, rpcCalls.get());
+            assertEquals("com.example.a, com.example.b", readSystemWhitelistRaw(user));
+
+            // 2. Tap Add -> Confirm -> appends GMS verbatim once, hides button, switches to Protected.
+            in.runOnMainSync(() -> {
+                act.ui(R.id.gmsGuardAddBtn).performClick();
+                assertNotNull(act.activeGmsGuardConsentDialog);
+                assertTrue(act.activeGmsGuardConsentDialog.isShowing());
+                act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+            in.waitForIdleSync();
+            GmsFreezeGuard.awaitWorkerIdleForTest();
+            assertEquals(1, rpcCalls.get());
+            assertEquals("com.example.a, com.example.b, " + SystemPushPolicy.GMS_PACKAGE,
+                    readSystemWhitelistRaw(user));
+            awaitCondition(5_000L, "Expected card to converge to Protected after one-time add", () ->
+                    act.ui(R.id.gmsGuardAddBtn).getVisibility() == View.GONE
+                            && context.getString(R.string.gms_guard_status_protected)
+                                    .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString()));
+        } finally {
+            if (activity != null) {
+                activity.finish();
+                in.waitForIdleSync();
+            }
+            restoreSystemWhitelist(user, original);
+        }
+    }
+
+    @Test public void addGuidesShizukuBeforeConsentEnforcesPermissionTimeoutAndHandlesWriteFailure() throws Exception {
+        requireEmulator();
+        int user = Process.myUid() / 100000;
+        String original = readSystemWhitelistRaw(user);
+        GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
+        GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+        List<Intent> viewed = new ArrayList<>();
+        Instrumentation.ActivityMonitor viewMonitor = new Instrumentation.ActivityMonitor() {
+            @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+                    viewed.add(new Intent(intent));
+                    return new Instrumentation.ActivityResult(0, null);
+                }
+                return null;
+            }
+        };
+        in.addMonitor(viewMonitor);
+        MainActivity activity = null;
+        try {
+            putSystemWhitelist(user, "com.example.only");
+            ShizukuBridge.installedOverrideForTest = Boolean.FALSE;
+            ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+            activity = launchMain();
+            awaitRuntimeIdle();
+            final MainActivity act = activity;
+            LocaleList locales = act.getResources().getConfiguration().getLocales();
+            String expectedDownloadUrl = DiagnosticGrantTarget.shizukuDownloadUrl(
+                    locales.isEmpty() ? Locale.getDefault() : locales.get(0));
+
+            // 1. Shizuku missing: tapping button guides directly (no wasted consent dialog) -> download URL.
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_settings);
+                act.renderConnection();
+                act.ui(R.id.gmsGuardAddBtn).performClick();
+                assertNull("Must not ask for consent before Shizuku is installed", act.activeGmsGuardConsentDialog);
+                assertNotNull("Expected Shizuku missing dialog", act.activeGmsGuardShizukuDialog);
+                assertTrue(act.activeGmsGuardShizukuDialog.isShowing());
+                TextView msg = act.activeGmsGuardShizukuDialog.findViewById(android.R.id.message);
+                assertEquals(context.getString(R.string.gms_guard_shizuku_missing_message),
+                        msg.getText().toString());
+                Button positive = act.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_POSITIVE);
+                assertEquals(context.getString(R.string.shizuku_get_action), positive.getText().toString());
+                positive.performClick();
+            });
+            in.waitForIdleSync();
+            assertEquals(1, viewed.size());
+            assertEquals(expectedDownloadUrl, viewed.get(0).getDataString());
+            assertTrue(viewed.get(0).hasCategory(Intent.CATEGORY_BROWSABLE));
+
+            // 1b. Missing dialog auto-dismisses when Shizuku binder becomes alive.
+            in.runOnMainSync(() -> {
+                act.ui(R.id.gmsGuardAddBtn).performClick();
+                assertNotNull(act.activeGmsGuardShizukuDialog);
+                assertTrue(act.activeGmsGuardShizukuDialog.isShowing());
+                ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+                ShizukuBridge.notifyChangedForTest();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> assertNull("Missing dialog must auto-dismiss once Shizuku is alive",
+                    act.activeGmsGuardShizukuDialog));
+
+            // 2. Shizuku installed but stopped: guides directly without wasted consent -> auto-dismisses when started.
+            ShizukuBridge.installedOverrideForTest = Boolean.TRUE;
+            ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+            in.runOnMainSync(() -> {
+                act.renderConnection();
+                assertEquals(context.getString(R.string.gms_guard_status_unlisted_shizuku_stopped),
+                        ((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString());
+                act.ui(R.id.gmsGuardAddBtn).performClick();
+                assertNull("Must not ask for consent before Shizuku is running", act.activeGmsGuardConsentDialog);
+                assertNotNull("Expected Shizuku stopped dialog", act.activeGmsGuardShizukuDialog);
+                assertTrue(act.activeGmsGuardShizukuDialog.isShowing());
+                TextView msg = act.activeGmsGuardShizukuDialog.findViewById(android.R.id.message);
+                assertEquals(context.getString(R.string.gms_guard_shizuku_stopped_message),
+                        msg.getText().toString());
+                Button positive = act.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_POSITIVE);
+                assertEquals(context.getString(R.string.gms_guard_action_open_shizuku),
+                        positive.getText().toString());
+                ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+                ShizukuBridge.notifyChangedForTest();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> assertNull("Stopped dialog must auto-dismiss once Shizuku starts",
+                    act.activeGmsGuardShizukuDialog));
+
+            // 3. Independent permission request ownership + timeout: wrong ID cannot cancel, timeout denies & unlocks.
+            ShizukuBridge.guardPermissionTimeoutOverrideMsForTest = 200L;
+            CountDownLatch timedOut = new CountDownLatch(1);
+            AtomicInteger timeoutResult = new AtomicInteger(Integer.MIN_VALUE);
+            long[] reqId = new long[1];
+            in.runOnMainSync(() -> {
+                reqId[0] = ShizukuBridge.startPendingGuardPermissionForTest(result -> {
+                    timeoutResult.set(result);
+                    timedOut.countDown();
+                });
+                assertTrue(ShizukuBridge.isRequestingGuardPermission(reqId[0]));
+                ShizukuBridge.cancelGuardPermissionRequest(reqId[0] + 999L);
+                assertTrue("Unowned request ID must not cancel active permission request",
+                        ShizukuBridge.isRequestingGuardPermission(reqId[0]));
+                act.renderConnection();
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                int primaryColor = MaterialColors.getColor(statusDot, androidx.appcompat.R.attr.colorPrimary);
+                assertEquals("Connecting state should switch status dot to primary advisory color",
+                        primaryColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertEquals("Connecting state should announce connection progress instead of repeating unlisted text",
+                        context.getString(R.string.shizuku_grant_connect_first), statusView.getText().toString());
+                assertErrorPrefixSpanCount(statusView, 0, 0);
+                assertFalse("Guard button must disable while awaiting permission",
+                        act.ui(R.id.gmsGuardAddBtn).isEnabled());
+                assertFalse("Diagnostic Shizuku button must disable while guard awaits permission",
+                        act.ui(R.id.shizukuGrantBtn).isEnabled());
+            });
+            assertTrue("Independent timeout must terminate hung permission request without onResume",
+                    timedOut.await(3, TimeUnit.SECONDS));
+            assertEquals(PackageManager.PERMISSION_DENIED, timeoutResult.get());
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertFalse(ShizukuBridge.isRequestingGuardPermission());
+                act.renderConnection();
+                View statusDot = act.ui(R.id.gmsGuardStatusDot);
+                TextView statusView = act.ui(R.id.gmsGuardStatusText);
+                int errorColor = MaterialColors.getColor(statusDot, androidx.appcompat.R.attr.colorError);
+                assertEquals("Returning from connecting to unlisted must restore error dot color",
+                        errorColor, statusDot.getBackgroundTintList().getDefaultColor());
+                assertEquals(context.getString(R.string.gms_guard_status_unlisted), statusView.getText().toString());
+                assertErrorPrefixSpanCount(statusView, 1, errorColor);
+                assertTrue(act.ui(R.id.gmsGuardAddBtn).isEnabled());
+            });
+            ShizukuBridge.guardPermissionTimeoutOverrideMsForTest = -1L;
+
+            // 3b. Expired elapsedRealtime deadline coerces a late GRANTED callback to DENIED (deep-sleep safe).
+            AtomicInteger lateResult = new AtomicInteger(Integer.MIN_VALUE);
+            in.runOnMainSync(() -> {
+                long lateReqId = ShizukuBridge.startPendingGuardPermissionForTest(lateResult::set);
+                ShizukuBridge.expireGuardPermissionDeadlineForTest(lateReqId);
+                ShizukuBridge.deliverGuardPermissionResultForTest(lateReqId, PackageManager.PERMISSION_GRANTED);
+            });
+            in.waitForIdleSync();
+            assertEquals("Expired permission request must never accept a late GRANTED callback",
+                    PackageManager.PERMISSION_DENIED, lateResult.get());
+
+            // 4. Write failure (even with incomplete helper cleanup): leaves list untouched and keeps button enabled.
+            ShizukuBridge.authorizedOverrideForTest = Boolean.TRUE;
+            AtomicInteger failedCalls = new AtomicInteger();
+            GmsFreezeGuard.rpcRunnerForTest = timeoutMs -> {
+                failedCalls.incrementAndGet();
+                return new ShizukuBridge.GuardRpcResult(ShizukuBridge.GuardRpcStatus.FAILED, true);
+            };
+            in.runOnMainSync(() -> {
+                act.renderConnection();
+                act.ui(R.id.gmsGuardAddBtn).performClick();
+                assertNotNull(act.activeGmsGuardConsentDialog);
+                TextView consentMsg = act.activeGmsGuardConsentDialog.findViewById(android.R.id.message);
+                assertEquals(context.getString(R.string.gms_guard_consent_body),
+                        consentMsg.getText().toString());
+                act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+            in.waitForIdleSync();
+            GmsFreezeGuard.awaitWorkerIdleForTest();
+            assertEquals(1, failedCalls.get());
+            assertEquals("com.example.only", readSystemWhitelistRaw(user));
+            in.runOnMainSync(() -> {
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
+                assertTrue("Button must remain enabled after write failure for retry",
+                        act.ui(R.id.gmsGuardAddBtn).isEnabled());
+            });
+        } finally {
+            in.removeMonitor(viewMonitor);
+            if (activity != null) {
+                activity.finish();
+                in.waitForIdleSync();
+            }
+            restoreSystemWhitelist(user, original);
+        }
+    }
+
+    @Test public void connectionEnvironmentAndFreezerDialogLinkToSettingsCardOnHyperOs() throws Exception {
+        requireEmulator();
+        int user = Process.myUid() / 100000;
+        String original = readSystemWhitelistRaw(user);
+        GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
+        GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+        MainActivity activity = null;
+        EnhancedRuntime.periodicRefreshPausedForTest = true;
+        PushRuntime.setMonitoringEnabledForTest(context, false);
+        try {
+            putSystemWhitelist(user, "com.example.a");
+            activity = launchMain();
+            awaitRuntimeIdle();
+            final MainActivity act = activity;
+            GreezerParser.Report zeroFreeze = new GreezerParser.Report(0, null, false);
+            GreezerParser.Report freezeReport = new GreezerParser.Report(2, 12000L, true);
+            DeviceIdleParser.DeepDozeInfo normalDoze = new DeviceIdleParser.DeepDozeInfo(
+                    1_800_000L, 240_000L, 30_000L, 1_800_000L);
+            SystemPushPolicy healthyPolicy = SystemPushPolicy.evaluate(
+                    Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreeze, normalDoze);
+            SystemPushPolicy freezerOnlyPolicy = SystemPushPolicy.evaluate(
+                    Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, freezeReport, normalDoze);
+
+            // 1. Collapsed unlisted state pins envRowGmsUnrestricted in red with action button -> jumps to Settings card.
+            in.runOnMainSync(() -> {
+                act.envAccessChecker = () -> true;
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(false);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                TextView badge = act.ui(R.id.envStatusBadge);
+                View rowUnrestricted = act.ui(R.id.envRowGmsUnrestricted);
+                View dotUnrestricted = act.ui(R.id.envGmsUnrestrictedDot);
+                TextView statusUnrestricted = act.ui(R.id.envGmsUnrestrictedStatus);
+                Button actionBtn = act.ui(R.id.envUnrestrictedActionBtn);
+                TextView expandText = act.ui(R.id.envExpandText);
+                LinearLayout items = act.ui(R.id.envItemsContainer);
+                int errorColor = MaterialColors.getColor(statusUnrestricted, androidx.appcompat.R.attr.colorError);
+
+                assertEquals(context.getString(R.string.env_badge_attention_one), badge.getText().toString());
+                assertEquals(View.VISIBLE, items.getVisibility());
+                assertEquals(View.VISIBLE, rowUnrestricted.getVisibility());
+                assertEquals(0, items.indexOfChild(rowUnrestricted));
+                assertEquals(context.getString(R.string.env_gms_unrestricted_unlisted),
+                        statusUnrestricted.getText().toString());
+                assertEquals(errorColor, statusUnrestricted.getCurrentTextColor());
+                assertEquals(errorColor, dotUnrestricted.getBackgroundTintList().getDefaultColor());
+                assertEquals(View.VISIBLE, actionBtn.getVisibility());
+                assertEquals(context.getString(R.string.env_action_open_gms_guard), actionBtn.getText().toString());
+                assertEquals(context.getString(R.string.env_expand_all_details, 6), expandText.getText().toString());
+                actionBtn.performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals(R.id.nav_settings, act.currentTab());
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
+                // Also verify tapping the row itself jumps to the Settings card.
+                act.selectTab(R.id.nav_connection);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                act.ui(R.id.envRowGmsUnrestricted).performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals(R.id.nav_settings, act.currentTab());
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
+            });
+
+            // 2. Expanded with 24h freezes: keep-alive row stays deduplicated; freezer dialog links to Settings card.
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(true);
+            });
+            awaitRuntimeIdle();
+            in.runOnMainSync(() -> {
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
+                String keepAliveText = ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString();
+                assertEquals(context.getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+                        + context.getString(R.string.gms_freezer_anomaly_max_net, 2,
+                                context.getString(R.string.duration_seconds, 12)),
+                        keepAliveText);
+
+                act.ui(R.id.envRowGmsKeepAlive).performClick();
+                assertNotNull("Expected freezer explanation dialog", act.activeEnvInfoDialog);
+                TextView msg = act.activeEnvInfoDialog.findViewById(android.R.id.message);
+                assertEquals(context.getString(R.string.env_gms_freezer_dialog_body_unlisted),
+                        msg.getText().toString());
+                Button positive = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_POSITIVE);
+                Button neutral = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                assertEquals(context.getString(R.string.env_action_open_gms_guard), positive.getText().toString());
+                assertEquals(View.VISIBLE, neutral.getVisibility());
+                assertEquals(context.getString(R.string.env_action_gms_battery), neutral.getText().toString());
+                positive.performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals(R.id.nav_settings, act.currentTab());
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
+            });
+
+            // 3. List absent (null): stays neutral (never pins red or traps card in INCOMPLETE); dialog hides Neutral.
+            deleteSystemWhitelist(user);
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(false);
+            });
+            awaitRuntimeIdle();
+            in.runOnMainSync(() -> {
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                assertEquals(context.getString(R.string.env_badge_normal),
+                        ((TextView) act.ui(R.id.envStatusBadge)).getText().toString());
+                assertEquals(context.getString(R.string.env_summary_healthy_full),
+                        ((TextView) act.ui(R.id.envSummaryText)).getText().toString());
+                assertEquals(View.GONE, act.ui(R.id.envItemsContainer).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+
+                act.setEnvironmentExpanded(true);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
+                TextView statusUnrestricted = act.ui(R.id.envGmsUnrestrictedStatus);
+                int bodyColor = MaterialColors.getColor(
+                        statusUnrestricted, com.google.android.material.R.attr.colorOnSurfaceVariant);
+                assertEquals(View.VISIBLE, act.ui(R.id.envRowGmsUnrestricted).getVisibility());
+                assertEquals(context.getString(R.string.env_gms_unrestricted_unavailable),
+                        statusUnrestricted.getText().toString());
+                assertEquals(bodyColor, statusUnrestricted.getCurrentTextColor());
+
+                act.ui(R.id.envRowGmsKeepAlive).performClick();
+                assertNotNull(act.activeEnvInfoDialog);
+                TextView msg = act.activeEnvInfoDialog.findViewById(android.R.id.message);
+                assertEquals(context.getString(R.string.env_gms_freezer_dialog_body), msg.getText().toString());
+                Button positive = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_POSITIVE);
+                assertEquals(context.getString(R.string.env_action_gms_battery), positive.getText().toString());
+                Button neutral = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                assertTrue(neutral == null || neutral.getVisibility() != View.VISIBLE);
+                act.activeEnvInfoDialog.dismiss();
+            });
+
+            // 4. Listed: collapsed converges to Healthy (6 items); expanded shows OK green dot + Listed; dialog uses listed body.
+            putSystemWhitelist(user, "com.example.a," + SystemPushPolicy.GMS_PACKAGE);
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(false);
+            });
+            awaitRuntimeIdle();
+            in.runOnMainSync(() -> {
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                assertEquals(context.getString(R.string.env_badge_normal),
+                        ((TextView) act.ui(R.id.envStatusBadge)).getText().toString());
+                assertEquals(context.getString(R.string.env_expand_details, 6),
+                        ((TextView) act.ui(R.id.envExpandText)).getText().toString());
+                assertEquals(View.GONE, act.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+
+                act.setEnvironmentExpanded(true);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
+                View dotUnrestricted = act.ui(R.id.envGmsUnrestrictedDot);
+                TextView statusUnrestricted = act.ui(R.id.envGmsUnrestrictedStatus);
+                int okColor = MaterialColors.harmonizeWithPrimary(act, act.getColor(R.color.md_status_ok));
+                int bodyColor = MaterialColors.getColor(
+                        statusUnrestricted, com.google.android.material.R.attr.colorOnSurfaceVariant);
+                assertEquals(okColor, dotUnrestricted.getBackgroundTintList().getDefaultColor());
+                assertEquals(context.getString(R.string.env_gms_unrestricted_listed),
+                        statusUnrestricted.getText().toString());
+                assertEquals(bodyColor, statusUnrestricted.getCurrentTextColor());
+
+                act.ui(R.id.envRowGmsKeepAlive).performClick();
+                assertNotNull(act.activeEnvInfoDialog);
+                TextView msg = act.activeEnvInfoDialog.findViewById(android.R.id.message);
+                assertEquals(context.getString(R.string.env_gms_freezer_dialog_body_listed),
+                        msg.getText().toString());
+                Button positive = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_POSITIVE);
+                assertEquals(context.getString(R.string.env_action_gms_battery), positive.getText().toString());
+                Button neutral = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                assertTrue("Neutral button should be hidden when GMS is already listed",
+                        neutral == null || neutral.getVisibility() != View.VISIBLE);
+                act.activeEnvInfoDialog.dismiss();
+            });
+        } finally {
+            EnhancedRuntime.periodicRefreshPausedForTest = false;
+            PushRuntime.setMonitoringEnabledForTest(context, true);
+            if (activity != null) {
+                activity.finish();
+                in.waitForIdleSync();
+            }
+            restoreSystemWhitelist(user, original);
+        }
+    }
+
+    @Test public void gmsGuardCardDoesNotClipOrEllipsizeOnCompactLargeFontScreen() {
+        Configuration compactConfig = new Configuration(context.getResources().getConfiguration());
+        compactConfig.screenWidthDp = 320;
+        compactConfig.smallestScreenWidthDp = 320;
+        compactConfig.fontScale = 1.3f;
+        Context compactContext = context.createConfigurationContext(compactConfig);
+        compactContext.setTheme(R.style.AppTheme);
+
+        View root = LayoutInflater.from(compactContext).inflate(R.layout.tab_settings, null);
+        View card = root.findViewById(R.id.gmsGuardCard);
+        TextView title = root.findViewById(R.id.gmsGuardTitle);
+        TextView status = root.findViewById(R.id.gmsGuardStatusText);
+        Button addBtn = root.findViewById(R.id.gmsGuardAddBtn);
+        View divider = root.findViewById(R.id.gmsGuardDivider);
+        TextView note = root.findViewById(R.id.gmsGuardNoteText);
+
+        int widthPx = Math.round(320 * compactContext.getResources().getDisplayMetrics().density);
+
+        // State 1: Unlisted (button + pitfall note visible)
+        card.setVisibility(View.VISIBLE);
+        status.setText(R.string.gms_guard_status_unlisted_no_shizuku);
+        addBtn.setVisibility(View.VISIBLE);
+        addBtn.setText(R.string.gms_guard_add_action);
+        divider.setVisibility(View.VISIBLE);
+        note.setVisibility(View.VISIBLE);
+        measureAndAssertNoEllipsis(root, card, widthPx, title, status, addBtn, note);
+
+        // State 2: Protected (button hidden, pitfall note visible)
+        status.setText(R.string.gms_guard_status_protected);
+        addBtn.setVisibility(View.GONE);
+        measureAndAssertNoEllipsis(root, card, widthPx, title, status, note);
+
+        // State 3: List unavailable (button and note hidden)
+        status.setText(R.string.gms_guard_list_unavailable);
+        divider.setVisibility(View.GONE);
+        note.setVisibility(View.GONE);
+        measureAndAssertNoEllipsis(root, card, widthPx, title, status);
+
+        // State 4: Connection tab Environment card with pinned unrestricted-list anomaly row and button.
+        View connRoot = LayoutInflater.from(compactContext).inflate(R.layout.tab_connection, null);
+        View envCard = connRoot.findViewById(R.id.environmentCard);
+        View envItems = connRoot.findViewById(R.id.envItemsContainer);
+        View rowUnrestricted = connRoot.findViewById(R.id.envRowGmsUnrestricted);
+        TextView unrestrictedStatus = connRoot.findViewById(R.id.envGmsUnrestrictedStatus);
+        View actionsRow = connRoot.findViewById(R.id.envActionsRow);
+        Button unrestrictedBtn = connRoot.findViewById(R.id.envUnrestrictedActionBtn);
+        envItems.setVisibility(View.VISIBLE);
+        rowUnrestricted.setVisibility(View.VISIBLE);
+        unrestrictedStatus.setText(R.string.env_gms_unrestricted_unlisted);
+        actionsRow.setVisibility(View.VISIBLE);
+        unrestrictedBtn.setVisibility(View.VISIBLE);
+        measureAndAssertNoEllipsis(connRoot, envCard, widthPx, unrestrictedStatus, unrestrictedBtn);
+    }
+
+    private static void assertErrorPrefixSpanCount(TextView tv, int expectedCount, int expectedColor) {
+        CharSequence cs = tv.getText();
+        if (expectedCount == 0) {
+            if (cs instanceof Spanned) {
+                ForegroundColorSpan[] spans = ((Spanned) cs).getSpans(0, cs.length(), ForegroundColorSpan.class);
+                assertEquals("Expected no ForegroundColorSpan on " + cs, 0, spans.length);
+            }
+            return;
+        }
+        assertTrue("Expected Spanned text for error prefix highlight: " + cs, cs instanceof Spanned);
+        Spanned spanned = (Spanned) cs;
+        ForegroundColorSpan[] spans = spanned.getSpans(0, cs.length(), ForegroundColorSpan.class);
+        assertEquals(expectedCount, spans.length);
+        assertEquals(expectedColor, spans[0].getForegroundColor());
+        String plain = cs.toString();
+        int sep = plain.indexOf(" · ");
+        int expectedEnd = sep > 0 ? sep : plain.length();
+        assertEquals(0, spanned.getSpanStart(spans[0]));
+        assertEquals(expectedEnd, spanned.getSpanEnd(spans[0]));
+    }
+
+    private static void measureAndAssertNoEllipsis(View root, View card, int widthPx, TextView... views) {
+        root.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        root.layout(0, 0, root.getMeasuredWidth(), root.getMeasuredHeight());
+        assertTrue(card.getMeasuredWidth() <= widthPx);
+        for (TextView tv : views) {
+            assertTrue("Expected positive width for " + tv, tv.getMeasuredWidth() > 0);
+            assertTrue("Expected view to fit inside compact width: " + tv.getText(),
+                    tv.getMeasuredWidth() <= widthPx);
+            Layout layout = tv.getLayout();
+            assertNotNull("Expected layout for " + tv.getText(), layout);
+            for (int line = 0; line < layout.getLineCount(); line++) {
+                assertEquals("Text must not ellipsize on 320dp 1.3x screen: " + tv.getText(),
+                        0, layout.getEllipsisCount(line));
+            }
+        }
+    }
+}

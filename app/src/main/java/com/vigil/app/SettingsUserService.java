@@ -36,14 +36,20 @@ public final class SettingsUserService extends ISettingsService.Stub {
 
     @Override public int runtimeBitness() { return android.os.Process.is64Bit() ? 64 : 32; }
 
-    @Override public synchronized void grantDiagnosticAccess() {
+    private static int verifyOwnCallerUserId() {
         int identity = android.os.Process.myUid();
         if (identity != 0 && identity != android.os.Process.SHELL_UID)
             throw new SecurityException("Privileged helper required");
         int caller = android.os.Binder.getCallingUid();
-        String user = Integer.toString(DiagnosticGrantTarget.userForUid(caller));
+        int userId = DiagnosticGrantTarget.userForUid(caller);
+        String user = Integer.toString(userId);
         DiagnosticGrantTarget.requireOwnPackage(run("/system/bin/cmd", "package", "list", "packages", "-U",
                 "--user", user, "--uid", Integer.toString(caller)), caller);
+        return userId;
+    }
+
+    @Override public synchronized void grantDiagnosticAccess() {
+        String user = Integer.toString(verifyOwnCallerUserId());
         // The package, permissions and operations are constants; no caller-provided command is run.
         run(DiagnosticGrantTarget.grantPermissionCommand(user, DirectGmsAccess.DUMP));
         run(DiagnosticGrantTarget.grantPermissionCommand(user, DirectGmsAccess.USAGE));
@@ -58,6 +64,45 @@ public final class SettingsUserService extends ISettingsService.Stub {
                     "Best-effort ACCESS_RESTRICTED_SETTINGS allow failed: " + e.result);
         }
         run(DiagnosticGrantTarget.usageStatsCommand(user));
+    }
+
+    @Override public synchronized int ensureGmsUnrestricted() {
+        int userId = verifyOwnCallerUserId();
+        String initial = readWhitelistRaw(userId);
+        if (initial == null) {
+            throw new IllegalStateException("Whitelist key is absent on this ROM");
+        }
+        PackageList.AppendResult next = PackageList.appendIfAbsent(initial, SystemPushPolicy.GMS_PACKAGE);
+        if (!next.changed()) {
+            return GmsFreezeGuard.HELPER_RESULT_ALREADY_PRESENT;
+        }
+        // Re-read immediately before writing and abort if another process modified the list
+        // between reads, shrinking the non-atomic read-modify-write window on Settings.System.
+        String beforeWrite = readWhitelistRaw(userId);
+        if (!initial.equals(beforeWrite)) {
+            throw new IllegalStateException("Whitelist changed concurrently before write");
+        }
+        String user = Integer.toString(userId);
+        run("/system/bin/settings", "--user", user, "put", "system", SettingsGuard.KEY, next.value());
+        String verified = readWhitelistRaw(userId);
+        if (verified == null
+                || !PackageList.containsPackage(verified, SystemPushPolicy.GMS_PACKAGE)
+                || !PackageList.parse(verified).containsAll(PackageList.parse(initial))) {
+            throw new IllegalStateException("Whitelist update verification failed");
+        }
+        return GmsFreezeGuard.HELPER_RESULT_APPLIED;
+    }
+
+    private static String readWhitelistRaw(int userId) {
+        validate(userId);
+        String output = run("/system/bin/settings", "--user", Integer.toString(userId),
+                "get", "system", SettingsGuard.KEY);
+        // Strip only the single trailing '\n' appended by Android's `settings get` println so any
+        // stored '\r' or other control character remains visible to PackageList validation.
+        if (output.endsWith("\n")) {
+            output = output.substring(0, output.length() - 1);
+        }
+        return "null".equals(output) ? null : output;
     }
 
     private static void validate(int userId) {

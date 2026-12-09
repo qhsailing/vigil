@@ -72,7 +72,7 @@ adb shell settings delete global device_idle_constants
 
 ## 第五步：免 Root 与已 Root 方案的客观能力边界
 
-- **免 Root 设备**：部分国行 HyperOS 固件在底层内置了针对 GMS 的息屏限制策略（不同固件版本的具体限制路径可能存在差异），即便 Play 服务已豁免 Android 电池优化，息屏深度待机或夜间睡眠时仍可能被系统周期性冻结。Vigil 坚持**严格只读、零后台常驻**，帮你把所有用户可配置的后台设置一次检查到位、排查掉深度休眠覆盖或代理断连等诱因，并通过下拉快捷磁贴随时查看状态或按需尝试重连；但免 Root 状态下缺乏通用、持久的系统开关来彻底关闭底层 `greezer` 冻结调度或永久改写固件托管的深度休眠阈值。
+- **免 Root 设备**：部分国行 HyperOS 固件在底层内置了针对 GMS 的息屏限制策略（不同固件版本的具体限制路径可能存在差异），即便 Play 服务已豁免 Android 电池优化，息屏后仍可能被 `greezer` 周期性冻结。Vigil 坚持**默认严格只读、零后台常驻**；在 HyperOS 设备上可零权限查看 `MILLET_NO_RESTRICT_APP` 状态，未在名单时连接页「运行环境」与底栏「设置」小红点会直接提示，点按即可跳转 **「设置 → Play 服务防冻结（省电无限制名单）」**，通过 Shizuku 一次性将 `com.google.android.gms` 加入名单，完成后即可立即关闭 Shizuku 与开发者选项。实测中日常更新普通应用一般不会将 Play 服务移出名单，但在部分 HyperOS 版本上，在系统设置中修改任意应用的省电策略（或卸载无限制名单中的应用）后 PowerKeeper 可能会重置该名单，届时回到设置页一键补回即可。对于固件托管的深度休眠阈值，免 Root 下仍无通用持久化系统开关。
 - **已 Root 设备**：如果完成上述配置后仍受困于底层冻结或激进休眠，可在已 Root 设备上按需配合系统级模块做底层调整，再用 Vigil 的「近 24 小时统计」与近 24 小时冻结次数客观对照调整前后的实际效果。
 
 ---
@@ -140,5 +140,5 @@ On HyperOS 4, Play services itself is system-managed, so the highest-impact user
 
 ### Step 5: Limits between unrooted and rooted setups
 
-- **Unrooted devices**: Some HyperOS CN firmware builds enforce internal GMS sleep-freeze policies during screen-off deep idle (specific restriction paths vary by firmware build) even when Play services is exempt from Android battery optimization. Vigil stays strictly read-only with zero background services — it surfaces user-configurable background settings in one place, helps rule out Deep Doze overrides or proxy drops, and provides on-demand Quick Settings visibility and reconnects, while unrooted devices lack a general, persistent system switch to disable HyperOS’s `greezer` scheduler or firmware-managed Deep Doze constants.
+- **Unrooted devices**: Some HyperOS CN firmware builds enforce internal GMS sleep-freeze policies during screen-off idle even when Play services is exempt from Android battery optimization. Vigil stays strictly read-only by default with zero background services: on HyperOS devices it checks `MILLET_NO_RESTRICT_APP` with zero permissions, surfaces an alert in **Environment** plus a red dot on the **Settings** tab whenever Play services is not listed, and lets you jump straight to **Settings → Play services unrestricted list → Add to unrestricted list via Shizuku** once to append only `com.google.android.gms`, then stop Shizuku and turn off Developer options immediately. Routine app updates normally keep Play services listed, while changing any app’s battery policy (or uninstalling an unrestricted app) in system settings may reset the list on some HyperOS builds — return to **Settings** to add it back in one tap if needed. Firmware-managed Deep Doze constants still have no general persistent non-root switch.
 - **Rooted devices**: users who want lower-level overrides can pair system modules on a rooted device and use Vigil’s 24-hour disconnect and freeze metrics to measure the actual before-and-after impact.

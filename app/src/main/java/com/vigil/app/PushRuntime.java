@@ -615,15 +615,28 @@ final class PushRuntime {
     }
     private record GmsPackageState(Boolean available, Integer uid) { }
     private static GmsPackageState readGmsPackageState(Context context) {
+        Boolean override = GmsFreezeGuard.gmsAvailableOverrideForTest;
+        if (Boolean.FALSE.equals(override)) {
+            return new GmsPackageState(Boolean.FALSE, null);
+        }
         try {
             android.content.pm.ApplicationInfo info = context.getPackageManager().getApplicationInfo(
                     SystemPushPolicy.GMS_PACKAGE, PackageManager.ApplicationInfoFlags.of(0));
+            if (Boolean.TRUE.equals(override)) {
+                return new GmsPackageState(Boolean.TRUE, info.uid);
+            }
             return info.enabled
                     ? new GmsPackageState(Boolean.TRUE, info.uid)
                     : new GmsPackageState(Boolean.FALSE, null);
         } catch (PackageManager.NameNotFoundException e) {
+            if (Boolean.TRUE.equals(override)) {
+                return new GmsPackageState(Boolean.TRUE, null);
+            }
             return new GmsPackageState(Boolean.FALSE, null);
         } catch (RuntimeException e) {
+            if (Boolean.TRUE.equals(override)) {
+                return new GmsPackageState(Boolean.TRUE, null);
+            }
             return new GmsPackageState(null, null);
         }
     }
