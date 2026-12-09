@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.PowerManager;
+import java.util.Objects;
 import java.util.Set;
 
 final class AppDiagnostics {
@@ -47,23 +48,36 @@ final class AppDiagnostics {
         notificationPermission = permission; ignoresDoze = doze; stopped = stop;
     }
 
-    private AppDiagnostics(AppDiagnostics source, Boolean lockedInRecents, boolean lockedFromDump) {
-        this.app = source.app;
-        this.autostart = source.autostart;
-        this.inSystemList = source.inSystemList;
-        this.notificationPermission = source.notificationPermission;
-        this.ignoresDoze = source.ignoresDoze;
-        this.stopped = source.stopped;
+    AppDiagnostics(
+            FcmAppScanner.AppEntry app,
+            AutostartStatusReader.Status autostart,
+            Boolean inSystemList,
+            Boolean notificationPermission,
+            Boolean ignoresDoze,
+            Boolean stopped,
+            Boolean lockedInRecents,
+            boolean lockedFromDump) {
+        this.app = Objects.requireNonNull(app, "app");
+        this.autostart = autostart == null ? AutostartStatusReader.Status.UNKNOWN : autostart;
+        this.inSystemList = inSystemList;
+        this.notificationPermission = notificationPermission;
+        this.ignoresDoze = ignoresDoze;
+        this.stopped = stopped;
         this.lockedInRecents = lockedInRecents;
-        this.lockedFromDump = lockedFromDump;
+        this.lockedFromDump = lockedFromDump && lockedInRecents != null;
+    }
+
+    private AppDiagnostics(AppDiagnostics source, Boolean lockedInRecents, boolean lockedFromDump) {
+        this(source.app, source.autostart, source.inSystemList, source.notificationPermission,
+                source.ignoresDoze, source.stopped, lockedInRecents, lockedFromDump);
     }
 
     AppDiagnostics withoutPrivilegedLockedState() {
         return lockedFromDump ? new AppDiagnostics(this, null, false) : this;
     }
+
     boolean needsAttention() {
         return Boolean.FALSE.equals(notificationPermission) || Boolean.TRUE.equals(stopped) ||
-                autostart == AutostartStatusReader.Status.DISABLED || autostart == AutostartStatusReader.Status.PARTIAL ||
-                Boolean.FALSE.equals(inSystemList);
+                autostart == AutostartStatusReader.Status.DISABLED || autostart == AutostartStatusReader.Status.PARTIAL;
     }
 }

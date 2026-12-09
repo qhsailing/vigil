@@ -28,7 +28,7 @@
 
 原生 Android 通常在息屏静止约 **30～64 分钟** 后才进入深度休眠（Deep Doze）；部分 HyperOS 机型会将进入延迟压缩到 **1 分钟以内**（常见如 `inactive_to=15s` + `sensing_to=15s` + `locating_to=5s` + `idle_after_inactive_to=15s`，合计约 50 秒；不同机型或系统版本下 Vigil 卡片也可能显示为约 1 分钟）。
 
-- **实际影响**：深度休眠期间，**高优先级 FCM**（多数即时通讯消息）仍可穿透唤醒设备；但**普通优先级 FCM**（如部分邮件、资讯类推送）会被系统延后并合并到维护窗口才投递。
+- **实际影响**：深度休眠期间，**高优先级 FCM**（多数即时通讯消息）仍可穿透唤醒设备；但**普通优先级 FCM**（如部分邮件、资讯类推送）可能被系统与 Play 服务调度层延后并合并到维护窗口投递，为单个应用开启电池优化豁免或「省电无限制」不会改变 FCM 消息优先级，也无法保证即时送达。
 - **三大常见来源（按序检查）**：
   1. **系统省电模式 / 夜间睡眠模式**：确认是否开启了省电模式、超级省电或「智能作息 / 睡眠模式」自动省电规则。
   2. **HyperOS「电量与性能」（PowerKeeper）固件与云控策略**：系统级默认调度，系统设置中无独立开关。
@@ -55,7 +55,7 @@ adb shell settings delete global device_idle_constants
 
 ---
 
-## 第四步：把「自启动 + 省电无限制 + 任务锁定」配给代理与应用
+## 第四步：为代理应用开启「无限制」，为目标应用核对「自启动与通知」
 
 在 HyperOS 4 上，Play 服务自身由系统底层托管，用户侧最立竿见影的配置项集中在**代理 / VPN 应用**与**具体需要收信的目标应用**：
 
@@ -64,8 +64,8 @@ adb shell settings delete global device_idle_constants
    - 确认代理规则对 `mtalk.google.com` 及 `alt1-mtalk.google.com`～`alt8-mtalk.google.com`（常用 TCP 端口 `5228`、`5229`、`5230`、`443`）**未被误分流至 `DIRECT`（直连）**，且走稳定线路，避免频繁切换出口节点或过短的 NAT / 空闲连接超时。
    - 若仅在特定 Wi-Fi 或移动网络下断连，可先切换网络并在 Vigil 连接页观察「主要断连原因」是否从超时/重置恢复正常。
 2. **目标关注应用的独立设置**：
-   - 在 Vigil「应用」页将需要及时收信的应用加入关注，逐项核对 **自启动已开启**、**通知权限已授予**、**省电无限制名单已包含**，且 **运行状态：正常（未被强行停止）**。
-   - 对依赖普通优先级通知的应用（如邮件客户端），可点开应用详情进入系统「电池设置」按需开启单应用 Android 电池优化豁免，或按需开启 **后台任务锁定** 防止清理最近任务时误关。
+   - 在 Vigil「应用」页将需要及时收信的应用加入关注，逐项核对 **自启动已开启**、**通知权限已授予**，且 **运行状态：正常（未被强行停止）**。
+   - **关于「省电无限制」与单应用电池豁免**：在 HyperOS 上，将省电策略设为「无限制」会同时写入 `MILLET_NO_RESTRICT_APP` 与 Android Doze 白名单。走 FCM 推送的日常应用（含高优先级推送与普通优先级邮件）通常保持系统默认「智能省电 + 自启动」即可——高优先级 FCM 无需无限制即可唤醒，而普通优先级 FCM 在深度休眠期可能被系统与 Play 服务调度层延后，开启单应用电池豁免不会改变 FCM 消息优先级，也无法保证即时送达；长期将日常应用置于「无限制」反而会增加后台待机耗电，并在应用自身触发异常高负载循环时绕过系统冻结保护。仅 **代理 / VPN 应用**，或**不含 FCM、需自行保持后台连接或定时轮询**的应用才建议开启「省电无限制」并按需开启 **后台任务锁定**。
    - 补充说明：个别应用自身的后台推送通道或服务端策略也会影响送达，可参考社区案例讨论 [Discussion #46](https://github.com/qhsailing/vigil/discussions/46)。
 
 ---
@@ -99,7 +99,7 @@ Seeing `greezer` freeze events does **not** automatically mean push delivery is 
 
 Stock Android typically enters Deep Doze after **30–64 minutes** of stationary screen-off time. Some HyperOS builds shorten this delay to **under 1 minute** (commonly ~50 seconds such as `inactive_to=15s` + `sensing_to=15s` + `locating_to=5s` + `idle_after_inactive_to=15s`; Vigil may also show ~1m depending on the ROM build).
 
-- **Impact**: **high-priority FCM** (most instant messaging alerts) can still wake the device during Deep Doze, while **normal-priority FCM** (such as some email or non-urgent alerts) may be deferred and batched into maintenance windows.
+- **Impact**: **high-priority FCM** (most instant messaging alerts) can still wake the device during Deep Doze, while **normal-priority FCM** (such as some email or non-urgent alerts) may be deferred and batched into maintenance windows at the system and Play services layer — enabling per-app battery exemption or Unrestricted battery does not change FCM message priority or guarantee immediate delivery.
 - **Three common sources (check in order)**:
   1. **Battery Saver / Sleep mode**: confirm Battery Saver, Ultra Battery Saver, or scheduled bedtime power saving is not active.
   2. **HyperOS PowerKeeper firmware / dynamic policy**: OEM-managed scheduling with no Settings toggle.
@@ -125,17 +125,17 @@ adb shell settings delete global device_idle_constants
 
 > **Limits**: Returning `null` in Step 1 only rules out a Global Settings override — effective timings can still come from ROM firmware, PowerKeeper, or device defaults. Unrooted devices have no general, persistent system toggle to override firmware-managed Deep Doze constants across reboots.
 
-### Step 4: Configure Autostart, Unrestricted battery, and Recents lock for your proxy and watched apps
+### Step 4: Keep your VPN / proxy unrestricted and verify Autostart & notifications on target apps
 
-On HyperOS 4, Play services itself is system-managed, so the highest-impact user controls are on your **VPN/proxy app** and your **target notification apps**:
+On HyperOS 4, Play services itself is system-managed, so the highest-impact user controls are on your **VPN / proxy app** and your **target notification apps**:
 
 1. **Network & VPN / proxy background settings and routing**:
    - If you rely on a VPN or proxy app to reach Google push servers, add it in Vigil **Apps → Choose apps** (keeping the default **All** filter) to inspect its status, enable **Autostart** and **Unrestricted** battery policy in system settings to reduce screen-off restrictions, and optionally enable **Recents lock** so “Clear all” does not close it.
    - Confirm `mtalk.google.com` and `alt1-mtalk.google.com`–`alt8-mtalk.google.com` (TCP ports `5228`, `5229`, `5230`, `443`) are **not accidentally matched to `DIRECT`** on networks that cannot reach Google directly, and keep them on a stable route without aggressive NAT idle timeouts or frequent exit-node switching.
    - Compare Wi-Fi vs mobile data and watch whether **Main disconnect reason** in Vigil changes.
 2. **Per-app checks in Vigil**:
-   - Add affected apps to **Watched apps** in the **Apps** tab and verify **Autostart**, **Notification permission**, **Unrestricted battery list**, and **Force-stopped: No**.
-   - For time-sensitive apps using normal-priority notifications (such as email), open that app’s **Battery settings** to relax Android battery restrictions and optionally enable **Recents lock** to protect it from Recents “Clear all”.
+   - Add affected apps to **Watched apps** in the **Apps** tab and verify **Autostart**, **Notification permission**, and **Force-stopped: No**.
+   - **About Unrestricted battery & per-app Doze exemption**: On HyperOS, setting a battery policy to **Unrestricted** adds the app to both `MILLET_NO_RESTRICT_APP` and the Android Doze whitelist. Standard FCM apps (including email clients) generally only need default battery optimization plus **Autostart** — high-priority FCM wakes them without Unrestricted battery, while normal-priority FCM may still be deferred at the system and Play services layer during Deep Doze, and per-app battery exemption does not change FCM priority or guarantee immediate delivery. Keeping everyday apps Unrestricted increases idle drain and bypasses system freeze protection if an app hits a runaway background CPU loop. Reserve **Unrestricted** battery (and optional **Recents lock**) for **VPN / proxy apps** or **non-FCM apps that keep their own background connection or polling**.
    - Note: app-specific push channel or server policies can also affect delivery; see community discussion [Discussion #46](https://github.com/qhsailing/vigil/discussions/46).
 
 ### Step 5: Limits between unrooted and rooted setups

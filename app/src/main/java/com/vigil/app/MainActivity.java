@@ -1025,10 +1025,6 @@ public class MainActivity extends AppCompatActivity {
                     && activeEnvDialogBodyRes == gmsFreezerDialogBodyRes()
                     && activeEnvDialogPositiveRes == gmsFreezerDialogPositiveRes();
         }
-        if (kind == EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG) {
-            return eval.deepDozeAction() == kind
-                    && activeEnvDialogBodyRes == deepDozeDialogBodyRes(eval.deepDozeDetail());
-        }
         return false;
     }
 
@@ -1091,11 +1087,8 @@ public class MainActivity extends AppCompatActivity {
                         EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG,
                         R.string.env_deep_doze_dialog_title,
                         bodyRes,
-                        R.string.env_action_open_apps_tab,
-                        () -> {
-                            selectTab(R.id.nav_apps);
-                            scrollTabToTop(R.id.nav_apps);
-                        });
+                        0,
+                        null);
                 break;
             }
             default:
@@ -1126,20 +1119,9 @@ public class MainActivity extends AppCompatActivity {
         final AlertDialog[] dialogRef = new AlertDialog[1];
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
                 .setTitle(titleRes)
-                .setMessage(bodyRes)
-                .setPositiveButton(positiveRes, (d, which) -> {
-                    if (isFinishing() || isDestroyed()
-                            || activeEnvDialogGeneration != dialogGeneration
-                            || activeEnvInfoDialog != dialogRef[0]
-                            || activeEnvDialogAction != kind
-                            || !isEnvDialogActionStillValid(kind)) {
-                        return;
-                    }
-                    positiveAction.run();
-                })
-                .setNegativeButton(R.string.about_close_action, null);
-        if (neutralRes != 0 && neutralAction != null) {
-            builder.setNeutralButton(neutralRes, (d, which) -> {
+                .setMessage(bodyRes);
+        if (positiveAction != null) {
+            builder.setPositiveButton(positiveRes, (d, which) -> {
                 if (isFinishing() || isDestroyed()
                         || activeEnvDialogGeneration != dialogGeneration
                         || activeEnvInfoDialog != dialogRef[0]
@@ -1147,8 +1129,22 @@ public class MainActivity extends AppCompatActivity {
                         || !isEnvDialogActionStillValid(kind)) {
                     return;
                 }
-                neutralAction.run();
-            });
+                positiveAction.run();
+            }).setNegativeButton(R.string.about_close_action, null);
+            if (neutralRes != 0 && neutralAction != null) {
+                builder.setNeutralButton(neutralRes, (d, which) -> {
+                    if (isFinishing() || isDestroyed()
+                            || activeEnvDialogGeneration != dialogGeneration
+                            || activeEnvInfoDialog != dialogRef[0]
+                            || activeEnvDialogAction != kind
+                            || !isEnvDialogActionStillValid(kind)) {
+                        return;
+                    }
+                    neutralAction.run();
+                });
+            }
+        } else {
+            builder.setPositiveButton(R.string.about_close_action, null);
         }
         AlertDialog dialog = builder.create();
         dialogRef[0] = dialog;
@@ -2172,7 +2168,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private int priority(AppDiagnostics a) {
+    static int priority(AppDiagnostics a) {
         if (a.autostart == AutostartStatusReader.Status.DISABLED) return 0;
         if (a.autostart == AutostartStatusReader.Status.PARTIAL) return 1;
         if (a.needsAttention()) return 2;
@@ -2260,17 +2256,17 @@ public class MainActivity extends AppCompatActivity {
         notifications.setText(getString(R.string.notifications_label, getString(notificationLabel(row))));
         notifications.setTextColor(Boolean.FALSE.equals(row.notificationPermission) ? errorColor : titleColor);
 
+        // HyperOS unrestricted battery policy toggles both MILLET_NO_RESTRICT_APP and Doze exemption.
+        // High-priority FCM works without either, and per-app exemption does not guarantee immediate
+        // delivery for normal-priority FCM during Deep Doze, so keep both rows neutral with the
+        // always-visible policy hint declared in XML.
         TextView listStatus = sheet.findViewById(R.id.detailList);
         listStatus.setText(getString(R.string.list_label, flag(row.inSystemList, R.string.listed, R.string.not_listed)));
-        listStatus.setTextColor(Boolean.FALSE.equals(row.inSystemList) ? errorColor : titleColor);
+        listStatus.setTextColor(titleColor);
 
-        // High-priority FCM wakes apps without per-app Doze exemption, so keep this row neutral
-        // and show the normal-priority deferral note only when exemption is off.
         TextView doze = sheet.findViewById(R.id.detailDoze);
         doze.setText(getString(R.string.doze_label, flag(row.ignoresDoze, R.string.enabled_state, R.string.disabled_state)));
         doze.setTextColor(titleColor);
-        sheet.findViewById(R.id.detailDozeHint).setVisibility(
-                Boolean.FALSE.equals(row.ignoresDoze) ? View.VISIBLE : View.GONE);
 
         TextView stopped = sheet.findViewById(R.id.detailStopped);
         stopped.setText(row.stopped == null ? getString(R.string.stopped_unknown) :
