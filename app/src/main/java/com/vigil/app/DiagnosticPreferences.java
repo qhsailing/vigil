@@ -64,15 +64,23 @@ final class DiagnosticPreferences {
             prefs(c).edit().putStringSet(KEY_SELECTED, copy).apply();
         }
     }
+    record SelectionChange(boolean changed, Set<String> selected) { }
+
     static Set<String> setSelected(Context c, String packageName, boolean checked) {
+        return setSelectedWithChange(c, packageName, checked).selected();
+    }
+
+    static SelectionChange setSelectedWithChange(Context c, String packageName, boolean checked) {
         synchronized (SELECTED_LOCK) {
             Set<String> current = readSelectedLocked(c);
-            if (packageName == null || packageName.isEmpty()) return current;
+            if (packageName == null || packageName.isEmpty()) {
+                return new SelectionChange(false, current);
+            }
             boolean changed = checked ? current.add(packageName) : current.remove(packageName);
             if (changed) {
                 prefs(c).edit().putStringSet(KEY_SELECTED, new HashSet<>(current)).apply();
             }
-            return current;
+            return new SelectionChange(changed, current);
         }
     }
     static Set<String> removeSelected(Context c, Collection<String> packagesToRemove) {

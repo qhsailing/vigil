@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.Layout;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -45,6 +46,19 @@ final class UpdateFlowController {
     private static final String STATE_PENDING_INSTALL_NAME = "update_flow_pending_install_name";
     private static final String STATE_PENDING_INSTALL_SHA256 = "update_flow_pending_install_sha256";
     private static final String STATE_PENDING_INSTALL_RELEASE_URL = "update_flow_pending_install_release_url";
+    private static final String STATE_ATTEMPT_TARGET_VERSION = "update_flow_attempt_target_version";
+    private static final String STATE_ATTEMPT_FROM_FALLBACK = "update_flow_attempt_from_fallback";
+    private static final String STATE_ATTEMPT_SURFACE = "update_flow_attempt_surface";
+    private static final String STATE_ATTEMPT_AUTO_PROMPT = "update_flow_attempt_auto_prompt";
+    private static final String STATE_ATTEMPT_IS_RETRY = "update_flow_attempt_is_retry";
+    private static final String STATE_ATTEMPT_PERMISSION_PROMPTED = "update_flow_attempt_permission_prompted";
+    private static final String STATE_ATTEMPT_SETTINGS_ROUND_TRIPS = "update_flow_attempt_settings_round_trips";
+    private static final String STATE_AWAITING_INSTALLER_RETURN = "update_flow_awaiting_installer_return";
+    private static final String STATE_INSTALLER_HANDOFF_ELAPSED_MS = "update_flow_installer_handoff_elapsed_ms";
+    private static final String STATE_INSTALLER_HANDOFF_ORIGIN_VERSION_CODE =
+            "update_flow_installer_handoff_origin_version_code";
+    private static final String STATE_INSTALLER_HANDOFF_ORIGIN_VERSION_NAME =
+            "update_flow_installer_handoff_origin_version_name";
 
     private enum PendingInstallState {
         NONE,
@@ -52,6 +66,33 @@ final class UpdateFlowController {
         WAITING_SETTINGS,
         REVERIFYING,
         READY_TO_LAUNCH
+    }
+
+    private static final class InstallAttemptContext {
+        final String targetVersion;
+        final boolean fromFallback;
+        final String surface;
+        final boolean autoPrompt;
+        boolean isRetry;
+        boolean permissionPrompted;
+        int settingsRoundTrips;
+
+        InstallAttemptContext(
+                String targetVersion,
+                boolean fromFallback,
+                String surface,
+                boolean autoPrompt,
+                boolean isRetry,
+                boolean permissionPrompted,
+                int settingsRoundTrips) {
+            this.targetVersion = targetVersion;
+            this.fromFallback = fromFallback;
+            this.surface = surface;
+            this.autoPrompt = autoPrompt;
+            this.isRetry = isRetry;
+            this.permissionPrompted = permissionPrompted;
+            this.settingsRoundTrips = Math.max(0, settingsRoundTrips);
+        }
     }
 
     interface Host {
@@ -74,6 +115,10 @@ final class UpdateFlowController {
 
         default String analyticsSurface() {
             return "about";
+        }
+
+        default boolean isInternalRecreateInProgress() {
+            return false;
         }
     }
 
@@ -98,6 +143,12 @@ final class UpdateFlowController {
     private boolean pendingInstallNeedsReverify;
     private PendingInstallState pendingInstallState = PendingInstallState.NONE;
     private boolean activeUpdateDialogIsAutoPrompt;
+    private InstallAttemptContext activeAttempt;
+    private boolean awaitingInstallerPause;
+    private boolean awaitingInstallerReturn;
+    private long installerHandoffElapsedMs;
+    private int installerHandoffOriginVersionCode;
+    private String installerHandoffOriginVersionName;
 
     AlertDialog activeUpdateDialog;
     AlertDialog activeDownloadDialog;
@@ -112,35 +163,54 @@ final class UpdateFlowController {
 
     void onCreate(Bundle savedInstanceState) {
         restorePendingInstall(savedInstanceState);
+        restoreInstallAnalyticsState(savedInstanceState);
         syncOutboundInstallFlowFlag();
     }
 
     void onResume() {
         resumed = true;
+        maybeRecordInstallerReturnOnResume();
         maybeContinuePendingInstall();
     }
 
     void onPause() {
         resumed = false;
+        if (awaitingInstallerPause
+                && !activity.isChangingConfigurations()
+                && !host.isInternalRecreateInProgress()) {
+            awaitingInstallerPause = false;
+            awaitingInstallerReturn = true;
+        }
     }
 
     void onStop() {
-        cancelActiveDownload();
+        cancelActiveDownload(false);
         cancelActiveReverify();
     }
 
     void onSaveInstanceState(Bundle outState) {
-        if (pendingInstallFile != null && pendingInstallState != PendingInstallState.NONE
-                && UpdateInstaller.isValidSha256Hex(pendingInstallSha256)) {
+        boolean hasPendingInstall = pendingInstallFile != null
+                && pendingInstallState != PendingInstallState.NONE
+                && UpdateInstaller.isValidSha256Hex(pendingInstallSha256);
+        if (hasPendingInstall) {
             outState.putString(STATE_PENDING_INSTALL_STATE, pendingInstallState.name());
             outState.putString(STATE_PENDING_INSTALL_NAME, pendingInstallFile.getName());
             outState.putString(STATE_PENDING_INSTALL_SHA256, pendingInstallSha256);
             outState.putString(STATE_PENDING_INSTALL_RELEASE_URL, pendingInstallReleaseUrl);
         }
+        if (hasPendingInstall || awaitingInstallerReturn) {
+            saveAttemptToBundle(outState, activeAttempt);
+        }
+        if (awaitingInstallerReturn) {
+            outState.putBoolean(STATE_AWAITING_INSTALLER_RETURN, true);
+            outState.putLong(STATE_INSTALLER_HANDOFF_ELAPSED_MS, installerHandoffElapsedMs);
+            outState.putInt(STATE_INSTALLER_HANDOFF_ORIGIN_VERSION_CODE, installerHandoffOriginVersionCode);
+            outState.putString(STATE_INSTALLER_HANDOFF_ORIGIN_VERSION_NAME, installerHandoffOriginVersionName);
+        }
     }
 
     void onDestroy() {
-        cancelActiveDownload();
+        cancelActiveDownload(false);
         cancelActiveReverify();
         UpdateRuntime.setInstallFlowOwnerActive(this, false);
         dismissDialog(activeUpdateDialog);
@@ -273,10 +343,20 @@ final class UpdateFlowController {
             return;
         }
         if (downloadingUpdate) return;
+        clearInstallerReturnTracking();
         AnalyticsRuntime.recordUpdateInstallStart(
                 activity, release, host.analyticsSurface(), autoPrompt, isRetry, canInstallPackages());
         cancelActiveReverify();
         clearPendingInstall(true);
+        final InstallAttemptContext attempt = new InstallAttemptContext(
+                release.tagName,
+                release.fromFallbackPage,
+                host.analyticsSurface(),
+                autoPrompt,
+                isRetry,
+                false,
+                0);
+        activeAttempt = attempt;
         downloadingUpdate = true;
         dismissDialog(activeDownloadErrorDialog);
         activeDownloadErrorDialog = null;
@@ -300,7 +380,7 @@ final class UpdateFlowController {
                 .setTitle(activity.getString(R.string.about_update_downloading_title, release.tagName))
                 .setView(content)
                 .setCancelable(false)
-                .setNegativeButton(R.string.cancel_action, (d, w) -> cancelActiveDownload())
+                .setNegativeButton(R.string.cancel_action, (d, w) -> cancelActiveDownload(true))
                 .create();
         dialog.setCanceledOnTouchOutside(false);
         dialog.setOnDismissListener(d -> {
@@ -375,7 +455,10 @@ final class UpdateFlowController {
                     return;
                 }
                 if (result == null) {
-                    showDownloadFailedDialog(release, UpdateInstaller.DownloadStatus.DOWNLOAD_FAILED);
+                    recordInstallResult("download", "download_failed", attempt);
+                    if (activeAttempt == attempt) activeAttempt = null;
+                    showDownloadFailedDialog(release, UpdateInstaller.DownloadStatus.DOWNLOAD_FAILED,
+                            attempt.autoPrompt);
                     return;
                 }
                 switch (result.status) {
@@ -383,22 +466,36 @@ final class UpdateFlowController {
                         handleVerifiedApkReady(result.apkFile, release.apkSha256, releasePageUrl);
                         break;
                     case CANCELLED:
+                        recordInstallResult("download", "download_cancelled", attempt);
+                        if (activeAttempt == attempt) activeAttempt = null;
                         if (result.apkFile != null) {
                             UpdateInstaller.releaseAndDeleteFile(result.apkFile);
                         }
                         break;
                     case OFFLINE:
+                        recordInstallResult("download", "offline", attempt);
+                        if (activeAttempt == attempt) activeAttempt = null;
+                        showDownloadFailedDialog(release, result.status, attempt.autoPrompt);
+                        break;
                     case VERIFY_FAILED:
+                        recordInstallResult("download", "verify_failed", attempt);
+                        if (activeAttempt == attempt) activeAttempt = null;
+                        showDownloadFailedDialog(release, result.status, attempt.autoPrompt);
+                        break;
                     case DOWNLOAD_FAILED:
                     default:
-                        showDownloadFailedDialog(release, result.status);
+                        recordInstallResult("download", "download_failed", attempt);
+                        if (activeAttempt == attempt) activeAttempt = null;
+                        showDownloadFailedDialog(release, result.status, attempt.autoPrompt);
                         break;
                 }
             });
         });
     }
 
-    private void cancelActiveDownload() {
+    private void cancelActiveDownload(boolean byUser) {
+        boolean wasDownloading = downloadingUpdate;
+        InstallAttemptContext attempt = activeAttempt;
         downloadRequestGen++;
         downloadingUpdate = false;
         if (activeDownloadCancel != null) {
@@ -412,6 +509,15 @@ final class UpdateFlowController {
         dismissDialog(activeDownloadDialog);
         activeDownloadDialog = null;
         notifyDialogsChanged();
+        if (wasDownloading) {
+            recordInstallResult(
+                    "download",
+                    byUser ? "download_cancelled" : "download_aborted_stop",
+                    attempt);
+            if (activeAttempt == attempt) {
+                activeAttempt = null;
+            }
+        }
     }
 
     private void cancelActiveReverify() {
@@ -429,14 +535,19 @@ final class UpdateFlowController {
         pendingInstallReleaseUrl = null;
         pendingInstallNeedsReverify = false;
         pendingInstallState = PendingInstallState.NONE;
+        if (!awaitingInstallerPause && !awaitingInstallerReturn) {
+            activeAttempt = null;
+        }
         syncOutboundInstallFlowFlag();
         if (deleteFile && toCleanup != null) {
             UpdateInstaller.releaseAndDeleteFile(toCleanup);
         }
     }
 
-    private void showDownloadFailedDialog(UpdateChecker.ReleaseInfo release,
-            UpdateInstaller.DownloadStatus status) {
+    private void showDownloadFailedDialog(
+            UpdateChecker.ReleaseInfo release,
+            UpdateInstaller.DownloadStatus status,
+            boolean autoPrompt) {
         if (release == null || !resumed || activity.isFinishing() || activity.isDestroyed()) return;
         dismissDialog(activeDownloadErrorDialog);
         int messageRes = status == UpdateInstaller.DownloadStatus.OFFLINE
@@ -450,7 +561,7 @@ final class UpdateFlowController {
                 .setTitle(R.string.about_update_download_failed_title)
                 .setMessage(messageRes)
                 .setPositiveButton(R.string.about_update_retry,
-                        (d, w) -> startApkDownload(release, false, true))
+                        (d, w) -> startApkDownload(release, autoPrompt, true))
                 .setNeutralButton(R.string.about_update_open_release,
                         (d, w) -> host.openExternalUrl(releasePageUrl))
                 .setNegativeButton(R.string.about_close_action, null)
@@ -481,6 +592,8 @@ final class UpdateFlowController {
         String safeReleaseUrl = UpdateChecker.isTrustedGitHubRepoUrl(releasePageUrl)
                 ? releasePageUrl : UpdateChecker.RELEASES_URL;
         if (apkFile == null || !apkFile.isFile() || !UpdateInstaller.isValidSha256Hex(expectedSha256)) {
+            recordInstallResult("installer", "installer_launch_failed", activeAttempt);
+            activeAttempt = null;
             UpdateInstaller.releaseAndDeleteFile(apkFile);
             showInstallFailedDialog(null, null, safeReleaseUrl);
             return;
@@ -492,6 +605,9 @@ final class UpdateFlowController {
         pendingInstallNeedsReverify = false;
 
         if (!canInstallPackages()) {
+            if (activeAttempt != null) {
+                activeAttempt.permissionPrompted = true;
+            }
             pendingInstallState = PendingInstallState.NEEDS_PERMISSION;
             syncOutboundInstallFlowFlag();
             if (resumed) {
@@ -521,6 +637,7 @@ final class UpdateFlowController {
         String safeReleaseUrl = UpdateChecker.isTrustedGitHubRepoUrl(releasePageUrl)
                 ? releasePageUrl : UpdateChecker.RELEASES_URL;
         if (apkFile == null || !apkFile.isFile()) {
+            recordInstallResult("installer", "installer_launch_failed", activeAttempt);
             clearPendingInstall(false);
             showInstallFailedDialog(null, null, safeReleaseUrl);
             return;
@@ -532,6 +649,7 @@ final class UpdateFlowController {
             installIntent = null;
         }
         if (installIntent == null) {
+            recordInstallResult("installer", "installer_launch_failed", activeAttempt);
             pendingInstallState = PendingInstallState.READY_TO_LAUNCH;
             syncOutboundInstallFlowFlag();
             showInstallFailedDialog(apkFile, expectedSha256, safeReleaseUrl);
@@ -539,11 +657,19 @@ final class UpdateFlowController {
         }
         try {
             activity.startActivity(installIntent);
+            InstallAttemptContext handoffAttempt = activeAttempt;
             UpdateRuntime.notifyInstallerHandoff();
             // Release active protection and stamp handoff time so the APK expires after the grace window.
             UpdateInstaller.markHandedOffToInstaller(apkFile);
+            recordInstallResult("installer", "installer_handoff", handoffAttempt);
+            awaitingInstallerPause = true;
+            awaitingInstallerReturn = false;
+            installerHandoffElapsedMs = SystemClock.elapsedRealtime();
+            installerHandoffOriginVersionCode = BuildConfig.VERSION_CODE;
+            installerHandoffOriginVersionName = BuildConfig.VERSION_NAME;
             clearPendingInstall(false);
         } catch (RuntimeException ignored) {
+            recordInstallResult("installer", "installer_launch_failed", activeAttempt);
             pendingInstallState = PendingInstallState.READY_TO_LAUNCH;
             syncOutboundInstallFlowFlag();
             showInstallFailedDialog(apkFile, expectedSha256, safeReleaseUrl);
@@ -565,8 +691,12 @@ final class UpdateFlowController {
                 .setNegativeButton(R.string.about_close_action, (d, w) -> clearPendingInstall(true))
                 .setOnCancelListener(d -> clearPendingInstall(true));
         if (apkFile != null && apkFile.isFile() && UpdateInstaller.isValidSha256Hex(expectedSha256)) {
-            builder.setPositiveButton(R.string.about_update_retry,
-                    (d, w) -> launchSystemInstaller(apkFile, expectedSha256, safeReleaseUrl));
+            builder.setPositiveButton(R.string.about_update_retry, (d, w) -> {
+                if (activeAttempt != null) {
+                    activeAttempt.isRetry = true;
+                }
+                launchSystemInstaller(apkFile, expectedSha256, safeReleaseUrl);
+            });
         }
         AlertDialog dialog = builder.create();
         dialog.setOnDismissListener(d -> {
@@ -586,10 +716,19 @@ final class UpdateFlowController {
         dismissDialog(activeInstallPermissionDialog);
         final String releasePageUrl = UpdateChecker.isTrustedGitHubRepoUrl(pendingInstallReleaseUrl)
                 ? pendingInstallReleaseUrl : UpdateChecker.RELEASES_URL;
+        final boolean[] resolved = {false};
         AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
                 .setTitle(R.string.about_update_install_permission_title)
                 .setMessage(R.string.about_update_install_permission_message)
                 .setPositiveButton(R.string.about_update_open_install_settings, (d, w) -> {
+                    resolved[0] = true;
+                    if (activeAttempt != null) {
+                        activeAttempt.permissionPrompted = true;
+                        if (activeAttempt.settingsRoundTrips > 0) {
+                            activeAttempt.isRetry = true;
+                        }
+                        activeAttempt.settingsRoundTrips++;
+                    }
                     Intent settingsIntent = UpdateInstaller.buildUnknownSourcesSettingsIntent(activity);
                     if (settingsIntent == null) {
                         launchSystemInstaller(pendingInstallFile, pendingInstallSha256, releasePageUrl);
@@ -601,17 +740,34 @@ final class UpdateFlowController {
                         activity.startActivity(settingsIntent);
                         UpdateRuntime.notifyOutboundNavigation();
                     } catch (RuntimeException ignored) {
+                        recordInstallResult("permission", "permission_settings_failed", activeAttempt);
                         pendingInstallState = PendingInstallState.NEEDS_PERMISSION;
                         syncOutboundInstallFlowFlag();
                         showInstallFailedDialog(pendingInstallFile, pendingInstallSha256, releasePageUrl);
                     }
                 })
                 .setNeutralButton(R.string.about_update_open_release, (d, w) -> {
+                    if (!resolved[0]) {
+                        resolved[0] = true;
+                        recordInstallResult("permission", "permission_open_release", activeAttempt);
+                    }
                     clearPendingInstall(true);
                     host.openExternalUrl(releasePageUrl);
                 })
-                .setNegativeButton(R.string.cancel_action, (d, w) -> clearPendingInstall(true))
-                .setOnCancelListener(d -> clearPendingInstall(true))
+                .setNegativeButton(R.string.cancel_action, (d, w) -> {
+                    if (!resolved[0]) {
+                        resolved[0] = true;
+                        recordInstallResult("permission", "permission_cancelled", activeAttempt);
+                    }
+                    clearPendingInstall(true);
+                })
+                .setOnCancelListener(d -> {
+                    if (!resolved[0]) {
+                        resolved[0] = true;
+                        recordInstallResult("permission", "permission_cancelled", activeAttempt);
+                    }
+                    clearPendingInstall(true);
+                })
                 .create();
         dialog.setOnDismissListener(d -> {
             if (activeInstallPermissionDialog == dialog) {
@@ -632,10 +788,18 @@ final class UpdateFlowController {
         String releasePageUrl = pendingInstallReleaseUrl != null
                 ? pendingInstallReleaseUrl : UpdateChecker.RELEASES_URL;
         if (!candidate.isFile() || !UpdateInstaller.isValidSha256Hex(expectedSha)) {
+            recordInstallResult("installer", "installer_launch_failed", activeAttempt);
             clearPendingInstall(true);
             return;
         }
         if (!canInstallPackages()) {
+            boolean returnedFromSettings = pendingInstallState == PendingInstallState.WAITING_SETTINGS;
+            if (activeAttempt != null) {
+                activeAttempt.permissionPrompted = true;
+            }
+            if (returnedFromSettings) {
+                recordInstallResult("permission", "permission_not_granted", activeAttempt);
+            }
             pendingInstallState = PendingInstallState.NEEDS_PERMISSION;
             syncOutboundInstallFlowFlag();
             if (activeInstallPermissionDialog == null || !activeInstallPermissionDialog.isShowing()) {
@@ -677,6 +841,7 @@ final class UpdateFlowController {
                     }
                     launchSystemInstaller(candidate, expectedSha, releasePageUrl);
                 } else {
+                    recordInstallResult("reverify", "verify_failed", activeAttempt);
                     clearPendingInstall(true);
                     host.showMessage(activity.getString(R.string.about_update_verify_failed));
                 }
@@ -718,6 +883,109 @@ final class UpdateFlowController {
             pendingInstallNeedsReverify = true;
             pendingInstallState = restoredState;
         } catch (IOException ignored) { }
+    }
+
+    private void restoreInstallAnalyticsState(Bundle state) {
+        if (state == null) return;
+        InstallAttemptContext restoredAttempt = restoreAttemptFromBundle(state);
+        boolean restoredAwaitingReturn = state.getBoolean(STATE_AWAITING_INSTALLER_RETURN, false);
+        long handoffElapsed = state.getLong(STATE_INSTALLER_HANDOFF_ELAPSED_MS, 0L);
+        int originVersion = state.getInt(STATE_INSTALLER_HANDOFF_ORIGIN_VERSION_CODE, 0);
+        String originVersionName = state.getString(STATE_INSTALLER_HANDOFF_ORIGIN_VERSION_NAME);
+        long nowElapsed = SystemClock.elapsedRealtime();
+        boolean validReturnWindow = restoredAwaitingReturn
+                && originVersion == BuildConfig.VERSION_CODE
+                && BuildConfig.VERSION_NAME.equals(originVersionName)
+                && handoffElapsed > 0L
+                && nowElapsed >= handoffElapsed
+                && nowElapsed - handoffElapsed < UpdateRuntime.INSTALLER_HANDOFF_GRACE_MS;
+        if (validReturnWindow) {
+            awaitingInstallerPause = false;
+            awaitingInstallerReturn = true;
+            installerHandoffElapsedMs = handoffElapsed;
+            installerHandoffOriginVersionCode = originVersion;
+            installerHandoffOriginVersionName = originVersionName;
+            activeAttempt = restoredAttempt;
+        } else if (pendingInstallState != PendingInstallState.NONE) {
+            activeAttempt = restoredAttempt;
+        }
+    }
+
+    private void maybeRecordInstallerReturnOnResume() {
+        if (!awaitingInstallerReturn) return;
+        InstallAttemptContext returnedAttempt = activeAttempt;
+        long handoffElapsed = installerHandoffElapsedMs;
+        int originVersion = installerHandoffOriginVersionCode;
+        String originVersionName = installerHandoffOriginVersionName;
+        clearInstallerReturnTracking();
+        if (pendingInstallState == PendingInstallState.NONE && !downloadingUpdate) {
+            activeAttempt = null;
+        }
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (originVersion == BuildConfig.VERSION_CODE
+                && BuildConfig.VERSION_NAME.equals(originVersionName)
+                && handoffElapsed > 0L
+                && nowElapsed >= handoffElapsed
+                && nowElapsed - handoffElapsed < UpdateRuntime.INSTALLER_HANDOFF_GRACE_MS) {
+            recordInstallResult("installer", "installer_returned", returnedAttempt);
+        }
+    }
+
+    private void clearInstallerReturnTracking() {
+        awaitingInstallerPause = false;
+        awaitingInstallerReturn = false;
+        installerHandoffElapsedMs = 0L;
+        installerHandoffOriginVersionCode = 0;
+        installerHandoffOriginVersionName = null;
+    }
+
+    private void recordInstallResult(String stage, String outcome, InstallAttemptContext ctx) {
+        if (ctx != null) {
+            AnalyticsRuntime.recordUpdateInstallResult(
+                    activity,
+                    stage,
+                    outcome,
+                    ctx.targetVersion,
+                    ctx.fromFallback,
+                    ctx.surface,
+                    ctx.autoPrompt,
+                    ctx.isRetry,
+                    ctx.permissionPrompted);
+        } else {
+            AnalyticsRuntime.recordUpdateInstallResult(
+                    activity,
+                    stage,
+                    outcome,
+                    null,
+                    false,
+                    host.analyticsSurface(),
+                    false,
+                    false,
+                    false);
+        }
+    }
+
+    private static void saveAttemptToBundle(Bundle outState, InstallAttemptContext ctx) {
+        if (outState == null || ctx == null) return;
+        outState.putString(STATE_ATTEMPT_TARGET_VERSION, ctx.targetVersion);
+        outState.putBoolean(STATE_ATTEMPT_FROM_FALLBACK, ctx.fromFallback);
+        outState.putString(STATE_ATTEMPT_SURFACE, ctx.surface);
+        outState.putBoolean(STATE_ATTEMPT_AUTO_PROMPT, ctx.autoPrompt);
+        outState.putBoolean(STATE_ATTEMPT_IS_RETRY, ctx.isRetry);
+        outState.putBoolean(STATE_ATTEMPT_PERMISSION_PROMPTED, ctx.permissionPrompted);
+        outState.putInt(STATE_ATTEMPT_SETTINGS_ROUND_TRIPS, ctx.settingsRoundTrips);
+    }
+
+    private InstallAttemptContext restoreAttemptFromBundle(Bundle state) {
+        if (state == null || !state.containsKey(STATE_ATTEMPT_SURFACE)) return null;
+        return new InstallAttemptContext(
+                state.getString(STATE_ATTEMPT_TARGET_VERSION),
+                state.getBoolean(STATE_ATTEMPT_FROM_FALLBACK, false),
+                state.getString(STATE_ATTEMPT_SURFACE, host.analyticsSurface()),
+                state.getBoolean(STATE_ATTEMPT_AUTO_PROMPT, false),
+                state.getBoolean(STATE_ATTEMPT_IS_RETRY, false),
+                state.getBoolean(STATE_ATTEMPT_PERMISSION_PROMPTED, false),
+                state.getInt(STATE_ATTEMPT_SETTINGS_ROUND_TRIPS, 0));
     }
 
     private void syncOutboundInstallFlowFlag() {

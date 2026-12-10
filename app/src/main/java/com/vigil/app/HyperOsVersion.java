@@ -14,13 +14,14 @@ final class HyperOsVersion {
     static final String PROP_MI_OS_NAME = "ro.mi.os.version.name";
     static final String PROP_MI_OS_CODE = "ro.mi.os.version.code";
     static final String PROP_MIUI_VERSION_NAME = "ro.miui.ui.version.name";
+    static final String PROP_MIUI_BUILD_REGION = "ro.miui.build.region";
 
     private static final Pattern PREFIXED_HYPEROS_INCREMENTAL =
             Pattern.compile("(?i)^OS\\d+\\.\\d+\\.\\S+$");
     private static final Pattern UNPREFIXED_HYPEROS_INCREMENTAL =
             Pattern.compile("^\\d+\\.\\d+\\.\\d+\\.\\d+\\.[A-Z][A-Z0-9]{4,}(?:\\.[A-Z0-9]+)*$");
     private static final Pattern UNPREFIXED_HYPEROS_DEV_INCREMENTAL =
-            Pattern.compile("^\\d+\\.\\d+\\.\\d+\\.\\d+\\.\\d+\\.DEV$");
+            Pattern.compile("(?i)^\\d+\\.\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?\\.(?:DEV|BETA)$");
     private static final Pattern V816_INCREMENTAL =
             Pattern.compile("(?i)^V816\\.\\S+$");
 
@@ -120,6 +121,14 @@ final class HyperOsVersion {
         } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
             return null;
         }
+    }
+
+    static String stripOsPrefix(String value) {
+        return stripHyperOsPrefix(value);
+    }
+
+    static boolean isXiaomiDeviceBrand(String manufacturer, String brand) {
+        return isXiaomiDevice(manufacturer, brand);
     }
 
     private static String stripHyperOsPrefix(String value) {

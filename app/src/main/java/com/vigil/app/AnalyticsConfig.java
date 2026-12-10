@@ -4,20 +4,47 @@ import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Pure configuration validation, coarse privacy classifiers, and value bucketers for analytics. */
+/** Pure configuration validation, device/ROM normalizers, and value bucketers for analytics. */
 final class AnalyticsConfig {
     static final int MAX_API_KEY_LENGTH = 128;
     static final int MIN_API_KEY_LENGTH = 8;
     static final String PUBLIC_POSTHOG_KEY_PREFIX = "phc_";
     static final int MAX_PACKAGE_NAME_LENGTH = 128;
     static final int MAX_VERSION_TAG_LENGTH = 32;
+    static final int MAX_DEVICE_MODEL_LENGTH = 64;
+    static final int MAX_ROM_VERSION_LENGTH = 64;
     private static final Pattern VALID_PACKAGE_NAME =
             Pattern.compile("^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$");
     private static final Pattern VALID_VERSION_TAG =
             Pattern.compile("^[A-Za-z0-9._-]{1,32}$");
+    private static final Pattern SEVEN_CHAR_ROM_CODE =
+            Pattern.compile("^[A-Z][A-Z0-9]{2}([A-Z]{2})([A-Z]{2})$");
+    private static final Pattern FIRST_VERSION_SEGMENT =
+            Pattern.compile("^(?:(?:OS|V)?\\d+)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NUMERIC_VERSION_SEGMENT =
+            Pattern.compile("^\\d+$");
+    private static final Pattern ENG_BUILD_MARKER =
+            Pattern.compile("(?i)(?:^|[^A-Za-z0-9])eng\\.[A-Za-z0-9._-]+");
+    private static final Pattern VALID_ROM_FAMILY =
+            Pattern.compile("^(?:hyperos_[1-9]|hyperos_other|miui|other)$");
+    private static final Set<String> KNOWN_XIAOMI_ROM_REGIONS = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "CN", "MI", "EU", "IN", "TW", "RU", "ID", "TR", "JP", "KR",
+                    "LM", "MX", "CL", "ZA", "TH", "PH", "HK", "SG", "MY", "VN")));
+    private static final Set<String> KNOWN_XIAOMI_CARRIER_TAILS = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "VF", "OR", "TI", "HG", "TE", "SF", "BO",
+                    "KS", "KD", "SB", "DC",
+                    "KT", "SL", "LG",
+                    "TC", "EN", "TF", "AT", "BY", "NR", "TS")));
 
     private AnalyticsConfig() { }
 
@@ -145,6 +172,10 @@ final class AnalyticsConfig {
         return "hyperos_other";
     }
 
+    static boolean isValidRomFamily(String value) {
+        return value != null && VALID_ROM_FAMILY.matcher(value).matches();
+    }
+
     /** Normalizes locale to zh-CN / zh-TW / en / other without leaking private subtags. */
     static String classifyLocale(Locale locale) {
         if (locale == null) return "other";
@@ -224,6 +255,233 @@ final class AnalyticsConfig {
         GmsConnectionState.DisconnectReason reason =
                 GmsConnectionState.classifyDisconnectReason(rawDominantError);
         return reason == null ? "other" : reason.name().toLowerCase(Locale.ROOT);
+    }
+
+    /** Normalizes Build.MODEL to a bounded single-line string, falling back to "unknown". */
+    static String sanitizeDeviceModel(String rawModel) {
+        String clean = sanitizeCompactText(rawModel, MAX_DEVICE_MODEL_LENGTH);
+        if (clean == null || "unknown".equalsIgnoreCase(clean)) {
+            return "unknown";
+        }
+        return clean;
+    }
+
+    /**
+     * Resolves the full ROM version / build identifier for regular events, prioritizing multi-segment
+     * HyperOS/MIUI build strings, folding local eng.* builds to "eng", and bounding to 64 chars.
+     */
+    static String resolveRomVersion(
+            HyperOsVersion.Info info,
+            String buildIncremental,
+            String buildDisplay) {
+        if (info != null) {
+            String infoVer = sanitizeRomVersionValue(info.version);
+            if (infoVer != null && hasMultiSegmentBuild(infoVer)) {
+                return infoVer;
+            }
+            String buildStripped = sanitizeRomVersionValue(HyperOsVersion.stripOsPrefix(buildIncremental));
+            if (buildStripped != null) {
+                return buildStripped;
+            }
+            if (infoVer != null) {
+                return infoVer;
+            }
+            String display = sanitizeRomVersionValue(buildDisplay);
+            return display != null ? display : "unknown";
+        }
+        String incremental = sanitizeRomVersionValue(buildIncremental);
+        if (incremental != null) {
+            return incremental;
+        }
+        String display = sanitizeRomVersionValue(buildDisplay);
+        return display != null ? display : "unknown";
+    }
+
+    /**
+     * Resolves the Xiaomi HyperOS/MIUI ROM firmware region code ("cn", "mi", "eu", etc.).
+     * Uses only firmware build identifiers (7-letter ROM code and ro.miui.build.region), never
+     * user-selected country properties such as ro.miui.region. Non-Xiaomi/AOSP devices return "na".
+     */
+    static String resolveRomRegion(
+            HyperOsVersion.Info info,
+            String resolvedRomVersion,
+            String miOsIncremental,
+            String buildIncremental,
+            String miuiBuildRegion,
+            String manufacturer,
+            String brand) {
+        boolean isXiaomiContext = info != null || HyperOsVersion.isXiaomiDeviceBrand(manufacturer, brand);
+        if (!isXiaomiContext) {
+            return "na";
+        }
+        String fromCode = extractXiaomiRomCodeRegion(resolvedRomVersion);
+        if (fromCode == null) fromCode = extractXiaomiRomCodeRegion(miOsIncremental);
+        if (fromCode == null) fromCode = extractXiaomiRomCodeRegion(buildIncremental);
+        if (fromCode != null) {
+            return fromCode;
+        }
+        String fromBuildRegion = normalizeRegionProperty(miuiBuildRegion);
+        if (fromBuildRegion != null) {
+            return fromBuildRegion;
+        }
+        if (info != null) {
+            if (hasDevBuildMarker(resolvedRomVersion)
+                    || hasDevBuildMarker(miOsIncremental)
+                    || hasDevBuildMarker(buildIncremental)) {
+                return "dev";
+            }
+            return "unknown";
+        }
+        return "na";
+    }
+
+    private static String collapseControlAndWhitespace(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder(raw.length());
+        boolean pendingSpace = false;
+        int len = raw.length();
+        for (int i = 0; i < len; ) {
+            int cp = raw.codePointAt(i);
+            int charCount = Character.charCount(cp);
+            if (Character.isISOControl(cp) || Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+                if (sb.length() > 0) {
+                    pendingSpace = true;
+                }
+            } else {
+                if (pendingSpace) {
+                    sb.append(' ');
+                    pendingSpace = false;
+                }
+                sb.appendCodePoint(cp);
+            }
+            i += charCount;
+        }
+        String trimmed = sb.toString().trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String truncateUtf16Boundary(String text, int maxUtf16Len) {
+        if (text == null || maxUtf16Len <= 0) return null;
+        if (text.length() <= maxUtf16Len) return text;
+        int end = maxUtf16Len;
+        if (Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        String truncated = text.substring(0, end).trim();
+        return truncated.isEmpty() ? null : truncated;
+    }
+
+    private static String sanitizeCompactText(String raw, int maxLen) {
+        String collapsed = collapseControlAndWhitespace(raw);
+        if (collapsed == null) return null;
+        return truncateUtf16Boundary(collapsed, maxLen);
+    }
+
+    private static String sanitizeRomVersionValue(String raw) {
+        String collapsed = collapseControlAndWhitespace(raw);
+        if (collapsed == null || "unknown".equalsIgnoreCase(collapsed)) {
+            return null;
+        }
+        if (ENG_BUILD_MARKER.matcher(collapsed).find()) {
+            return "eng";
+        }
+        return truncateUtf16Boundary(collapsed, MAX_ROM_VERSION_LENGTH);
+    }
+
+    private static boolean hasMultiSegmentBuild(String value) {
+        int dots = 0;
+        for (int i = 0; i < value.length(); i++) {
+            if (value.charAt(i) == '.') {
+                dots++;
+                if (dots >= 2) return true;
+            }
+        }
+        return false;
+    }
+
+    private static String extractXiaomiRomCodeRegion(String candidate) {
+        if (candidate == null) return null;
+        String trimmed = candidate.trim();
+        if (trimmed.isEmpty()) return null;
+        String[] tokens = trimmed.split("\\.");
+        if (tokens.length < 4) return null;
+        int versionPrefixCount = 0;
+        for (int i = 0; i < tokens.length; i++) {
+            String tok = tokens[i].trim();
+            if (tok.isEmpty()) return null;
+            if (versionPrefixCount >= 3 && tok.length() == 7) {
+                String upper = tok.toUpperCase(Locale.ROOT);
+                Matcher m = SEVEN_CHAR_ROM_CODE.matcher(upper);
+                if (m.matches()) {
+                    String region = m.group(1);
+                    String tail = m.group(2);
+                    if (KNOWN_XIAOMI_ROM_REGIONS.contains(region)
+                            && ("XM".equals(tail) || "DM".equals(tail)
+                                    || KNOWN_XIAOMI_CARRIER_TAILS.contains(tail))) {
+                        return region.toLowerCase(Locale.ROOT);
+                    }
+                }
+            }
+            boolean validPrefix = (i == 0)
+                    ? FIRST_VERSION_SEGMENT.matcher(tok).matches()
+                    : NUMERIC_VERSION_SEGMENT.matcher(tok).matches();
+            if (validPrefix) {
+                versionPrefixCount++;
+            } else {
+                // Xiaomi 7-letter firmware codes immediately follow the numeric version prefix.
+                break;
+            }
+        }
+        return null;
+    }
+
+    private static String normalizeRegionProperty(String raw) {
+        String clean = sanitizeCompactText(raw, 16);
+        if (clean == null) return null;
+        String lower = clean.toLowerCase(Locale.ROOT);
+        if ("eea".equals(lower)) return "eu";
+        if ("global".equals(lower)) return "mi";
+        String upper = clean.toUpperCase(Locale.ROOT);
+        if (KNOWN_XIAOMI_ROM_REGIONS.contains(upper)) {
+            return lower;
+        }
+        return null;
+    }
+
+    private static boolean hasDevBuildMarker(String candidate) {
+        if (candidate == null) return false;
+        String[] tokens = candidate.trim().split("\\.");
+        for (String rawTok : tokens) {
+            String tok = rawTok.trim();
+            if ("DEV".equalsIgnoreCase(tok)
+                    || "BETA".equalsIgnoreCase(tok)
+                    || "PRE".equalsIgnoreCase(tok)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Maps DisconnectGuidancePolicy.Kind to a controlled lowercase enum string. */
+    static String classifyDisconnectGuidance(DisconnectGuidancePolicy.Kind kind) {
+        return kind == null ? "hidden" : kind.name().toLowerCase(Locale.ROOT);
+    }
+
+    /** Buckets trimmed search query codePoint length without capturing raw query text. */
+    static String bucketSearchQueryLength(int codePointLength) {
+        if (codePointLength <= 0) return "0";
+        if (codePointLength == 1) return "1";
+        if (codePointLength <= 3) return "2_3";
+        if (codePointLength <= 8) return "4_8";
+        return "9_plus";
+    }
+
+    /** Buckets filtered/searched app list count: 0 | 1_5 | 6_20 | 21_plus. */
+    static String bucketSearchResultCount(int count) {
+        if (count <= 0) return "0";
+        if (count <= 5) return "1_5";
+        if (count <= 20) return "6_20";
+        return "21_plus";
     }
 
     static String classifyAutostart(AutostartStatusReader.Status status) {
