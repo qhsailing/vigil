@@ -228,6 +228,8 @@
     <string name="nav_apps_title">应用</string>
     <string name="nav_settings_title">设置</string>
     <string name="nav_settings_badge_a11y">Play 服务未在防冻结名单中</string>
+    <string name="nav_settings_update_badge_a11y">有新版本可更新（%1$s）</string>
+    <string name="nav_settings_combined_badge_a11y">有新版本可更新（%1$s）；Play 服务未在防冻结名单中</string>
     <string name="watched_summary_no_issues">已关注 %1$d 个 · 未发现异常</string>
     <string name="watched_summary_partial">已关注 %1$d 个 · 已检查 %2$d 个</string>
     <string name="watched_count_label">已关注 %1$d 个</string>
@@ -247,8 +249,9 @@
     <string name="about_check_update">检查更新</string>
     <string name="about_checking_update">正在检查更新…</string>
     <string name="about_view_update_details">查看更新详情</string>
-    <string name="about_update_idle_hint">仅在你主动点按时从 GitHub Releases 检查更新</string>
+    <string name="about_update_idle_hint">打开应用或点按上方按钮时从 GitHub Releases 检查更新</string>
     <string name="about_update_available">发现新版本：%1$s</string>
+    <string name="about_update_available_refresh_failed">发现新版本：%1$s\n%2$s</string>
     <string name="about_update_up_to_date">已是最新版本 (v%1$s)</string>
     <string name="about_update_ahead">当前版本 v%1$s 高于最新正式版 (%2$s)</string>
     <string name="about_update_offline">当前无可用网络</string>
@@ -260,6 +263,7 @@
     <string name="about_update_no_notes">前往发布页查看更新详情。</string>
     <string name="about_update_download_apk">下载并安装</string>
     <string name="about_update_open_release">查看发布页</string>
+    <string name="update_later_action">稍后再说</string>
     <string name="about_update_downloading_title">正在下载 %1$s</string>
     <string name="about_update_downloading">正在下载安装包…</string>
     <string name="about_update_downloading_progress">正在下载… %1$d%% (%2$s / %3$s)</string>
@@ -307,7 +311,7 @@
     <string name="about_upstream_summary">基于 ReedGAOOO/FCMGuard-HyperOS 开发</string>
     <string name="about_privacy_title">隐私与运行边界</string>
     <string name="about_privacy_summary">默认严格只读、零后台常驻、无任何数据收集</string>
-    <string name="about_privacy_body">Vigil 默认保持严格只读，无任何后台服务或常驻通知，也不收集或上传任何使用数据。\n\n诊断状态仅保存在本地。仅当你在 HyperOS 设备的「设置」中主动点击「通过 Shizuku 加入防冻结名单」并确认时，Vigil 才会通过已授权的 Shizuku 执行一次写入，将 com.google.android.gms 追加至 MILLET_NO_RESTRICT_APP，完成后临时辅助进程立即退出。仅在前台使用且网络切换、或你主动点击「刷新」「尝试重连」时，应用才会检测 Google 推送服务器（mtalk.google.com）连通性；仅在你主动点击「检查更新」或「下载并安装」时，才会请求 GitHub Releases。</string>
+    <string name="about_privacy_body">Vigil 默认保持严格只读，无任何后台服务或常驻通知，也不收集或上传任何使用数据。\n\n诊断状态仅保存在本地。仅当你在 HyperOS 设备的「设置」中主动点击「通过 Shizuku 加入防冻结名单」并确认时，Vigil 才会通过已授权的 Shizuku 执行一次写入，将 com.google.android.gms 追加至 MILLET_NO_RESTRICT_APP，完成后临时辅助进程立即退出。仅在前台使用且网络切换、或你主动点击「刷新」「尝试重连」时，应用才会检测 Google 推送服务器（mtalk.google.com）连通性；仅在前台打开应用自动检查更新、或你主动点击「检查更新」「下载并安装」时，才会请求 GitHub Releases。</string>
     <string name="about_close_action">关闭</string>
     <string name="gms_guard_title">Play 服务防冻结（省电无限制名单）</string>
     <string name="gms_guard_gms_unavailable">未检测到已启用的 Google Play 服务。</string>

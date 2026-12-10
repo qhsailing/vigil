@@ -228,6 +228,8 @@
     <string name="nav_apps_title">Apps</string>
     <string name="nav_settings_title">Settings</string>
     <string name="nav_settings_badge_a11y">Play services not in unrestricted list</string>
+    <string name="nav_settings_update_badge_a11y">Update available (%1$s)</string>
+    <string name="nav_settings_combined_badge_a11y">Update available (%1$s); Play services not in unrestricted list</string>
     <string name="watched_summary_no_issues">Watched: %1$d · No issues found</string>
     <string name="watched_summary_partial">Watched: %1$d · Checked %2$d</string>
     <string name="watched_count_label">Watched: %1$d</string>
@@ -247,8 +249,9 @@
     <string name="about_check_update">Check for updates</string>
     <string name="about_checking_update">Checking for updates…</string>
     <string name="about_view_update_details">View update details</string>
-    <string name="about_update_idle_hint">Checks GitHub Releases only when you tap</string>
+    <string name="about_update_idle_hint">Checks GitHub Releases when you open the app or tap the button above</string>
     <string name="about_update_available">New version available: %1$s</string>
+    <string name="about_update_available_refresh_failed">New version available: %1$s\n%2$s</string>
     <string name="about_update_up_to_date">You’re up to date (v%1$s)</string>
     <string name="about_update_ahead">Current v%1$s is newer than latest release (%2$s)</string>
     <string name="about_update_offline">No active network</string>
@@ -260,6 +263,7 @@
     <string name="about_update_no_notes">Open the release page for details.</string>
     <string name="about_update_download_apk">Install update</string>
     <string name="about_update_open_release">Open release</string>
+    <string name="update_later_action">Not now</string>
     <string name="about_update_downloading_title">Downloading %1$s</string>
     <string name="about_update_downloading">Downloading update package…</string>
     <string name="about_update_downloading_progress">Downloading… %1$d%% (%2$s / %3$s)</string>
@@ -307,7 +311,7 @@
     <string name="about_upstream_summary">Based on ReedGAOOO/FCMGuard-HyperOS</string>
     <string name="about_privacy_title">Privacy &amp; operating boundaries</string>
     <string name="about_privacy_summary">Read-only by default, zero background services, no telemetry</string>
-    <string name="about_privacy_body">Vigil is strictly read-only by default, runs zero background services or persistent notifications, and collects no telemetry or analytics.\n\nDiagnostic observations stay local on your device. Only when you explicitly tap Add to unrestricted list via Shizuku in Settings on HyperOS and confirm will Vigil run a one-time Shizuku helper call to append com.google.android.gms into MILLET_NO_RESTRICT_APP and exit the helper immediately. Vigil checks mtalk.google.com only on foreground network changes or when you tap Refresh / Try reconnect, and contacts GitHub Releases only when you tap Check for updates or Install update.</string>
+    <string name="about_privacy_body">Vigil is strictly read-only by default, runs zero background services or persistent notifications, and collects no telemetry or analytics.\n\nDiagnostic observations stay local on your device. Only when you explicitly tap Add to unrestricted list via Shizuku in Settings on HyperOS and confirm will Vigil run a one-time Shizuku helper call to append com.google.android.gms into MILLET_NO_RESTRICT_APP and exit the helper immediately. Vigil checks mtalk.google.com only on foreground network changes or when you tap Refresh / Try reconnect, and contacts GitHub Releases only for a foreground update check when you open the app, or when you tap Check for updates or Install update.</string>
     <string name="about_close_action">Close</string>
     <string name="gms_guard_title">Play services unrestricted list</string>
     <string name="gms_guard_gms_unavailable">Google Play services is not installed or is disabled.</string>

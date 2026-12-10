@@ -17,8 +17,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Manual, strictly user-triggered GitHub Releases update checker, version comparator,
- * bounded JSON parser, and diagnostic environment formatter.
+ * Foreground GitHub Releases update checker (launch auto-check and manual check),
+ * version comparator, bounded JSON parser, and diagnostic environment formatter.
  */
 final class UpdateChecker {
     static final String REPO_URL = "https://github.com/qhsailing/vigil";
@@ -57,14 +57,20 @@ final class UpdateChecker {
         final String apkDownloadUrl;
         final long apkSizeBytes;
         final String apkSha256;
+        final boolean fromFallbackPage;
 
         ReleaseInfo(String tagName, String title, String notes, String releaseUrl,
                 String apkDownloadUrl, long apkSizeBytes) {
-            this(tagName, title, notes, releaseUrl, apkDownloadUrl, apkSizeBytes, null);
+            this(tagName, title, notes, releaseUrl, apkDownloadUrl, apkSizeBytes, null, false);
         }
 
         ReleaseInfo(String tagName, String title, String notes, String releaseUrl,
                 String apkDownloadUrl, long apkSizeBytes, String apkSha256) {
+            this(tagName, title, notes, releaseUrl, apkDownloadUrl, apkSizeBytes, apkSha256, false);
+        }
+
+        ReleaseInfo(String tagName, String title, String notes, String releaseUrl,
+                String apkDownloadUrl, long apkSizeBytes, String apkSha256, boolean fromFallbackPage) {
             this.tagName = tagName;
             this.title = title;
             this.notes = notes;
@@ -72,6 +78,7 @@ final class UpdateChecker {
             this.apkDownloadUrl = apkDownloadUrl;
             this.apkSizeBytes = apkSizeBytes;
             this.apkSha256 = apkSha256;
+            this.fromFallbackPage = fromFallbackPage;
         }
     }
 
@@ -119,18 +126,57 @@ final class UpdateChecker {
         return RELEASE_CLIENT.checkLatest(currentVersion);
     }
 
+    static void configurePersistentCache(String url, String etag, ReleaseInfo release,
+            ReleaseClient.CacheObserver observer) {
+        RELEASE_CLIENT.setCacheObserver(observer);
+        if (url != null && etag != null && release != null) {
+            RELEASE_CLIENT.seedCache(url, etag, release);
+        }
+    }
+
+    static void clearClientCacheForTest() {
+        RELEASE_CLIENT.clearCacheForTest();
+    }
+
     interface ConnectionFactory {
         HttpURLConnection open(URL url) throws IOException;
     }
 
     static final class ReleaseClient {
+        interface CacheObserver {
+            void onCacheUpdated(String url, String etag, ReleaseInfo release);
+        }
+
         private final ConnectionFactory connections;
         private String cachedUrl;
         private String cachedEtag;
         private ReleaseInfo cachedRelease;
+        private CacheObserver cacheObserver;
 
         ReleaseClient(ConnectionFactory connections) {
             this.connections = connections;
+        }
+
+        synchronized void setCacheObserver(CacheObserver observer) {
+            this.cacheObserver = observer;
+        }
+
+        synchronized void seedCache(String url, String etag, ReleaseInfo release) {
+            if (url == null || url.trim().isEmpty() || etag == null || etag.trim().isEmpty() || release == null) {
+                return;
+            }
+            if (cachedEtag == null && cachedRelease == null) {
+                cachedUrl = url.trim();
+                cachedEtag = etag.trim();
+                cachedRelease = release;
+            }
+        }
+
+        synchronized void clearCacheForTest() {
+            cachedUrl = null;
+            cachedEtag = null;
+            cachedRelease = null;
+            cacheObserver = null;
         }
 
         synchronized Result checkLatest(String currentVersion) {
@@ -161,7 +207,7 @@ final class UpdateChecker {
                     connection.setRequestProperty("Accept", "application/vnd.github+json");
                     connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
                     String requestUrl = currentUrl.toExternalForm();
-                    boolean revalidate = cachedEtag != null && requestUrl.equals(cachedUrl);
+                    boolean revalidate = cachedEtag != null && cachedRelease != null && requestUrl.equals(cachedUrl);
                     if (revalidate) {
                         connection.setRequestProperty("If-None-Match", cachedEtag);
                     }
@@ -187,11 +233,18 @@ final class UpdateChecker {
                     }
                     String body = readBoundedUtf8(connection.getInputStream(), MAX_RESPONSE_BYTES);
                     Result result = parseLatestRelease(body, currentVersion);
-                    String etag = result.release == null ? null
-                            : asNonEmptyString(connection.getHeaderField("ETag"));
-                    cachedUrl = requestUrl;
-                    cachedRelease = result.release;
-                    cachedEtag = etag;
+                    if (result.release != null) {
+                        String etag = asNonEmptyString(connection.getHeaderField("ETag"));
+                        cachedUrl = requestUrl;
+                        cachedRelease = result.release;
+                        cachedEtag = etag;
+                        CacheObserver observer = cacheObserver;
+                        if (observer != null) {
+                            try {
+                                observer.onCacheUpdated(cachedUrl, cachedEtag, cachedRelease);
+                            } catch (RuntimeException ignored) { }
+                        }
+                    }
                     return result;
                 } catch (IOException | RuntimeException e) {
                     return Result.error();
@@ -228,7 +281,8 @@ final class UpdateChecker {
                 if (!tagName.matches("[0-9A-Za-z.+-]+")) {
                     return Result.error();
                 }
-                return compareRelease(new ReleaseInfo(tagName, tagName, "", releaseUrl, null, -1L),
+                return compareRelease(
+                        new ReleaseInfo(tagName, tagName, "", releaseUrl, null, -1L, null, true),
                         currentVersion);
             } catch (IOException | URISyntaxException | RuntimeException e) {
                 return Result.error();

@@ -246,10 +246,12 @@
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginEnd="4dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
                     <TextView
+                        android:id="@+id/aboutCardTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:accessibilityHeading="true"
@@ -264,10 +266,21 @@
                         android:textAppearance="@style/BodyText" />
                 </LinearLayout>
 
+                <View
+                    android:id="@+id/aboutUpdateDot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_status_dot"
+                    android:backgroundTint="?attr/colorError"
+                    android:importantForAccessibility="no"
+                    android:visibility="gone" />
+
                 <ImageView
+                    android:id="@+id/aboutChevron"
                     android:layout_width="18dp"
                     android:layout_height="18dp"
-                    android:layout_marginStart="12dp"
+                    android:layout_marginStart="8dp"
                     style="@style/VigilListRowChevron" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>

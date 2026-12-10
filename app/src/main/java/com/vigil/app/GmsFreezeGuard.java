@@ -63,6 +63,7 @@ final class GmsFreezeGuard {
 
     static volatile Boolean hyperOsOverrideForTest;
     static volatile Boolean gmsAvailableOverrideForTest;
+    static volatile Boolean gmsListedOverrideForTest;
     static volatile RpcRunner rpcRunnerForTest;
     static volatile LegacyJobCanceller legacyJobCancellerForTest;
     private static volatile boolean debugSimulateHyperOs;
@@ -129,6 +130,8 @@ final class GmsFreezeGuard {
      * setting is absent on this ROM or cannot be read.
      */
     static Boolean readGmsListed(Context context) {
+        Boolean override = gmsListedOverrideForTest;
+        if (override != null) return override;
         if (context == null) return null;
         String raw = SettingsGuard.read(context);
         if (raw == null) return null;

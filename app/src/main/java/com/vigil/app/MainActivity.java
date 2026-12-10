@@ -76,6 +76,15 @@ public class MainActivity extends AppCompatActivity {
     AlertDialog activeLockHelpDialog;
     AlertDialog activeGmsGuardConsentDialog;
     AlertDialog activeGmsGuardShizukuDialog;
+    AlertDialog activeUpdateDialog;
+    AlertDialog activeDownloadDialog;
+    AlertDialog activeInstallPermissionDialog;
+    AlertDialog activeDownloadErrorDialog;
+    AlertDialog activeInstallErrorDialog;
+    AboutActivity.UpdateDownloader updateDownloaderForTest;
+    AboutActivity.UpdateVerifier updateVerifierForTest;
+    AboutActivity.InstallerIntentResolver installerIntentResolverForTest;
+    private UpdateFlowController updateFlow;
     private int activeGmsGuardShizukuDialogKind;
     interface AppLauncher {
         boolean canLaunch(Context context, String packageName);
@@ -103,6 +112,7 @@ public class MainActivity extends AppCompatActivity {
     private long ownedGrantSessionId;
     private long ownedGuardPermissionRequestId;
     private boolean resumed;
+    private boolean awaitingRecreate;
     private boolean envExpanded;
     private EnvironmentUiModel.Evaluation lastEnvEval;
     private NetworkProbe.State lastEnvProbeState = NetworkProbe.State.NOT_CHECKED;
@@ -134,6 +144,11 @@ public class MainActivity extends AppCompatActivity {
     };
     private final Runnable gmsGuardListener = () -> {
         if (!isDestroyed()) renderConnection();
+    };
+    private final UpdateRuntime.Listener updateListener = availableUpdate -> {
+        if (isDestroyed()) return;
+        renderUpdateIndicators();
+        maybePresentPendingAutoUpdatePrompt();
     };
     private final Runnable hideRefreshStatusRunnable = () -> {
         if (isDestroyed()) return;
@@ -271,6 +286,41 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(state);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_main);
+        updateFlow = new UpdateFlowController(this, new UpdateFlowController.Host() {
+            @Override
+            public void showMessage(String msg) {
+                MainActivity.this.message(msg);
+            }
+
+            @Override
+            public void openExternalUrl(String url) {
+                MainActivity.this.openExternalUrl(url);
+            }
+
+            @Override
+            public AboutActivity.UpdateDownloader downloader() {
+                return updateDownloaderForTest != null
+                        ? updateDownloaderForTest : UpdateInstaller::downloadAndVerify;
+            }
+
+            @Override
+            public AboutActivity.UpdateVerifier verifier() {
+                return updateVerifierForTest != null
+                        ? updateVerifierForTest : UpdateInstaller::verifyDownloadedApk;
+            }
+
+            @Override
+            public AboutActivity.InstallerIntentResolver installerResolver() {
+                return installerIntentResolverForTest != null
+                        ? installerIntentResolverForTest : UpdateInstaller::resolveSystemInstallerIntent;
+            }
+
+            @Override
+            public void onDialogsChanged(UpdateFlowController controller) {
+                syncUpdateFlowDialogs(controller);
+            }
+        });
+        updateFlow.onCreate(state);
         list = ui(R.id.scroll);
         list.setLayoutManager(new LinearLayoutManager(this));
         list.setSaveEnabled(false); // Restore after asynchronous app discovery, not against an empty adapter.
@@ -381,7 +431,10 @@ public class MainActivity extends AppCompatActivity {
         appearance.check(ThemeHelper.MODE_DARK.equals(mode) ? R.id.themeDark : ThemeHelper.MODE_LIGHT.equals(mode) ? R.id.themeLight : R.id.themeSystem);
         appearance.setOnCheckedChangeListener((v, id) -> {
             String next = id == R.id.themeDark ? ThemeHelper.MODE_DARK : id == R.id.themeLight ? ThemeHelper.MODE_LIGHT : ThemeHelper.MODE_SYSTEM;
-            if (!next.equals(ThemeHelper.getMode(this))) { ThemeHelper.setMode(this, next); recreate(); }
+            if (!next.equals(ThemeHelper.getMode(this))) {
+                ThemeHelper.setMode(this, next);
+                recreate();
+            }
         });
         ((TextView) ui(R.id.aboutVersionSummary)).setText(
                 getString(R.string.about_entry_summary, getString(R.string.app_name), BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
@@ -391,39 +444,72 @@ public class MainActivity extends AppCompatActivity {
         renderConnection();
         renderWatchedSummary();
         handleLaunchActions();
+        renderUpdateIndicators();
     }
     private void handleLaunchActions() {
-        if (BuildConfig.DEBUG && getIntent().hasExtra(GmsFreezeGuard.EXTRA_DEBUG_SIMULATE_HYPEROS)) {
-            boolean simulate = getIntent().getBooleanExtra(GmsFreezeGuard.EXTRA_DEBUG_SIMULATE_HYPEROS, false);
-            getIntent().removeExtra(GmsFreezeGuard.EXTRA_DEBUG_SIMULATE_HYPEROS);
+        Intent launchIntent = getIntent();
+        if (launchIntent == null) return;
+        if (BuildConfig.DEBUG && launchIntent.hasExtra(GmsFreezeGuard.EXTRA_DEBUG_SIMULATE_HYPEROS)) {
+            boolean simulate = launchIntent.getBooleanExtra(GmsFreezeGuard.EXTRA_DEBUG_SIMULATE_HYPEROS, false);
+            launchIntent.removeExtra(GmsFreezeGuard.EXTRA_DEBUG_SIMULATE_HYPEROS);
             GmsFreezeGuard.setDebugSimulateHyperOs(simulate);
             renderConnection();
         }
-        if (getIntent().getBooleanExtra("request_recovery", false)) {
-            getIntent().removeExtra("request_recovery");
+        if (BuildConfig.DEBUG && launchIntent.hasExtra(UpdateRuntime.EXTRA_DEBUG_SIMULATE_UPDATE)) {
+            boolean simulate = launchIntent.getBooleanExtra(UpdateRuntime.EXTRA_DEBUG_SIMULATE_UPDATE, false);
+            launchIntent.removeExtra(UpdateRuntime.EXTRA_DEBUG_SIMULATE_UPDATE);
+            UpdateRuntime.setDebugSimulateUpdate(this, simulate);
+            renderUpdateIndicators();
+        }
+        boolean openDiagnostics = launchIntent.getBooleanExtra("open_diagnostics", false);
+        boolean requestRecovery = launchIntent.getBooleanExtra("request_recovery", false);
+        boolean suppressAutoPrompt = launchIntent.getBooleanExtra(
+                UpdateRuntime.EXTRA_SUPPRESS_AUTO_UPDATE_PROMPT, false);
+        if (suppressAutoPrompt) {
+            launchIntent.removeExtra(UpdateRuntime.EXTRA_SUPPRESS_AUTO_UPDATE_PROMPT);
+        }
+        boolean tilePreferences = android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES
+                .equals(launchIntent.getAction());
+        if (openDiagnostics || requestRecovery || suppressAutoPrompt || tilePreferences) {
+            UpdateRuntime.suppressAutoPromptForNextOrCurrentSession();
+            if (updateFlow != null) {
+                updateFlow.dismissAutoUpdateDialogIfShowing();
+            }
+        }
+        if (requestRecovery) {
+            launchIntent.removeExtra("request_recovery");
             PushRuntime.check(this, true);
         }
-        if (getIntent().getBooleanExtra("open_diagnostics", false)) {
-            getIntent().removeExtra("open_diagnostics");
+        if (openDiagnostics) {
+            launchIntent.removeExtra("open_diagnostics");
             selectTab(R.id.nav_connection);
             scrollTabToTop(R.id.nav_connection);
             ui(R.id.root).post(this::openDiagnostics);
         }
+    }
+    @Override public void recreate() {
+        awaitingRecreate = true;
+        UpdateRuntime.notifyInternalRecreate();
+        super.recreate();
     }
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); handleLaunchActions(); }
     @Override protected void onStart() {
         super.onStart();
         PushRuntime.addForeground(this, stateListener);
         GmsFreezeGuard.addListener(gmsGuardListener);
+        UpdateRuntime.addListener(updateListener);
         DiagnosticPreferences.prefs(this).registerOnSharedPreferenceChangeListener(tileSettingsListener);
         registerShizukuPackageReceiver();
         renderTileSettings();
+        renderUpdateIndicators();
     }
     @Override protected void onStop() {
         unregisterShizukuPackageReceiver();
         DiagnosticPreferences.prefs(this).unregisterOnSharedPreferenceChangeListener(tileSettingsListener);
+        UpdateRuntime.removeListener(updateListener);
         GmsFreezeGuard.removeListener(gmsGuardListener);
         PushRuntime.remove(stateListener);
+        updateFlow.onStop();
         if (!isChangingConfigurations() && !grantingDiagnosticAccess && !ShizukuBridge.isRequestingPermission()) {
             dismissShizukuConsentDialog();
             finishShizukuSetup();
@@ -479,9 +565,13 @@ public class MainActivity extends AppCompatActivity {
         }
         updateConnectionRefresh();
         renderConnection();
+        renderUpdateIndicators();
+        updateFlow.onResume();
+        maybePresentPendingAutoUpdatePrompt();
     }
     @Override protected void onPause() {
         resumed = false;
+        updateFlow.onPause();
         if (tileFeedbackActivity.get() == this) tileFeedbackActivity.clear();
         connectionHandler.removeCallbacks(stalePermissionCheck);
         connectionHandler.removeCallbacks(staleGuardPermissionCheck);
@@ -502,9 +592,14 @@ public class MainActivity extends AppCompatActivity {
         state.putBoolean(STATE_ENV_EXPANDED, envExpanded);
         state.putLong(STATE_GUARD_PERM_REQUEST_ID, ownedGuardPermissionRequestId);
         state.putParcelable("list_state", restoredListState != null ? restoredListState : list.getLayoutManager().onSaveInstanceState());
+        updateFlow.onSaveInstanceState(state);
         super.onSaveInstanceState(state);
     }
     @Override protected void onDestroy() {
+        UpdateRuntime.removeListener(updateListener);
+        if (updateFlow != null) {
+            updateFlow.onDestroy();
+        }
         dismissShizukuConsentDialog();
         if (activeShizukuMissingDialog != null) {
             activeShizukuMissingDialog.setOnDismissListener(null);
@@ -566,7 +661,11 @@ public class MainActivity extends AppCompatActivity {
         if (!wasInstalled) renderConnection();
         try {
             Intent intent = getPackageManager().getLaunchIntentForPackage(ShizukuBridge.MANAGER_PACKAGE);
-            if (intent != null) { startActivity(intent); return; }
+            if (intent != null) {
+                startActivity(intent);
+                UpdateRuntime.notifyOutboundNavigation();
+                return;
+            }
         } catch (RuntimeException ignored) { }
         message(getString(R.string.shizuku_open_failed));
     }
@@ -1915,6 +2014,7 @@ public class MainActivity extends AppCompatActivity {
                             .putExtra(Intent.EXTRA_TEXT, commands);
                     try {
                         startActivity(Intent.createChooser(send, getString(R.string.adb_grant_title)));
+                        UpdateRuntime.notifyOutboundNavigation();
                     } catch (RuntimeException ignored) {
                         message(getString(R.string.page_missing));
                     }
@@ -1976,6 +2076,21 @@ public class MainActivity extends AppCompatActivity {
                 .addCategory(Intent.CATEGORY_BROWSABLE);
         try {
             startActivity(intent);
+            UpdateRuntime.notifyOutboundNavigation();
+        } catch (RuntimeException ignored) {
+            message(getString(R.string.page_missing));
+        }
+    }
+    private void openExternalUrl(String url) {
+        if (!UpdateChecker.isSafeExternalHttpsUrl(url)) {
+            message(getString(R.string.page_missing));
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addCategory(Intent.CATEGORY_BROWSABLE);
+        try {
+            startActivity(intent);
+            UpdateRuntime.notifyOutboundNavigation();
         } catch (RuntimeException ignored) {
             message(getString(R.string.page_missing));
         }
@@ -2142,6 +2257,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean openGms(String name) {
         try {
             startActivity(new Intent().setClassName("com.google.android.gms", name));
+            UpdateRuntime.notifyOutboundNavigation();
             return true;
         } catch (RuntimeException e) { return false; }
     }
@@ -2812,6 +2928,7 @@ public class MainActivity extends AppCompatActivity {
             Intent intent = getPackageManager().getLaunchIntentForPackage(ShizukuBridge.MANAGER_PACKAGE);
             if (intent != null) {
                 startActivity(intent);
+                UpdateRuntime.notifyOutboundNavigation();
                 return;
             }
         } catch (RuntimeException ignored) { }
@@ -2874,16 +2991,89 @@ public class MainActivity extends AppCompatActivity {
         return MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorOutline);
     }
 
-    private void updateSettingsTabBadge(boolean visible) {
+    private void syncUpdateFlowDialogs(UpdateFlowController controller) {
+        activeUpdateDialog = controller.activeUpdateDialog;
+        activeDownloadDialog = controller.activeDownloadDialog;
+        activeInstallPermissionDialog = controller.activeInstallPermissionDialog;
+        activeDownloadErrorDialog = controller.activeDownloadErrorDialog;
+        activeInstallErrorDialog = controller.activeInstallErrorDialog;
+    }
+
+    private void maybePresentPendingAutoUpdatePrompt() {
+        if (!resumed || awaitingRecreate || isFinishing() || isDestroyed()) {
+            return;
+        }
+        UpdateRuntime.PendingPrompt pending = UpdateRuntime.peekPendingAutoPrompt();
+        if (pending == null) {
+            return;
+        }
+        if (!canPresentAutoUpdateDialog()) {
+            UpdateRuntime.consumePendingAutoPrompt(pending.sessionId);
+            return;
+        }
+        UpdateRuntime.PendingPrompt claimed = UpdateRuntime.claimPendingAutoPrompt();
+        if (claimed != null) {
+            updateFlow.showUpdateDialog(claimed.release, true);
+        }
+    }
+
+    private boolean canPresentAutoUpdateDialog() {
+        if (!resumed || awaitingRecreate || isFinishing() || isDestroyed()) return false;
+        if (updateFlow != null && updateFlow.hasActiveDialogOrWork()) return false;
+        if (isDialogShowing(shizukuConsentDialog)
+                || isDialogShowing(activeShizukuMissingDialog)
+                || isDialogShowing(activeAdbGrantDialog)
+                || isDialogShowing(activeLockHelpDialog)
+                || isDialogShowing(activeGmsGuardConsentDialog)
+                || isDialogShowing(activeGmsGuardShizukuDialog)
+                || isDialogShowing(activeEnvInfoDialog)) {
+            return false;
+        }
+        if (activeAppSheet != null && activeAppSheet.isShowing()) return false;
+        return !isDiagnosticGrantBusy()
+                && !GmsFreezeGuard.isAddingInFlight()
+                && !ShizukuBridge.isRequestingGuardPermission();
+    }
+
+    private static boolean isDialogShowing(AlertDialog dialog) {
+        return dialog != null && dialog.isShowing();
+    }
+
+    void renderUpdateIndicators() {
+        UpdateChecker.ReleaseInfo available = UpdateRuntime.availableUpdate();
+        boolean hasUpdate = available != null;
+        boolean gmsUnlisted = lastEnvEval != null && lastEnvEval.needsGmsGuardAttention();
+
         BottomNavigationView nav = ui(R.id.bottomNav);
-        if (nav == null) return;
-        if (visible) {
-            BadgeDrawable badge = nav.getOrCreateBadge(R.id.nav_settings);
-            badge.clearNumber();
-            badge.setContentDescriptionNumberless(getString(R.string.nav_settings_badge_a11y));
-            badge.setVisible(true);
-        } else {
-            nav.removeBadge(R.id.nav_settings);
+        if (nav != null) {
+            UpdateRuntime.SettingsBadgeKind kind =
+                    UpdateRuntime.resolveSettingsBadge(gmsUnlisted, hasUpdate);
+            if (kind == UpdateRuntime.SettingsBadgeKind.NONE) {
+                nav.removeBadge(R.id.nav_settings);
+            } else {
+                BadgeDrawable badge = nav.getOrCreateBadge(R.id.nav_settings);
+                badge.clearNumber();
+                String a11y;
+                if (kind == UpdateRuntime.SettingsBadgeKind.BOTH) {
+                    a11y = getString(R.string.nav_settings_combined_badge_a11y, available.tagName);
+                } else if (kind == UpdateRuntime.SettingsBadgeKind.UPDATE_AVAILABLE) {
+                    a11y = getString(R.string.nav_settings_update_badge_a11y, available.tagName);
+                } else {
+                    a11y = getString(R.string.nav_settings_badge_a11y);
+                }
+                badge.setContentDescriptionNumberless(a11y);
+                badge.setVisible(true);
+            }
+        }
+
+        View aboutDot = ui(R.id.aboutUpdateDot);
+        if (aboutDot != null) {
+            aboutDot.setVisibility(hasUpdate ? View.VISIBLE : View.GONE);
+        }
+        View aboutCard = ui(R.id.aboutCard);
+        if (aboutCard != null) {
+            ViewCompat.setStateDescription(aboutCard,
+                    hasUpdate ? getString(R.string.nav_settings_update_badge_a11y, available.tagName) : null);
         }
     }
 
@@ -2911,8 +3101,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        boolean showSettingsBadge = lastEnvEval != null && lastEnvEval.needsGmsGuardAttention();
-        updateSettingsTabBadge(showSettingsBadge);
+        renderUpdateIndicators();
 
         boolean addingInFlight = GmsFreezeGuard.isAddingInFlight();
         boolean requestingPermission = ShizukuBridge.isRequestingGuardPermission();
