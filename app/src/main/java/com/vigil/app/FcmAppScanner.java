@@ -41,7 +41,7 @@ public final class FcmAppScanner {
         }
         AppEntry(String packageName, String label, boolean declaresFcm) {
             this.packageName = packageName;
-            this.label = label;
+            this.label = label != null ? label : (packageName != null ? packageName : "");
             this.declaresFcm = declaresFcm;
         }
     }

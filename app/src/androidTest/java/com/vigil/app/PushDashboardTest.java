@@ -519,6 +519,7 @@ public class PushDashboardTest {
     TextView delayVal = activity.ui(R.id.stabilityDelayValue);
     View reasonDivider = activity.ui(R.id.stabilityReasonDivider);
     TextView reasonText = activity.ui(R.id.stabilityReasonText);
+    TextView guidanceText = activity.ui(R.id.stabilityGuidanceText);
     TextView evidence = activity.ui(R.id.evidenceText);
     long checkedAt = 1_700_000_000_000L;
     String expectedChecked = c.getString(
@@ -545,6 +546,8 @@ public class PushDashboardTest {
     assertEquals(View.VISIBLE, reasonDivider.getVisibility());
     assertEquals(View.VISIBLE, reasonText.getVisibility());
     assertEquals(c.getString(R.string.fcm_stability_main_reason, closedReason), reasonText.getText().toString());
+    assertEquals(View.VISIBLE, guidanceText.getVisibility());
+    assertEquals(c.getString(R.string.fcm_guidance_connection_closed), guidanceText.getText().toString());
     assertEquals(expectedGap12Px, ((android.view.ViewGroup.MarginLayoutParams) stabilityCard.getLayoutParams()).topMargin);
     assertEquals(View.GONE, evidence.getVisibility());
     assertEquals("", evidence.getText().toString());
@@ -563,6 +566,8 @@ public class PushDashboardTest {
     assertEquals(c.getString(R.string.fcm_stability_drops_value, 16), dropsVal.getText().toString());
     assertEquals(minSec, delayVal.getText().toString());
     assertEquals(c.getString(R.string.fcm_stability_main_reason, heartbeatReason), reasonText.getText().toString());
+    assertEquals(View.VISIBLE, guidanceText.getVisibility());
+    assertEquals(c.getString(R.string.fcm_guidance_heartbeat_timeout), guidanceText.getText().toString());
 
     String multiHour = c.getString(R.string.duration_hours_minutes, 10, 49);
     GmsConnectionState.Stability largeLatency = new GmsConnectionState.Stability("24:15", 180, 38955, "CUSTOM_GMS_CODE");
@@ -573,6 +578,8 @@ public class PushDashboardTest {
     assertEquals(c.getString(R.string.fcm_stability_drops_value, 180), dropsVal.getText().toString());
     assertEquals(multiHour, delayVal.getText().toString());
     assertEquals(c.getString(R.string.fcm_stability_main_reason, "CUSTOM_GMS_CODE"), reasonText.getText().toString());
+    assertEquals(View.VISIBLE, guidanceText.getVisibility());
+    assertEquals(c.getString(R.string.fcm_guidance_unknown_error), guidanceText.getText().toString());
 
     String zeroDropDelay = c.getString(R.string.duration_minutes_seconds, 27, 41);
     GmsConnectionState.Stability zeroDropStats = new GmsConnectionState.Stability("2:10:18", 0, 1661, null);
@@ -586,6 +593,8 @@ public class PushDashboardTest {
     assertEquals(View.GONE, reasonDivider.getVisibility());
     assertEquals(View.GONE, reasonText.getVisibility());
     assertEquals("", reasonText.getText().toString());
+    assertEquals(View.GONE, guidanceText.getVisibility());
+    assertEquals("", guidanceText.getText().toString());
     assertEquals(View.GONE, evidence.getVisibility());
 
     GmsConnectionState.Stability uptimeOnly = new GmsConnectionState.Stability("0:45:00", null, null, null);
@@ -595,6 +604,8 @@ public class PushDashboardTest {
         source.getText().toString());
     assertEquals(View.GONE, stabilityCard.getVisibility());
     assertEquals("", stability.getText().toString());
+    assertEquals(View.GONE, guidanceText.getVisibility());
+    assertEquals("", guidanceText.getText().toString());
     assertEquals(View.GONE, evidence.getVisibility());
 
     String twoMinutes = c.getString(R.string.duration_minutes, 2);
@@ -607,6 +618,8 @@ public class PushDashboardTest {
     assertEquals(c.getString(R.string.fcm_stability_drops_value, 3), dropsVal.getText().toString());
     assertEquals(twoMinutes, delayVal.getText().toString());
     assertEquals(View.GONE, reasonText.getVisibility());
+    assertEquals(View.GONE, guidanceText.getVisibility());
+    assertEquals("", guidanceText.getText().toString());
     assertEquals(View.GONE, evidence.getVisibility());
 
     PushRuntime.monitorError = "observer-unavailable";
@@ -625,6 +638,7 @@ public class PushDashboardTest {
     assertEquals("", stability.getText().toString());
     assertEquals("", dropsVal.getText().toString());
     assertEquals("", delayVal.getText().toString());
+    assertEquals("", guidanceText.getText().toString());
     assertEquals(View.GONE, evidence.getVisibility());
 
     activity.renderEnhanced(new EnhancedStatus.Snapshot(
@@ -633,6 +647,7 @@ public class PushDashboardTest {
     assertEquals(expectedChecked, source.getText().toString());
     assertEquals(View.GONE, stabilityCard.getVisibility());
     assertEquals("", stability.getText().toString());
+    assertEquals("", guidanceText.getText().toString());
     assertEquals(View.VISIBLE, evidence.getVisibility());
     assertEquals(c.getString(R.string.gms_state_stale), evidence.getText().toString());
     assertEquals(expectedGap6Px, ((android.view.ViewGroup.MarginLayoutParams) evidence.getLayoutParams()).topMargin);
@@ -642,6 +657,7 @@ public class PushDashboardTest {
     assertEquals(c.getString(R.string.connection_unknown), headline.getText().toString());
     assertEquals(View.GONE, source.getVisibility());
     assertEquals(View.GONE, stabilityCard.getVisibility());
+    assertEquals("", guidanceText.getText().toString());
     assertEquals(View.VISIBLE, evidence.getVisibility());
     assertEquals(c.getString(R.string.enhanced_checking), evidence.getText().toString());
     assertEquals(expectedGap6Px, ((android.view.ViewGroup.MarginLayoutParams) evidence.getLayoutParams()).topMargin);
@@ -655,6 +671,8 @@ public class PushDashboardTest {
     assertEquals("", dropsVal.getText().toString());
     assertEquals("", delayVal.getText().toString());
     assertEquals("", reasonText.getText().toString());
+    assertEquals("", guidanceText.getText().toString());
+    assertEquals(View.GONE, guidanceText.getVisibility());
     assertEquals(View.GONE, evidence.getVisibility());
    });
   } finally {
@@ -2134,11 +2152,13 @@ public class PushDashboardTest {
     assertEquals(View.VISIBLE, holder.badge.getVisibility());
     assertEquals(c.getString(R.string.badge_watched), holder.badge.getText().toString());
 
-    // In showAll mode, unwatched app with inSystemList=false hides the badge completely.
+    // In showAll mode, watched neutral rows precede unwatched rows, and unwatched inSystemList=false hides the badge.
     showAllField.setBoolean(activity, true);
     activity.renderApps();
     assertEquals(3, adapter.getItemCount());
-    adapter.bindViewHolder(holder, 1);
+    assertEquals("com.example.proxy", adapter.row(0).app.packageName);
+    assertEquals("com.example.mail", adapter.row(1).app.packageName);
+    adapter.bindViewHolder(holder, 2);
     assertEquals("app:com.example.extra", holder.itemView.getTag());
     assertEquals(View.GONE, holder.badge.getVisibility());
     assertEquals(onVariant, holder.list.getCurrentTextColor());
@@ -2200,10 +2220,10 @@ public class PushDashboardTest {
     activity.renderApps();
 
     assertEquals(6, adapter.getItemCount());
-    assertEquals("com.example.zdisabled", adapter.row(0).app.packageName);
-    assertEquals("com.example.zpartial", adapter.row(1).app.packageName);
-    assertEquals("com.example.adenied", adapter.row(2).app.packageName);
-    assertEquals("com.example.bstopped", adapter.row(3).app.packageName);
+    assertEquals("com.example.bstopped", adapter.row(0).app.packageName);
+    assertEquals("com.example.adenied", adapter.row(1).app.packageName);
+    assertEquals("com.example.zdisabled", adapter.row(2).app.packageName);
+    assertEquals("com.example.zpartial", adapter.row(3).app.packageName);
     assertEquals("com.example.proxy", adapter.row(4).app.packageName);
     assertEquals("com.example.mail", adapter.row(5).app.packageName);
     BadgeDrawable mixedBadge = nav.getBadge(R.id.nav_apps);
@@ -4266,6 +4286,312 @@ public class PushDashboardTest {
   for (int i = 0; i < lines; i++) {
    assertEquals("Unexpected ellipsis in " + locale + " line " + i + ": " + view.getText(),
            0, view.getLayout().getEllipsisCount(i));
+  }
+ }
+
+ @Test public void stabilityGuidanceCoversAllDisconnectReasonsWithoutAlteringCardCount() {
+  Object[][] cases = {
+      { "IO_FIN", R.string.fcm_guidance_connection_closed },
+      { "ECONNRESET", R.string.fcm_guidance_connection_reset },
+      { "IO_CONNECT", R.string.fcm_guidance_connect_failed },
+      { "HEARTBEAT_ACK_TIMEOUT", R.string.fcm_guidance_heartbeat_timeout },
+      { "CONNECTION_REFUSED_REMOTELY", R.string.fcm_guidance_connection_refused },
+      { "SOCKET_TIMEOUT", R.string.fcm_guidance_network_timeout },
+      { "NETWORK_LOST", R.string.fcm_guidance_network_unavailable },
+      { "SSL_HANDSHAKE", R.string.fcm_guidance_tls_failed },
+      { "DNS_FAILURE", R.string.fcm_guidance_dns_failed },
+      { "AUTH_FAILED", R.string.fcm_guidance_auth_failed },
+      { "IO_ERROR", R.string.fcm_guidance_io_interrupted },
+      { "CUSTOM_GMS_CODE", R.string.fcm_guidance_unknown_error }
+  };
+  in.runOnMainSync(() -> {
+   activity.selectTab(R.id.nav_connection);
+   android.view.ViewGroup cardsContainer = activity.ui(R.id.connectionCardsContainer);
+   assertEquals(3, cardsContainer.getChildCount());
+   TextView guidanceText = activity.ui(R.id.stabilityGuidanceText);
+   long nowWall = System.currentTimeMillis();
+   long nowElapsed = android.os.SystemClock.elapsedRealtime();
+   for (Object[] testCase : cases) {
+    String rawCode = (String) testCase[0];
+    int expectedGuidanceRes = (Integer) testCase[1];
+    GmsConnectionState.Stability stability = new GmsConnectionState.Stability("1:15:00", 3, 95, rawCode);
+    activity.renderEnhanced(new EnhancedStatus.Snapshot(
+        EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, nowWall, nowElapsed, stability));
+    assertEquals(View.VISIBLE, guidanceText.getVisibility());
+    assertEquals(c.getString(expectedGuidanceRes), guidanceText.getText().toString());
+    assertTrue(guidanceText.getText().length() > 0);
+    assertEquals(3, cardsContainer.getChildCount());
+   }
+   activity.renderConnection();
+  });
+
+  // Compact 320dp + 1.3x font scale layout check across all 3 locales for disconnect guidance text.
+  Locale[] locales = { Locale.US, Locale.SIMPLIFIED_CHINESE, Locale.TRADITIONAL_CHINESE };
+  for (Locale locale : locales) {
+   android.content.res.Configuration config = new android.content.res.Configuration(c.getResources().getConfiguration());
+   config.setLocale(locale);
+   config.screenWidthDp = 320;
+   config.smallestScreenWidthDp = 320;
+   config.fontScale = 1.3f;
+   Context compact = c.createConfigurationContext(config);
+   compact.setTheme(R.style.AppTheme);
+   int widthPx = Math.round(320 * compact.getResources().getDisplayMetrics().density);
+
+   View root = android.view.LayoutInflater.from(compact).inflate(R.layout.tab_connection, null);
+   View stabilityCard = root.findViewById(R.id.stabilityCard);
+   View reasonDivider = root.findViewById(R.id.stabilityReasonDivider);
+   TextView reasonText = root.findViewById(R.id.stabilityReasonText);
+   TextView guidanceView = root.findViewById(R.id.stabilityGuidanceText);
+   stabilityCard.setVisibility(View.VISIBLE);
+   reasonDivider.setVisibility(View.VISIBLE);
+   reasonText.setVisibility(View.VISIBLE);
+   guidanceView.setVisibility(View.VISIBLE);
+   reasonText.setText(compact.getString(R.string.fcm_stability_main_reason,
+       compact.getString(R.string.fcm_error_connection_reset)));
+   for (Object[] testCase : cases) {
+    guidanceView.setText((Integer) testCase[1]);
+    root.measure(
+        View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+    root.layout(0, 0, widthPx, root.getMeasuredHeight());
+    assertTrue("Stability card width overflow for " + locale, stabilityCard.getMeasuredWidth() <= widthPx);
+    assertNoEllipsisCompact(locale, reasonText);
+    assertNoEllipsisCompact(locale, guidanceView);
+   }
+  }
+ }
+
+ @Test public void appsAttentionFilterCombinesWithShowAllEmptyStatesSortingAndRecreation() throws Exception {
+  in.runOnMainSync(() -> {
+   try {
+    Field rowsField = MainActivity.class.getDeclaredField("rows");
+    rowsField.setAccessible(true);
+    Field appsLoadedField = MainActivity.class.getDeclaredField("appsLoaded");
+    appsLoadedField.setAccessible(true);
+
+    FcmAppScanner.AppEntry wMultiApp = new FcmAppScanner.AppEntry("com.example.wmulti", "Zeta Multi", true);
+    FcmAppScanner.AppEntry wPartialApp = new FcmAppScanner.AppEntry("com.example.wpartial", "Alpha Partial", false);
+    FcmAppScanner.AppEntry wHealthyApp = new FcmAppScanner.AppEntry("com.example.whealthy", "Beta Healthy", true);
+    FcmAppScanner.AppEntry uMultiApp = new FcmAppScanner.AppEntry("com.example.umulti", "AAA Unwatched", true);
+    FcmAppScanner.AppEntry uHealthyApp = new FcmAppScanner.AppEntry("com.example.uhealthy", "AAB Healthy", true);
+
+    AppDiagnostics wMulti = new AppDiagnostics(
+        wMultiApp, AutostartStatusReader.Status.DISABLED, Boolean.TRUE,
+        Boolean.FALSE, Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, false);
+    AppDiagnostics wPartial = new AppDiagnostics(
+        wPartialApp, AutostartStatusReader.Status.PARTIAL, Boolean.FALSE,
+        Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+    AppDiagnostics wHealthy = new AppDiagnostics(
+        wHealthyApp, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+        Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+    AppDiagnostics uMulti = new AppDiagnostics(
+        uMultiApp, AutostartStatusReader.Status.DISABLED, Boolean.FALSE,
+        Boolean.FALSE, Boolean.FALSE, Boolean.TRUE, Boolean.FALSE, false);
+    AppDiagnostics uHealthy = new AppDiagnostics(
+        uHealthyApp, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+        Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+
+    Set<String> watched = new HashSet<>(Arrays.asList(
+        wMultiApp.packageName, wPartialApp.packageName, wHealthyApp.packageName));
+    DiagnosticPreferences.selected(c, watched);
+    appsLoadedField.setBoolean(activity, true);
+    rowsField.set(activity, Arrays.asList(uHealthy, wHealthy, uMulti, wPartial, wMulti));
+    activity.selectTab(R.id.nav_apps);
+    activity.renderApps();
+
+    com.google.android.material.button.MaterialButton attentionBtn = activity.ui(R.id.attentionFilterBtn);
+    com.google.android.material.button.MaterialButton showAllBtn = activity.ui(R.id.showAllBtn);
+    TextView countsText = activity.ui(R.id.fcmAppsStatusText);
+    TextView emptyText = activity.ui(R.id.noChosenText);
+    AppListAdapter adapter = activity.appAdapter;
+
+    // 1) Default: watched + unfiltered
+    assertTrue(attentionBtn.isCheckable());
+    assertFalse(attentionBtn.isChecked());
+    assertNull(attentionBtn.getIcon());
+    assertEquals(c.getString(R.string.all_apps), showAllBtn.getText().toString());
+    assertEquals(3, adapter.getItemCount());
+    assertEquals("com.example.wmulti", adapter.row(0).app.packageName);
+    assertEquals("com.example.wpartial", adapter.row(1).app.packageName);
+    assertEquals("com.example.whealthy", adapter.row(2).app.packageName);
+    assertEquals(c.getString(R.string.apps_counts, 5, 4, 3, 1, 1, 1, 0), countsText.getText().toString());
+    assertEquals(View.GONE, emptyText.getVisibility());
+
+    // 2) Watched + attentionOnly: strictly matches watched attention count and excludes unlisted healthy app
+    attentionBtn.performClick();
+    assertTrue(attentionBtn.isChecked());
+    assertNotNull("Checked filter button must show leading check icon", attentionBtn.getIcon());
+    int expectedActiveBg = com.google.android.material.color.MaterialColors.getColor(
+        attentionBtn, com.google.android.material.R.attr.colorSecondaryContainer);
+    assertNotNull(attentionBtn.getBackgroundTintList());
+    assertEquals(expectedActiveBg, attentionBtn.getBackgroundTintList().getColorForState(
+        attentionBtn.getDrawableState(), 0));
+    assertEquals(2, adapter.getItemCount());
+    assertEquals("com.example.wmulti", adapter.row(0).app.packageName);
+    assertEquals("com.example.wpartial", adapter.row(1).app.packageName);
+    assertEquals(c.getString(R.string.apps_counts_attention_filtered, 2, 5, 4, 3, 0, 1, 1, 0),
+        countsText.getText().toString());
+    BottomNavigationView nav = activity.ui(R.id.bottomNav);
+    BadgeDrawable badge = nav.getBadge(R.id.nav_apps);
+    assertNotNull(badge);
+    assertEquals(c.getString(R.string.watched_attention_count, 2), String.valueOf(badge.getContentDescription()));
+
+    // 3) All + attentionOnly: watched attention items precede unwatched even with equal severity
+    showAllBtn.performClick();
+    assertEquals(c.getString(R.string.watched_apps), showAllBtn.getText().toString());
+    assertEquals(3, adapter.getItemCount());
+    assertEquals("com.example.wmulti", adapter.row(0).app.packageName);
+    assertEquals("com.example.wpartial", adapter.row(1).app.packageName);
+    assertEquals("com.example.umulti", adapter.row(2).app.packageName);
+    assertEquals(c.getString(R.string.apps_counts_attention_filtered, 3, 5, 4, 3, 0, 2, 1, 0),
+        countsText.getText().toString());
+
+    // 4) All + unfiltered: attention group then neutral group, watched first within each
+    attentionBtn.performClick();
+    assertFalse(attentionBtn.isChecked());
+    assertNull(attentionBtn.getIcon());
+    assertEquals(5, adapter.getItemCount());
+    assertEquals("com.example.wmulti", adapter.row(0).app.packageName);
+    assertEquals("com.example.wpartial", adapter.row(1).app.packageName);
+    assertEquals("com.example.umulti", adapter.row(2).app.packageName);
+    assertEquals("com.example.whealthy", adapter.row(3).app.packageName);
+    assertEquals("com.example.uhealthy", adapter.row(4).app.packageName);
+
+    // 5) Empty states: all_apps_no_attention, apps_empty, watched_apps_no_attention, no_chosen
+    rowsField.set(activity, Arrays.asList(wHealthy, uHealthy));
+    attentionBtn.performClick(); // showAll=true, attentionOnly=true
+    assertEquals(0, adapter.getItemCount());
+    assertEquals(View.VISIBLE, emptyText.getVisibility());
+    assertEquals(c.getString(R.string.all_apps_no_attention), emptyText.getText().toString());
+
+    rowsField.set(activity, Collections.emptyList());
+    activity.renderApps();
+    assertEquals(View.VISIBLE, emptyText.getVisibility());
+    assertEquals(c.getString(R.string.apps_empty), emptyText.getText().toString());
+
+    rowsField.set(activity, Arrays.asList(wHealthy, uHealthy));
+    showAllBtn.performClick(); // showAll=false, attentionOnly=true
+    assertEquals(0, adapter.getItemCount());
+    assertEquals(View.VISIBLE, emptyText.getVisibility());
+    assertEquals(c.getString(R.string.watched_apps_no_attention), emptyText.getText().toString());
+
+    DiagnosticPreferences.selected(c, Collections.emptySet());
+    activity.renderApps();
+    assertEquals(View.VISIBLE, emptyText.getVisibility());
+    assertEquals(c.getString(R.string.no_chosen), emptyText.getText().toString());
+
+    // 6) Deterministic 30-row synthetic catalog: verify scroll away from top, same-frame reset safety,
+    // and unconditional scroll state save/restore under attentionOnly=true.
+    List<AppDiagnostics> manyAttention = new ArrayList<>();
+    for (int i = 0; i < 30; i++) {
+     FcmAppScanner.AppEntry entry = new FcmAppScanner.AppEntry(
+         String.format(Locale.ROOT, "com.example.att%02d", i),
+         String.format(Locale.ROOT, "Attention %02d", i), true);
+     manyAttention.add(new AppDiagnostics(
+         entry, AutostartStatusReader.Status.DISABLED, Boolean.TRUE,
+         Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false));
+    }
+    showAllBtn.performClick(); // showAll=true, attentionOnly=true
+    rowsField.set(activity, manyAttention);
+    activity.renderApps();
+   } catch (Exception e) { throw new AssertionError(e); }
+  });
+  in.waitForIdleSync();
+
+  java.util.concurrent.atomic.AtomicInteger savedPosition = new java.util.concurrent.atomic.AtomicInteger();
+  java.util.concurrent.atomic.AtomicInteger savedOffset = new java.util.concurrent.atomic.AtomicInteger();
+  AtomicReference<android.os.Bundle> savedWithScroll = new AtomicReference<>();
+  in.runOnMainSync(() -> {
+   androidx.recyclerview.widget.LinearLayoutManager layout = (androidx.recyclerview.widget.LinearLayoutManager)
+       ((androidx.recyclerview.widget.RecyclerView) activity.ui(R.id.scroll)).getLayoutManager();
+   layout.scrollToPositionWithOffset(20, -40);
+  });
+  in.waitForIdleSync();
+  in.runOnMainSync(() -> {
+   androidx.recyclerview.widget.LinearLayoutManager layout = (androidx.recyclerview.widget.LinearLayoutManager)
+       ((androidx.recyclerview.widget.RecyclerView) activity.ui(R.id.scroll)).getLayoutManager();
+   int pos = layout.findFirstVisibleItemPosition();
+   assertTrue("Expected deterministic list to scroll away from top; pos=" + pos, pos >= 10);
+   View anchor = layout.findViewByPosition(pos);
+   assertNotNull(anchor);
+   savedPosition.set(pos);
+   savedOffset.set(layout.getDecoratedTop(anchor));
+
+   android.os.Bundle bundle = new android.os.Bundle();
+   activity.onSaveInstanceState(bundle);
+   assertTrue(bundle.getBoolean("show_all"));
+   assertTrue(bundle.getBoolean("attention_only"));
+   assertTrue("Scrolled list state must be saved", bundle.containsKey("list_state"));
+   savedWithScroll.set(bundle);
+
+   // Same-frame filter click before layout pass must NOT persist stale pre-toggle scroll anchor.
+   activity.ui(R.id.attentionFilterBtn).performClick();
+   android.os.Bundle sameFrame = new android.os.Bundle();
+   activity.onSaveInstanceState(sameFrame);
+   assertFalse(sameFrame.getBoolean("attention_only"));
+   assertFalse("Same-frame save after filter toggle must drop stale scroll anchor",
+       sameFrame.containsKey("list_state"));
+   // Re-enable attention filter for recreation check.
+   activity.ui(R.id.attentionFilterBtn).performClick();
+  });
+  in.waitForIdleSync();
+
+  Instrumentation.ActivityMonitor monitor = in.addMonitor(MainActivity.class.getName(), null, false);
+  try {
+   in.runOnMainSync(activity::recreate);
+   Activity replacement = in.waitForMonitorWithTimeout(monitor, 10000);
+   assertTrue("Expected recreated MainActivity", replacement instanceof MainActivity);
+   activity = (MainActivity) replacement;
+   awaitApps(activity);
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    try {
+     com.google.android.material.button.MaterialButton attentionBtn = activity.ui(R.id.attentionFilterBtn);
+     com.google.android.material.button.MaterialButton showAllBtn = activity.ui(R.id.showAllBtn);
+     assertEquals(R.id.nav_apps, activity.currentTab());
+     assertEquals(c.getString(R.string.watched_apps), showAllBtn.getText().toString());
+     assertTrue(attentionBtn.isChecked());
+     assertNotNull(attentionBtn.getIcon());
+     int expectedActiveBg = com.google.android.material.color.MaterialColors.getColor(
+         attentionBtn, com.google.android.material.R.attr.colorSecondaryContainer);
+     assertEquals(expectedActiveBg, attentionBtn.getBackgroundTintList().getColorForState(
+         attentionBtn.getDrawableState(), 0));
+
+     // Deterministically restore the saved 30-row list state on the recreated activity.
+     List<AppDiagnostics> manyAttention = new ArrayList<>();
+     for (int i = 0; i < 30; i++) {
+      FcmAppScanner.AppEntry entry = new FcmAppScanner.AppEntry(
+          String.format(Locale.ROOT, "com.example.att%02d", i),
+          String.format(Locale.ROOT, "Attention %02d", i), true);
+      manyAttention.add(new AppDiagnostics(
+          entry, AutostartStatusReader.Status.DISABLED, Boolean.TRUE,
+          Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false));
+     }
+     Field rowsField = MainActivity.class.getDeclaredField("rows");
+     rowsField.setAccessible(true);
+     Field appsLoadedField = MainActivity.class.getDeclaredField("appsLoaded");
+     appsLoadedField.setAccessible(true);
+     Field restoredField = MainActivity.class.getDeclaredField("restoredListState");
+     restoredField.setAccessible(true);
+     restoredField.set(activity, androidx.core.os.BundleCompat.getParcelable(
+         savedWithScroll.get(), "list_state", android.os.Parcelable.class));
+     appsLoadedField.setBoolean(activity, true);
+     rowsField.set(activity, manyAttention);
+     activity.renderApps();
+    } catch (Exception e) { throw new AssertionError(e); }
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    androidx.recyclerview.widget.LinearLayoutManager layout = (androidx.recyclerview.widget.LinearLayoutManager)
+        ((androidx.recyclerview.widget.RecyclerView) activity.ui(R.id.scroll)).getLayoutManager();
+    int pos = layout.findFirstVisibleItemPosition();
+    View anchor = layout.findViewByPosition(pos);
+    assertNotNull("Expected restored visible anchor view", anchor);
+    assertEquals("Visible item must match saved anchor", savedPosition.get(), pos);
+    assertEquals("Offset must match saved anchor", savedOffset.get(), layout.getDecoratedTop(anchor));
+   });
+  } finally {
+   in.removeMonitor(monitor);
   }
  }
 }

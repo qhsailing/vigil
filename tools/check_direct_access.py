@@ -90,6 +90,7 @@ STABILITY_TEXT_IDS = (
     'stabilityDropsValue',
     'stabilityDelayValue',
     'stabilityReasonText',
+    'stabilityGuidanceText',
 )
 
 

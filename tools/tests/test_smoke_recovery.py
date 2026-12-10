@@ -249,6 +249,12 @@ class SmokeRecoveryTests(unittest.TestCase):
             {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityReasonText', 'text': 'Main disconnect reason: Connection closed'},
             diag_btn,
         )
+        revoked_stale_guidance_text = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: unknown'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/connectionSource', 'text': _smoke_common.CONNECTION_ACCESS_HINT},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/stabilityGuidanceText', 'text': 'Tip: Check Environment below.'},
+            diag_btn,
+        )
 
         with mock.patch.object(check_direct_access, 'swipe_small') as swipe_mock:
             for ui_nodes, state, direct, expected in (
@@ -272,6 +278,7 @@ class SmokeRecoveryTests(unittest.TestCase):
                 (revoked_stale_drops_value, 'Unknown', False, False),
                 (revoked_stale_delay_value, 'Unknown', False, False),
                 (revoked_stale_reason_text, 'Unknown', False, False),
+                (revoked_stale_guidance_text, 'Unknown', False, False),
             ):
                 with mock.patch.object(check_direct_access, 'nodes', return_value=ui_nodes):
                     self.assertEqual(check_direct_access.dashboard(state, direct), expected)

@@ -163,7 +163,8 @@ public class MaterialUiScreenshotTest {
                             R.id.stabilityDropsValue,
                             R.id.stabilityDelayLabel,
                             R.id.stabilityDelayValue,
-                            R.id.stabilityReasonText
+                            R.id.stabilityReasonText,
+                            R.id.stabilityGuidanceText
                     };
                     for (int textId : metricTextIds) {
                         android.widget.TextView tv = activity.ui(textId);
@@ -179,6 +180,58 @@ public class MaterialUiScreenshotTest {
             } finally {
                 EnhancedRuntime.periodicRefreshPausedForTest = false;
             }
+            instrumentation.waitForIdleSync();
+            instrumentation.runOnMainSync(() -> {
+                PushDashboardTest.showExamples(activity);
+                activity.selectTab(R.id.nav_apps);
+                activity.ui(R.id.attentionFilterBtn).performClick();
+                activity.ui(R.id.pageApps).requestLayout();
+            });
+            instrumentation.waitForIdleSync();
+            SystemClock.sleep(150);
+            instrumentation.runOnMainSync(() -> {
+                int minTouchPx = Math.round(48f * activity.getResources().getDisplayMetrics().density);
+                int[] buttonIds = {
+                        R.id.chooseAppsBtn,
+                        R.id.scanFcmAppsBtn,
+                        R.id.showAllBtn,
+                        R.id.attentionFilterBtn
+                };
+                for (int btnId : buttonIds) {
+                    android.widget.TextView btn = activity.ui(btnId);
+                    android.graphics.Rect rect = new android.graphics.Rect();
+                    assertTrue("Apps tab button must be shown: " + btnId, btn.isShown() && btn.getWidth() > 0);
+                    assertTrue("Apps tab button must be visible on screen: " + btnId, btn.getGlobalVisibleRect(rect));
+                    assertEquals("Apps tab button must not clip horizontally: " + btnId, btn.getWidth(), rect.width());
+                    assertTrue("Apps tab button must meet 48dp touch height: " + btnId, btn.getHeight() >= minTouchPx);
+                    android.text.Layout layout = btn.getLayout();
+                    assertNotNull("Apps tab button layout must be measured: " + btnId, layout);
+                    for (int line = 0; line < layout.getLineCount(); line++) {
+                        assertEquals("Apps tab button must not ellipsize: " + btnId, 0, layout.getEllipsisCount(line));
+                    }
+                }
+                android.widget.TextView status = activity.ui(R.id.fcmAppsStatusText);
+                android.graphics.Rect statusRect = new android.graphics.Rect();
+                assertTrue("Apps status text must be visible", status.isShown() && status.getGlobalVisibleRect(statusRect));
+                assertEquals("Apps status text must not clip horizontally", status.getWidth(), statusRect.width());
+                android.text.Layout statusLayout = status.getLayout();
+                assertNotNull("Apps status text layout must be measured", statusLayout);
+                for (int line = 0; line < statusLayout.getLineCount(); line++) {
+                    assertEquals("Apps status text must not ellipsize", 0, statusLayout.getEllipsisCount(line));
+                }
+                androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+                android.graphics.Rect listRect = new android.graphics.Rect();
+                assertTrue("Apps list must retain usable height",
+                        recycler.isShown() && recycler.getHeight() > 0 && recycler.getGlobalVisibleRect(listRect));
+                assertTrue("Apps list must display at least one visible row", recycler.getChildCount() > 0);
+                android.view.View firstRow = recycler.getChildAt(0);
+                android.graphics.Rect rowRect = new android.graphics.Rect();
+                assertTrue("First app row must be visible on screen",
+                        firstRow.isShown() && firstRow.getGlobalVisibleRect(rowRect) && rowRect.height() > 0);
+                activity.ui(R.id.attentionFilterBtn).performClick();
+                DiagnosticPreferences.selected(context, java.util.Collections.emptySet());
+                activity.renderApps();
+            });
             instrumentation.waitForIdleSync();
             instrumentation.runOnMainSync(() -> {
                 activity.selectTab(R.id.nav_settings);
