@@ -1,5 +1,11 @@
 package com.vigil.app;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Map;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -383,5 +389,102 @@ public class GmsConnectionStateTest {
         assertNull(GmsConnectionState.classifyDisconnectReason("CUSTOM_UNMAPPED_REASON"));
         assertNull(GmsConnectionState.classifyDisconnectReason(""));
         assertNull(GmsConnectionState.classifyDisconnectReason(null));
+    }
+
+    @Test public void extractsRecentUnacknowledgedBroadcastAgesAndClearsOnSubsequentSuccessOrStaleAge() {
+        ZoneId utc = ZoneId.of("UTC");
+        long nowWall = Instant.parse("2026-12-10T01:15:00.000Z").toEpochMilli();
+        String dump = HEADER + LIVE
+                // > 2 hours old: must be ignored even though no subsequent success appeared.
+                + "    12-09 23:00:00.000 net=17: No response to broadcast from com.example.hoursold (id=0:0 time=1ms priority=HIGH)\n"
+                // 3m ago, then recovered 1m ago -> cleared.
+                + "    12-10 01:12:00.000 net=17: No response to broadcast from com.facebook.aura (id=0:1 time=1ms priority=HIGH)\n"
+                // 6m ago, then another failure 2m ago -> retains latest age (2m = 120_000ms).
+                + "    12-10 01:09:00.000 net=17: No response to broadcast from com.binance.dev (id=0:2 time=1ms priority=HIGH)\n"
+                + "    12-10 01:13:00.000 net=17: No response to broadcast from com.binance.dev (id=0:3 time=2ms priority=HIGH)\n"
+                + "    12-10 01:14:00.000 net=17: Successful broadcast to com.facebook.aura (id=0:4 time=4ms priority=HIGH)\n"
+                // Future skew > 60s tolerance -> ignored.
+                + "    12-10 01:20:00.000 net=17: No response to broadcast from com.example.future (id=0:5 time=1ms priority=HIGH)\n";
+        GmsConnectionState.QueryResult res = GmsConnectionState.parseDetailed(dump, 0, nowWall, utc);
+        assertEquals(EnhancedStatus.Result.CONNECTED, res.result());
+        assertEquals(Collections.singleton("com.binance.dev"), res.unacknowledgedBroadcastPackages());
+        assertEquals(Long.valueOf(120_000L), res.unacknowledgedBroadcastAgesMs().get("com.binance.dev"));
+        assertFalse(res.unacknowledgedBroadcastPackages().contains("com.example.hoursold"));
+        assertFalse(res.unacknowledgedBroadcastPackages().contains("com.example.future"));
+    }
+
+    @Test public void handlesYearRolloverStoppedClearAndRepeatedReadWithoutExtendingEventExpiry() {
+        ZoneId utc = ZoneId.of("UTC");
+        long nowWall = Instant.parse("2027-01-01T00:00:10.000Z").toEpochMilli();
+        String dump = HEADER + LIVE
+                + "    12-31 23:59:55.000 net=17: No response to broadcast from com.example.stopped (id=0:1 time=2ms priority=HIGH)\n"
+                + "    12-31 23:59:58.000 net=17: No response to broadcast from com.example.recovering (id=0:2 time=2ms priority=HIGH)\n"
+                + "    12-31 23:59:59.000 net=17: Successful broadcast to com.example.stuck (id=0:3 time=8ms priority=HIGH)\n"
+                + "    01-01 00:00:01.000 net=17: Failed to broadcast to stopped app com.example.stopped (id=0:4 time=3ms priority=NORMAL)\n"
+                + "    01-01 00:00:02.000 net=17: Successful broadcast to com.example.recovering (id=0:5 time=9ms priority=HIGH)\n"
+                + "    12-31 23:50:30.000 net=17: No response to broadcast from com.example.aged (id=0:6 time=1ms priority=HIGH)\n"
+                + "    01-01 00:00:03.000 net=17: No response to broadcast from com.example.stuck (id=0:7 time=1ms priority=HIGH)\n";
+        GmsConnectionState.QueryResult res = GmsConnectionState.parseDetailed(dump, 0, nowWall, utc);
+        assertEquals(EnhancedStatus.Result.CONNECTED, res.result());
+        assertEquals(new HashSet<>(Arrays.asList("com.example.stuck", "com.example.aged")),
+                res.unacknowledgedBroadcastPackages());
+        assertEquals(Long.valueOf(7_000L), res.unacknowledgedBroadcastAgesMs().get("com.example.stuck"));
+        assertEquals(Long.valueOf(580_000L), res.unacknowledgedBroadcastAgesMs().get("com.example.aged"));
+
+        // Re-reading the exact same log 5 seconds later must keep the original monotonic deadline even
+        // when the event is only 7 seconds old (far from the 10-minute ceiling), and re-reading after
+        // expiry must keep it hidden rather than reviving a fresh 30s window.
+        EnhancedStatus status = new EnhancedStatus();
+        status.access(EnhancedStatus.Access.READY);
+        assertTrue(status.finish(status.begin(), res.result(), res.stability(),
+                res.unacknowledgedBroadcasts(), nowWall, 10_000L));
+        assertEquals(Long.valueOf(30_000L), status.access(EnhancedStatus.Access.READY)
+                .unacknowledgedBroadcastExpiryElapsed("com.example.aged", 10_000L));
+        assertEquals(Long.valueOf(40_000L), status.access(EnhancedStatus.Access.READY)
+                .unacknowledgedBroadcastExpiryElapsed("com.example.stuck", 10_000L));
+
+        GmsConnectionState.QueryResult secondRead = GmsConnectionState.parseDetailed(
+                dump, 0, nowWall + 5_000L, utc);
+        assertTrue(status.finish(status.begin(), secondRead.result(), secondRead.stability(),
+                secondRead.unacknowledgedBroadcasts(), nowWall + 5_000L, 15_000L));
+        assertEquals(Long.valueOf(30_000L), status.access(EnhancedStatus.Access.READY)
+                .unacknowledgedBroadcastExpiryElapsed("com.example.aged", 15_000L));
+        assertEquals(Long.valueOf(40_000L), status.access(EnhancedStatus.Access.READY)
+                .unacknowledgedBroadcastExpiryElapsed("com.example.stuck", 15_000L));
+
+        // After 40_000ms has elapsed, re-reading the exact same dump must NOT revive com.example.stuck.
+        GmsConnectionState.QueryResult postExpiryRead = GmsConnectionState.parseDetailed(
+                dump, 0, nowWall + 35_000L, utc);
+        assertTrue(status.finish(status.begin(), postExpiryRead.result(), postExpiryRead.stability(),
+                postExpiryRead.unacknowledgedBroadcasts(), nowWall + 35_000L, 45_000L));
+        assertNull(status.access(EnhancedStatus.Access.READY)
+                .unacknowledgedBroadcastExpiryElapsed("com.example.stuck", 45_000L));
+        assertTrue(status.access(EnhancedStatus.Access.READY)
+                .currentUnacknowledgedBroadcastPackages(45_000L).isEmpty());
+
+        // Once the event crosses the 10-minute age ceiling, re-reading the same dump drops it completely.
+        GmsConnectionState.QueryResult expiredRead = GmsConnectionState.parseDetailed(
+                dump, 0, nowWall + 25_000L, utc);
+        assertFalse(expiredRead.unacknowledgedBroadcastPackages().contains("com.example.aged"));
+        assertTrue(expiredRead.unacknowledgedBroadcastPackages().contains("com.example.stuck"));
+    }
+
+    @Test public void isolatesBroadcastEventsByUserSuffixAndRejectsMalformedPackageTokens() {
+        ZoneId utc = ZoneId.of("UTC");
+        long nowWall = Instant.parse("2026-12-10T01:02:00.000Z").toEpochMilli();
+        String dump = HEADER + LIVE
+                + "    12-10 01:00:00.000 net=17: No response to broadcast from com.example.u0:0 (id=0:1 time=1ms priority=HIGH)\n"
+                + "    12-10 01:00:01.000 net=17: No response to broadcast from com.example.u10:10 (id=0:2 time=1ms priority=HIGH)\n"
+                + "    12-10 01:00:02.000 net=17: No response to broadcast from bad_single_segment (id=0:3 time=1ms priority=HIGH)\n"
+                + "    12-10 01:00:03.000 net=17: No response to broadcast from com.example..double (id=0:4 time=1ms priority=HIGH)\n"
+                + "    Apps supporting client queue:\n"
+                + "    12-10 01:00:04.000 net=17: No response to broadcast from com.example.afterqueue (id=0:5 time=1ms priority=HIGH)\n"
+                + "    ================== Enhanced GcmService Diagnostics ==================\n"
+                + "    12-10 01:00:05.000 net=17: No response to broadcast from com.example.afterdiag (id=0:6 time=1ms priority=HIGH)\n";
+        GmsConnectionState.QueryResult res = GmsConnectionState.parseDetailed(dump, 0, nowWall, utc);
+        assertEquals(EnhancedStatus.Result.CONNECTED, res.result());
+        assertEquals(Collections.singleton("com.example.u0"), res.unacknowledgedBroadcastPackages());
+        Map<String, Long> ages = res.unacknowledgedBroadcastAgesMs();
+        assertEquals(Long.valueOf(120_000L), ages.get("com.example.u0"));
     }
 }

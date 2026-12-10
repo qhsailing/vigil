@@ -3804,4 +3804,468 @@ public class PushDashboardTest {
    a.renderApps();
   } catch(Exception e) { throw new AssertionError(e); }
  }
+
+ @Test public void appDetailsSheetRendersHyperOsRuntimeEvidenceScenariosAndClearsImmediatelyOnRevocation() {
+  Boolean originalHyperOs = GmsFreezeGuard.hyperOsOverrideForTest;
+  PushRuntime.PolicySnapshot originalPolicy = PushRuntime.policySnapshot;
+  java.util.function.BooleanSupplier originalAccessChecker = activity.envAccessChecker;
+  MainActivity.AppLauncher originalLauncher = activity.appLauncher;
+  final String pkg = "com.example.evidence.app";
+  final int uid = 10320;
+  FcmAppScanner.AppEntry fcmEntry = new FcmAppScanner.AppEntry(pkg, "Evidence App", true);
+  java.util.concurrent.atomic.AtomicInteger queryCount = new java.util.concurrent.atomic.AtomicInteger();
+  try {
+   // Move to Apps tab so Connection tab's 5s periodic refresh is inactive while counting queries.
+   in.runOnMainSync(() -> ((BottomNavigationView) activity.ui(R.id.bottomNav)).setSelectedItemId(R.id.nav_apps));
+   in.waitForIdleSync();
+
+   // Default non-HyperOS / unauthorized: evidence card stays GONE.
+   in.runOnMainSync(() -> {
+    GmsFreezeGuard.hyperOsOverrideForTest = false;
+    activity.envAccessChecker = () -> false;
+    AppDiagnostics row = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+            Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+    activity.showApp(row);
+    View root = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    assertEquals(View.GONE, root.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    activity.activeAppSheet.dismiss();
+   });
+
+   // Configure HyperOS + authorized + frozen UID 10320 + unacknowledged FCM broadcast for pkg.
+   EnhancedRuntime.periodicRefreshPausedForTest = true;
+   EnhancedRuntime.accessReadyForTest = true;
+   EnhancedRuntime.queryRunnerForTest = () -> {
+    queryCount.incrementAndGet();
+    return new GmsConnectionState.QueryResult(
+            EnhancedStatus.Result.CONNECTED,
+            GmsConnectionState.Stability.NONE,
+            Collections.singleton(pkg));
+   };
+   int seq1 = EnhancedRuntime.request(c, true);
+   waitForExplicitEnhancedCompletion(seq1);
+   int queriesAfterSeed = queryCount.get();
+
+   long nowElapsed = android.os.SystemClock.elapsedRealtime();
+   long currentGen = SystemPushDiagnostics.currentGeneration();
+   SystemPushPolicy frozenSysPolicy = SystemPushPolicy.evaluate(
+           Boolean.TRUE,
+           Boolean.TRUE,
+           Boolean.TRUE,
+           new GreezerParser.Report(1, 10_000L, false, Collections.singleton(uid)),
+           null);
+   PushRuntime.PolicySnapshot expiredFreezeSnapshot = new PushRuntime.PolicySnapshot(
+           new PushRuntime.AppPolicy(pkg, null),
+           frozenSysPolicy,
+           originalPolicy.revision() + 1,
+           Math.max(1L, nowElapsed - SystemPushDiagnostics.GREEZER_CACHE_TTL_MS - 500L),
+           currentGen);
+   PushRuntime.PolicySnapshot wrongGenFreezeSnapshot = new PushRuntime.PolicySnapshot(
+           new PushRuntime.AppPolicy(pkg, null),
+           frozenSysPolicy,
+           originalPolicy.revision() + 2,
+           nowElapsed,
+           currentGen + 1);
+   PushRuntime.PolicySnapshot listedFrozenSnapshot = new PushRuntime.PolicySnapshot(
+           new PushRuntime.AppPolicy(pkg, null),
+           frozenSysPolicy,
+           originalPolicy.revision() + 3,
+           nowElapsed,
+           currentGen);
+
+   // Stale (>10s) or generation-mismatched freeze snapshot must never display as currently frozen.
+   in.runOnMainSync(() -> {
+    GmsFreezeGuard.hyperOsOverrideForTest = true;
+    activity.envAccessChecker = () -> true;
+    AppDiagnostics listedFrozen = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+            Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
+    PushRuntime.policySnapshot = expiredFreezeSnapshot;
+    activity.showApp(listedFrozen);
+    assertEquals(View.GONE, activity.activeAppSheet.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    activity.activeAppSheet.dismiss();
+
+    PushRuntime.policySnapshot = wrongGenFreezeSnapshot;
+    activity.showApp(listedFrozen);
+    assertEquals(View.GONE, activity.activeAppSheet.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    activity.activeAppSheet.dismiss();
+   });
+
+   // Scenario A: unlaunchable app hides the Open app button; launchable app shows it,
+   // and launch failures (ActivityNotFoundException / SecurityException) show visible feedback inside the sheet.
+   in.runOnMainSync(() -> {
+    PushRuntime.policySnapshot = listedFrozenSnapshot;
+    AppDiagnostics listedFrozen = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+            Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
+    assertFalse(listedFrozen.needsAttention());
+    activity.appLauncher = new MainActivity.AppLauncher() {
+     @Override public boolean canLaunch(Context ctx, String p) { return false; }
+     @Override public boolean launch(Context ctx, String p) { return false; }
+    };
+    activity.showApp(listedFrozen);
+    View root = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    assertEquals(View.VISIBLE, root.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    assertEquals(c.getString(R.string.detail_evidence_listed_frozen_title),
+            ((TextView) root.findViewById(R.id.detailRuntimeEvidenceTitle)).getText().toString());
+    assertEquals(c.getString(R.string.detail_evidence_listed_frozen_body),
+            ((TextView) root.findViewById(R.id.detailRuntimeEvidenceBody)).getText().toString());
+    assertEquals(View.GONE, root.findViewById(R.id.detailRuntimeEvidenceActionBtn).getVisibility());
+    activity.activeAppSheet.dismiss();
+
+    // Launchable app whose startActivity throws ActivityNotFoundException then SecurityException:
+    // HyperOsSettings.openTargetApplication catches both and the sheet shows visible feedback inside its window.
+   });
+   RuntimeException[] launchFailures = {
+           new ActivityNotFoundException("missing"),
+           new SecurityException("denied")
+   };
+   for (RuntimeException failure : launchFailures) {
+    in.runOnMainSync(() -> {
+     Context throwingCtx = new ContextWrapper(c) {
+      @Override public void startActivity(Intent intent) { throw failure; }
+     };
+     activity.appLauncher = new MainActivity.AppLauncher() {
+      @Override public boolean canLaunch(Context ctx, String p) {
+       return HyperOsSettings.createLaunchApplicationIntent(c, c.getPackageName()) != null;
+      }
+      @Override public boolean launch(Context ctx, String p) {
+       return HyperOsSettings.openTargetApplication(throwingCtx, c.getPackageName());
+      }
+     };
+     AppDiagnostics listedFrozen = new AppDiagnostics(
+             fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+             Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
+     activity.showApp(listedFrozen);
+     View sheetRoot = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+     View openBtn = sheetRoot.findViewById(R.id.detailRuntimeEvidenceActionBtn);
+     assertEquals(View.VISIBLE, openBtn.getVisibility());
+     openBtn.performClick();
+    });
+    waitUntilCondition(() -> {
+     if (activity.activeAppSheet == null || activity.activeAppSheet.getWindow() == null) return false;
+     View sheetDecor = activity.activeAppSheet.getWindow().getDecorView();
+     TextView snackText = sheetDecor.findViewById(com.google.android.material.R.id.snackbar_text);
+     return snackText != null
+             && snackText.isShown()
+             && c.getString(R.string.detail_evidence_open_app_failed).equals(snackText.getText().toString());
+    }, 3000L);
+    in.runOnMainSync(() -> activity.activeAppSheet.dismiss());
+   }
+
+   // Opening app details or refreshing apps must not trigger extra GMS dumpsys reads.
+   in.runOnMainSync(() -> {
+    activity.ui(R.id.scanFcmAppsBtn).performClick();
+   });
+   awaitApps(activity);
+   in.waitForIdleSync();
+   assertEquals("App details and app scan must not add extra GMS dumpsys reads",
+           queriesAfterSeed, queryCount.get());
+
+   // Policy list becoming unknown (whitelist == null) hides Scenario A and its button immediately via stateListener
+   // without waiting for a full app rescan.
+   in.runOnMainSync(() -> {
+    activity.appLauncher = new MainActivity.AppLauncher() {
+     @Override public boolean canLaunch(Context ctx, String p) { return true; }
+     @Override public boolean launch(Context ctx, String p) { return false; }
+    };
+    long freshNow = android.os.SystemClock.elapsedRealtime();
+    PushRuntime.PolicySnapshot freshListed = new PushRuntime.PolicySnapshot(
+            new PushRuntime.AppPolicy(pkg, null),
+            frozenSysPolicy,
+            listedFrozenSnapshot.revision() + 1,
+            freshNow,
+            SystemPushDiagnostics.currentGeneration());
+    PushRuntime.policySnapshot = freshListed;
+    AppDiagnostics listedFrozen = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+            Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
+    activity.showApp(listedFrozen);
+    View root = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    assertEquals(View.VISIBLE, root.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    assertEquals(View.VISIBLE, root.findViewById(R.id.detailRuntimeEvidenceActionBtn).getVisibility());
+
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+            new PushRuntime.AppPolicy(null, null),
+            frozenSysPolicy,
+            freshListed.revision() + 1,
+            freshNow,
+            SystemPushDiagnostics.currentGeneration());
+    PushRuntime.signal();
+   });
+   waitUntilCondition(() -> activity.activeAppSheet != null
+           && activity.activeAppSheet.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility() == View.GONE, 3000L);
+   in.runOnMainSync(() -> {
+    View root = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    assertEquals(View.GONE, root.findViewById(R.id.detailRuntimeEvidenceActionBtn).getVisibility());
+    assertEquals(c.getString(R.string.list_label, c.getString(R.string.unknown_state)),
+            ((TextView) root.findViewById(R.id.detailList)).getText().toString());
+    activity.activeAppSheet.dismiss();
+
+    // Opening from a stale adapter-bound row reference when rows holds a newer instance for the
+    // same package and the live policy whitelist has turned null must still resolve Unknown and hide Scenario A.
+    AppDiagnostics scannedNewRow = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+            Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
+    AppDiagnostics staleBoundRow = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+            Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
+    try {
+     Field rowsField = MainActivity.class.getDeclaredField("rows");
+     rowsField.setAccessible(true);
+     rowsField.set(activity, new ArrayList<>(Collections.singletonList(scannedNewRow)));
+    } catch (ReflectiveOperationException e) {
+     throw new AssertionError(e);
+    }
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+            new PushRuntime.AppPolicy(null, null),
+            frozenSysPolicy,
+            listedFrozenSnapshot.revision() + 2,
+            android.os.SystemClock.elapsedRealtime(),
+            SystemPushDiagnostics.currentGeneration());
+    activity.showApp(staleBoundRow);
+    View staleOpenRoot = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    assertEquals(View.GONE, staleOpenRoot.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    assertEquals(View.GONE, staleOpenRoot.findViewById(R.id.detailRuntimeEvidenceActionBtn).getVisibility());
+    assertEquals(c.getString(R.string.list_label, c.getString(R.string.unknown_state)),
+            ((TextView) staleOpenRoot.findViewById(R.id.detailList)).getText().toString());
+    activity.activeAppSheet.dismiss();
+   });
+
+   // Staying on the sheet automatically hides an expiring freeze snapshot on its monotonic deadline without new dumpsys.
+   in.runOnMainSync(() -> {
+    long soonExpireMeasured = android.os.SystemClock.elapsedRealtime()
+            - (SystemPushDiagnostics.GREEZER_CACHE_TTL_MS - 180L);
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+            new PushRuntime.AppPolicy(pkg, null),
+            frozenSysPolicy,
+            listedFrozenSnapshot.revision() + 3,
+            soonExpireMeasured,
+            SystemPushDiagnostics.currentGeneration());
+    AppDiagnostics listedFrozen = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+            Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
+    activity.showApp(listedFrozen);
+    assertEquals(View.VISIBLE, activity.activeAppSheet.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+   });
+   waitUntilCondition(() -> activity.activeAppSheet != null
+           && activity.activeAppSheet.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility() == View.GONE, 3000L);
+   in.runOnMainSync(() -> {
+    View root = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    assertEquals("", ((TextView) root.findViewById(R.id.detailRuntimeEvidenceTitle)).getText().toString());
+    assertEquals("", ((TextView) root.findViewById(R.id.detailRuntimeEvidenceBody)).getText().toString());
+    activity.activeAppSheet.dismiss();
+   });
+
+   // Scenario B1 (unlisted + frozen + unacked), then revocation via GuardApplication AppOps callback clears automatically.
+   in.runOnMainSync(() -> {
+    long freshNow = android.os.SystemClock.elapsedRealtime();
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+            new PushRuntime.AppPolicy("", null),
+            frozenSysPolicy,
+            listedFrozenSnapshot.revision() + 4,
+            freshNow,
+            SystemPushDiagnostics.currentGeneration());
+    AppDiagnostics unlisted = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+            Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+    activity.showApp(unlisted);
+    View root = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    assertEquals(View.VISIBLE, root.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    assertEquals(c.getString(R.string.detail_evidence_unlisted_both_title),
+            ((TextView) root.findViewById(R.id.detailRuntimeEvidenceTitle)).getText().toString());
+    assertEquals(c.getString(R.string.detail_evidence_unlisted_both_body),
+            ((TextView) root.findViewById(R.id.detailRuntimeEvidenceBody)).getText().toString());
+    assertEquals(View.GONE, root.findViewById(R.id.detailRuntimeEvidenceActionBtn).getVisibility());
+
+    // Simulate real AppOps revocation path via GuardApplication.onUsageAccessModeChanged.
+    EnhancedRuntime.accessReadyForTest = false;
+    activity.envAccessChecker = () -> false;
+    GuardApplication.onUsageAccessModeChanged(c);
+   });
+   waitUntilCondition(() -> activity.activeAppSheet != null
+           && activity.activeAppSheet.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility() == View.GONE, 3000L);
+   in.runOnMainSync(() -> {
+    View root = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    assertEquals("", ((TextView) root.findViewById(R.id.detailRuntimeEvidenceTitle)).getText().toString());
+    assertEquals("", ((TextView) root.findViewById(R.id.detailRuntimeEvidenceBody)).getText().toString());
+    activity.activeAppSheet.dismiss();
+   });
+
+   // Re-grant and verify B3 (unacked only) + automatic clear after subsequent successful broadcast
+   // + frozen-only unlisted app (e.g., Gmail) stays hidden + force-stopped stays hidden + watch toggle before appsLoaded.
+   EnhancedRuntime.accessReadyForTest = true;
+   int seq2 = EnhancedRuntime.request(c, true);
+   waitForExplicitEnhancedCompletion(seq2);
+
+   in.runOnMainSync(() -> {
+    activity.envAccessChecker = () -> true;
+    SystemPushPolicy unfrozenSysPolicy = SystemPushPolicy.evaluate(
+            Boolean.TRUE, Boolean.TRUE, Boolean.TRUE,
+            new GreezerParser.Report(0, null, false, Collections.emptySet()), null);
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+            new PushRuntime.AppPolicy("", null),
+            unfrozenSysPolicy,
+            listedFrozenSnapshot.revision() + 5,
+            android.os.SystemClock.elapsedRealtime(),
+            SystemPushDiagnostics.currentGeneration());
+    AppDiagnostics unlisted = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+            Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+    activity.showApp(unlisted);
+    View b3Root = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    assertEquals(View.VISIBLE, b3Root.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    assertEquals(c.getString(R.string.detail_evidence_unlisted_unacked_title),
+            ((TextView) b3Root.findViewById(R.id.detailRuntimeEvidenceTitle)).getText().toString());
+    assertEquals(c.getString(R.string.detail_evidence_unlisted_unacked_body),
+            ((TextView) b3Root.findViewById(R.id.detailRuntimeEvidenceBody)).getText().toString());
+   });
+
+   // Subsequent successful broadcast clears B3 automatically via PushRuntime.signal().
+   EnhancedRuntime.queryRunnerForTest = () -> new GmsConnectionState.QueryResult(
+           EnhancedStatus.Result.CONNECTED,
+           GmsConnectionState.Stability.NONE,
+           Collections.emptySet());
+   int seq3 = EnhancedRuntime.request(c, true);
+   waitForExplicitEnhancedCompletion(seq3);
+   waitUntilCondition(() -> activity.activeAppSheet != null
+           && activity.activeAppSheet.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility() == View.GONE, 3000L);
+
+   in.runOnMainSync(() -> {
+    activity.activeAppSheet.dismiss();
+
+    // Unlisted app that is merely frozen with no unacknowledged FCM broadcast (e.g., Gmail) stays hidden.
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+            new PushRuntime.AppPolicy("", null),
+            frozenSysPolicy,
+            listedFrozenSnapshot.revision() + 6,
+            android.os.SystemClock.elapsedRealtime(),
+            SystemPushDiagnostics.currentGeneration());
+    AppDiagnostics unlistedFrozenOnly = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+            Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+    activity.showApp(unlistedFrozenOnly);
+    assertEquals(View.GONE, activity.activeAppSheet.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    activity.activeAppSheet.dismiss();
+
+    // Force-stopped app suppresses runtime evidence card even if listed and frozen.
+    AppDiagnostics stoppedRow = new AppDiagnostics(
+            fcmEntry, uid, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+            Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, false);
+    activity.showApp(stoppedRow);
+    assertEquals(View.GONE, activity.activeAppSheet.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    activity.activeAppSheet.dismiss();
+
+    // Toggling Watch before initial app scan finishes still rebinds detailWatchBtn cleanly.
+    try {
+     Field loadedField = MainActivity.class.getDeclaredField("appsLoaded");
+     loadedField.setAccessible(true);
+     loadedField.setBoolean(activity, false);
+     Field rowsField = MainActivity.class.getDeclaredField("rows");
+     rowsField.setAccessible(true);
+     rowsField.set(activity, Collections.emptyList());
+    } catch (ReflectiveOperationException e) {
+     throw new AssertionError(e);
+    }
+    activity.showApp(unlistedFrozenOnly);
+    Button watchBtn = activity.activeAppSheet.findViewById(R.id.detailWatchBtn);
+    assertEquals(c.getString(R.string.watch_this_app), watchBtn.getText().toString());
+    watchBtn.performClick();
+    assertEquals(c.getString(R.string.unwatch_this_app), watchBtn.getText().toString());
+    assertTrue(DiagnosticPreferences.selected(c).contains(pkg));
+    activity.activeAppSheet.dismiss();
+   });
+  } finally {
+   in.runOnMainSync(() -> {
+    if (activity.activeAppSheet != null && activity.activeAppSheet.isShowing()) {
+     activity.activeAppSheet.dismiss();
+    }
+    GmsFreezeGuard.hyperOsOverrideForTest = originalHyperOs;
+    PushRuntime.policySnapshot = originalPolicy;
+    activity.envAccessChecker = originalAccessChecker;
+    activity.appLauncher = originalLauncher;
+    EnhancedRuntime.resetForTest();
+   });
+  }
+ }
+
+ private void waitForExplicitEnhancedCompletion(int targetSeq) {
+  long deadline = android.os.SystemClock.elapsedRealtime() + 5000L;
+  while (android.os.SystemClock.elapsedRealtime() < deadline) {
+   if (EnhancedRuntime.explicitCompletion().sequence() >= targetSeq) {
+    in.waitForIdleSync();
+    return;
+   }
+   android.os.SystemClock.sleep(20);
+  }
+  fail("Timed out waiting for EnhancedRuntime explicit completion >= " + targetSeq
+          + " (actual=" + EnhancedRuntime.explicitCompletion().sequence() + ")");
+ }
+
+ private void waitUntilCondition(java.util.function.BooleanSupplier condition, long timeoutMs) {
+  long deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs;
+  while (android.os.SystemClock.elapsedRealtime() < deadline) {
+   boolean[] matched = { false };
+   in.runOnMainSync(() -> matched[0] = condition.getAsBoolean());
+   if (matched[0]) return;
+   android.os.SystemClock.sleep(25);
+  }
+  fail("Condition not satisfied within " + timeoutMs + "ms");
+ }
+
+ @Test public void appDetailsRuntimeEvidenceCardDoesNotClipOrEllipsizeAcrossLocalesOnCompactLargeFontScreen() {
+  Locale[] locales = { Locale.US, Locale.SIMPLIFIED_CHINESE, Locale.TRADITIONAL_CHINESE };
+  int[][] scenarios = {
+          { R.string.detail_evidence_listed_frozen_title, R.string.detail_evidence_listed_frozen_body, View.VISIBLE },
+          { R.string.detail_evidence_unlisted_both_title, R.string.detail_evidence_unlisted_both_body, View.GONE },
+          { R.string.detail_evidence_unlisted_unacked_title, R.string.detail_evidence_unlisted_unacked_body, View.GONE }
+  };
+  for (Locale locale : locales) {
+   android.content.res.Configuration config = new android.content.res.Configuration(c.getResources().getConfiguration());
+   config.setLocale(locale);
+   config.screenWidthDp = 320;
+   config.smallestScreenWidthDp = 320;
+   config.fontScale = 1.3f;
+   Context compact = c.createConfigurationContext(config);
+   compact.setTheme(R.style.AppTheme);
+   int widthPx = Math.round(320 * compact.getResources().getDisplayMetrics().density);
+
+   View root = android.view.LayoutInflater.from(compact).inflate(R.layout.bottom_sheet_app_details, null);
+   View card = root.findViewById(R.id.detailRuntimeEvidenceCard);
+   TextView title = root.findViewById(R.id.detailRuntimeEvidenceTitle);
+   TextView body = root.findViewById(R.id.detailRuntimeEvidenceBody);
+   Button actionBtn = root.findViewById(R.id.detailRuntimeEvidenceActionBtn);
+   TextView policyHint = root.findViewById(R.id.detailDozeHint);
+
+   for (int[] scenario : scenarios) {
+    card.setVisibility(View.VISIBLE);
+    title.setText(scenario[0]);
+    body.setText(scenario[1]);
+    actionBtn.setVisibility(scenario[2]);
+    root.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+    root.layout(0, 0, widthPx, root.getMeasuredHeight());
+
+    assertTrue("Card width overflow for " + locale, card.getMeasuredWidth() <= widthPx);
+    assertNoEllipsisCompact(locale, title);
+    assertNoEllipsisCompact(locale, body);
+    assertNoEllipsisCompact(locale, policyHint);
+    if (scenario[2] == View.VISIBLE) {
+     assertNoEllipsisCompact(locale, actionBtn);
+    }
+   }
+  }
+ }
+
+ private static void assertNoEllipsisCompact(Locale locale, TextView view) {
+  assertNotNull("Expected measured layout for " + locale, view.getLayout());
+  assertTrue("Expected non-empty text for " + locale, view.getText().length() > 0);
+  int lines = view.getLayout().getLineCount();
+  assertTrue("Expected at least one line for " + locale, lines > 0);
+  for (int i = 0; i < lines; i++) {
+   assertEquals("Unexpected ellipsis in " + locale + " line " + i + ": " + view.getText(),
+           0, view.getLayout().getEllipsisCount(i));
+  }
+ }
 }

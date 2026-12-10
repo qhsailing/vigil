@@ -2,12 +2,15 @@ package com.vigil.app;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -392,5 +395,192 @@ public class GreezerParserTest {
         assertFalse(SystemPushDiagnostics.isClockAndZoneConsistent(
                 0L, Long.MIN_VALUE, shanghai,
                 1_000L, Long.MAX_VALUE, shanghai));
+    }
+
+    @Test
+    public void extractsCurrentlyFrozenUidsFromFrozenProcessesHeaderAndRegularFzThawHistory() throws IOException {
+        long now = Instant.parse("2026-12-10T04:00:00Z").toEpochMilli();
+        String dump = "Settings:\n"
+                + "  enable=true (persist.sys.powmillet.enable)\n"
+                + "Frozen processes:[15303, 14810, 5100, 6200, 7300]\n"
+                + "Greezer History :\n"
+                + "  2026-12-08T10:00:00.000000 - FZ uid = 10320 pid = [ 15303 14810 ]  reason : screen_off caller : 1 resCtrl:SENSOR|NET_SOCKET\n"
+                + "  2026-12-10T02:00:00.000000 - FZ uid = 10329 pid = [5100, 5142] reason : screen_off caller : 1\n"
+                + "  2026-12-10T02:05:00.000000 - FZ uid = 10352 pid = 6200 reason : from system caller : 1\n"
+                + "  2026-12-10T02:10:00.000000 - FZ uid = 10098 pid = [ 7300 ] reason : tobg caller : 1\n"
+                + "  2026-12-10T02:15:00.000000 - THAW uid = 10098 pid = [ 7300 ] reason : activity_start caller : 1\n"
+                + "  2026-12-10T02:20:00.000000 - FZ uid = 10423 pid = [ 8888 ] reason : tobg caller : 1\n";
+
+        GreezerParser.Report report = GreezerParser.parse(new StringReader(dump), 10128, now, UTC);
+        assertNotNull(report);
+        assertEquals(0, report.freezeCount());
+        assertEquals(new HashSet<>(Arrays.asList(10320, 10329, 10352)), report.currentlyFrozenUids());
+        assertTrue(report.isUidCurrentlyFrozen(10320));
+        assertTrue(report.isUidCurrentlyFrozen(10329));
+        assertTrue(report.isUidCurrentlyFrozen(10352));
+        assertFalse(report.isUidCurrentlyFrozen(10098));
+        assertFalse(report.isUidCurrentlyFrozen(10423));
+        assertFalse(report.isUidCurrentlyFrozen(-1));
+    }
+
+    @Test
+    public void tracksClosedLmFreezeVictimsWhileIgnoringUnclosedTransientLaunchModeWindow() throws IOException {
+        long now = Instant.parse("2026-12-10T04:00:00Z").toEpochMilli();
+        String dump = "Settings:\n"
+                + "  enable=true\n"
+                + "Frozen processes:[27618, 28034, 30001, 31001]\n"
+                + "Greezer History :\n"
+                + "  2026-12-10T03:00:00.000000 - FZ uid = 10183 pid = [ 27618 28034 ] reason : tobg caller : 1\n"
+                + "  2026-12-10T03:01:00.000000 - THAW uid = 10183 pid = [ 27618 28034 ] reason : binder caller : 1000\n"
+                + "  2026-12-10T03:02:00.000000 - FZ uid = 10329 pid = [ 30001 ] reason : tobg caller : 1\n"
+                + "  2026-12-10T03:03:00.000000 - THAW uid = 10329 pid = [ 30001 ] reason : broadcast caller : 1000\n"
+                + "  2026-12-10T03:04:00.000000 - FZ uid = 10457 pid = [ 31001 ] reason : screen_off caller : 1\n"
+                + "  2026-12-10T03:05:00.000000 - LM FZ [10494] uid = [ 10183 10329 ]\n"
+                + "  2026-12-10T03:05:03.000000 - LM timeout THAW uid = [ 10329 ]\n"
+                + "  2026-12-10T03:59:59.000000 - LM FZ [10494] uid = [ 10329 10457 ]\n";
+
+        GreezerParser.Report report = GreezerParser.parse(new StringReader(dump), 10128, now, UTC);
+        assertNotNull(report);
+        assertEquals(new HashSet<>(Arrays.asList(10183, 10457)), report.currentlyFrozenUids());
+        assertTrue(report.isUidCurrentlyFrozen(10183));
+        assertTrue(report.isUidCurrentlyFrozen(10457));
+        assertFalse(report.isUidCurrentlyFrozen(10329));
+    }
+
+    @Test
+    public void clearsPidOwnershipOnDiedUidAndHandlesPidReuseAcrossUidsAndPartialMultiProcessThaw() throws IOException {
+        long now = Instant.parse("2026-12-10T04:00:00Z").toEpochMilli();
+        String dump = "Settings:\n"
+                + "  enable=true\n"
+                + "Frozen processes:[16454, 22001, 33001, 33002]\n"
+                + "Greezer History :\n"
+                + "  2026-12-10T01:00:00.000000 - FZ uid = 10274 pid = [ 16454 ] reason : tobg caller : 1\n"
+                + "  2026-12-10T01:10:00.000000 - Died uid = 10274\n"
+                + "  2026-12-10T01:20:00.000000 - FZ uid = 10400 pid = [ 22001 ] reason : tobg caller : 1\n"
+                + "  2026-12-10T01:30:00.000000 - FZ uid = 10401 pid = [ 22001 ] reason : new process caller : 1\n"
+                + "  2026-12-10T01:40:00.000000 - FZ uid = 10500 pid = [ 33001 33002 ] reason : tobg caller : 1\n"
+                + "  2026-12-10T01:45:00.000000 - THAW uid = 10500 pid = [ 33001 ] reason : binder caller : 1000\n";
+
+        GreezerParser.Report report = GreezerParser.parse(new StringReader(dump), 10128, now, UTC);
+        assertNotNull(report);
+        assertEquals(new HashSet<>(Arrays.asList(10401, 10500)), report.currentlyFrozenUids());
+        assertFalse(report.isUidCurrentlyFrozen(10274));
+        assertFalse(report.isUidCurrentlyFrozen(10400));
+        assertTrue(report.isUidCurrentlyFrozen(10401));
+        assertTrue(report.isUidCurrentlyFrozen(10500));
+    }
+
+    @Test
+    public void returnsEmptyCurrentlyFrozenUidsWhenHeaderMissingEmptyOrUnmapped() throws IOException {
+        long now = Instant.parse("2026-12-10T04:00:00Z").toEpochMilli();
+        String missingHeader = "Greezer History :\n"
+                + "  2026-12-10T03:00:00.000000 - FZ uid = 10320 pid = [ 5100 ] reason : tobg caller : 1\n";
+        GreezerParser.Report missing = GreezerParser.parse(new StringReader(missingHeader), 10128, now, UTC);
+        assertNotNull(missing);
+        assertTrue(missing.currentlyFrozenUids().isEmpty());
+
+        String emptyHeader = "Frozen processes:[]\n"
+                + "Greezer History :\n"
+                + "  2026-12-10T03:00:00.000000 - FZ uid = 10320 pid = [ 5100 ] reason : tobg caller : 1\n";
+        GreezerParser.Report empty = GreezerParser.parse(new StringReader(emptyHeader), 10128, now, UTC);
+        assertNotNull(empty);
+        assertTrue(empty.currentlyFrozenUids().isEmpty());
+
+        String unmappedHeader = "Frozen processes:[99999]\n"
+                + "Greezer History :\n"
+                + "  2026-12-10T03:00:00.000000 - FZ uid = 10320 pid = [ 5100 ] reason : tobg caller : 1\n";
+        GreezerParser.Report unmapped = GreezerParser.parse(new StringReader(unmappedHeader), 10128, now, UTC);
+        assertNotNull(unmapped);
+        assertTrue(unmapped.currentlyFrozenUids().isEmpty());
+    }
+
+    @Test
+    public void reportRecordEqualityIncludesCurrentlyFrozenUidsAndBackwardCompatConstructorDefaultsEmpty() {
+        GreezerParser.Report legacy = new GreezerParser.Report(2, 60_000L, true);
+        assertTrue(legacy.currentlyFrozenUids().isEmpty());
+        GreezerParser.Report withFrozen = new GreezerParser.Report(
+                2, 60_000L, true, Collections.singleton(10320));
+        assertNotEquals(legacy, withFrozen);
+        assertTrue(withFrozen.isUidCurrentlyFrozen(10320));
+        assertFalse(legacy.isUidCurrentlyFrozen(10320));
+    }
+
+    @Test
+    public void reasonContainingLmDoesNotBypassRegularFzOrThawEventParsing() throws IOException {
+        long now = Instant.parse("2026-12-10T04:00:00Z").toEpochMilli();
+        String dump = "Settings:\n"
+                + "  enable=true\n"
+                + "Frozen processes:[5100, 6200]\n"
+                + "Greezer History :\n"
+                + "  2026-12-10T03:00:00.000000 - FZ uid = 10312 pid = [ 5100 ] reason : tobg caller : 1\n"
+                + "  2026-12-10T03:01:00.000000 - THAW uid = 10312 pid = [ 5100 ] reason : LM finish caller : 1000\n"
+                + "  2026-12-10T03:02:00.000000 - FZ uid = 10350 pid = [ 6200 ] reason : LM screen_off caller : 1\n";
+
+        GreezerParser.Report report = GreezerParser.parse(new StringReader(dump), 10128, now, UTC);
+        assertNotNull(report);
+        assertFalse(report.isUidCurrentlyFrozen(10312));
+        assertTrue(report.isUidCurrentlyFrozen(10350));
+
+        // Tab-delimited LM FZ / LM THAW lines must match the same prefilter as space-delimited lines.
+        String tabLmDump = "Settings:\n"
+                + "  enable=true\n"
+                + "Frozen processes:[27618, 30001]\n"
+                + "Greezer History :\n"
+                + "  2026-12-10T03:00:00.000000 - FZ uid = 10183 pid = [ 27618 ] reason : tobg caller : 1\n"
+                + "  2026-12-10T03:01:00.000000 - THAW uid = 10183 pid = [ 27618 ] reason : binder caller : 1000\n"
+                + "  2026-12-10T03:02:00.000000 - FZ uid = 10329 pid = [ 30001 ] reason : tobg caller : 1\n"
+                + "  2026-12-10T03:03:00.000000 - THAW uid = 10329 pid = [ 30001 ] reason : binder caller : 1000\n"
+                + "  2026-12-10T03:05:00.000000 - LM\tFZ\t[10494]\tuid = [ 10183 10329 ]\n"
+                + "  2026-12-10T03:05:03.000000 - LM\ttimeout\tTHAW\tuid = [ 10329 ]\n";
+        GreezerParser.Report tabReport = GreezerParser.parse(new StringReader(tabLmDump), 10128, now, UTC);
+        assertNotNull(tabReport);
+        assertTrue(tabReport.isUidCurrentlyFrozen(10183));
+        assertFalse(tabReport.isUidCurrentlyFrozen(10329));
+    }
+
+    @Test
+    public void dropsCurrentlyFrozenAttributionWhenTruncatedEventLineCouldCorruptPidWhilePreservingGmsHistory()
+            throws IOException {
+        long now = Instant.parse("2026-12-10T04:00:00Z").toEpochMilli();
+        // Construct a line that overflows MAX_LINE_CHARS right inside "pid = 12345" -> "pid = 1234".
+        String prefix = "  2026-12-10T03:10:00.000000 - FZ uid = 10999 ";
+        String suffix = " pid = 12345 reason : overflow";
+        int padLen = GreezerParser.MAX_LINE_CHARS - prefix.length() - " pid = 1234".length();
+        StringBuilder padded = new StringBuilder(prefix);
+        for (int i = 0; i < padLen; i++) padded.append('x');
+        padded.append(suffix);
+
+        String dump = "Settings:\n"
+                + "  enable=true\n"
+                + "Frozen processes:[1234, 7777]\n"
+                + "Greezer History :\n"
+                + "  2026-12-10T03:00:00.000000 - FZ uid = 10128 pid = [ 7777 ] resCtrl:NET_SOCKET\n"
+                + "  2026-12-10T03:05:00.000000 - THAW uid = 10128 pid = [ 7777 ] reason : binder\n"
+                + padded + "\n";
+
+        GreezerParser.Report report = GreezerParser.parse(new StringReader(dump), 10128, now, UTC);
+        assertNotNull(report);
+        assertTrue("Truncated event line must clear current frozen UID attribution",
+                report.currentlyFrozenUids().isEmpty());
+        assertEquals("Independent GMS 24h freeze count must remain intact", 1, report.freezeCount());
+        assertEquals(Long.valueOf(5L * 60_000L), report.maxFreezeDurationMs());
+        assertTrue(report.netFreezeObserved());
+
+        // Truncated Frozen processes header also clears current frozen UID attribution safely.
+        StringBuilder hugeHeader = new StringBuilder("Frozen processes:[");
+        for (int i = 1; i <= 900; i++) {
+            if (i > 1) hugeHeader.append(", ");
+            hugeHeader.append(10000 + i);
+        }
+        hugeHeader.append("]\n");
+        String truncatedHeaderDump = hugeHeader
+                + "Greezer History :\n"
+                + "  2026-12-10T03:00:00.000000 - FZ uid = 10128 pid = [ 10001 ] reason : sleep\n"
+                + "  2026-12-10T03:01:00.000000 - THAW uid = 10128 pid = [ 10001 ] reason : binder\n";
+        GreezerParser.Report headerTrunc = GreezerParser.parse(
+                new StringReader(truncatedHeaderDump), 10128, now, UTC);
+        assertNotNull(headerTrunc);
+        assertTrue(headerTrunc.currentlyFrozenUids().isEmpty());
+        assertEquals(1, headerTrunc.freezeCount());
     }
 }

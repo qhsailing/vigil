@@ -77,8 +77,24 @@ public class MainActivity extends AppCompatActivity {
     AlertDialog activeGmsGuardConsentDialog;
     AlertDialog activeGmsGuardShizukuDialog;
     private int activeGmsGuardShizukuDialogKind;
+    interface AppLauncher {
+        boolean canLaunch(Context context, String packageName);
+        boolean launch(Context context, String packageName);
+    }
+    AppLauncher appLauncher = new AppLauncher() {
+        @Override public boolean canLaunch(Context context, String packageName) {
+            return HyperOsSettings.createLaunchApplicationIntent(context, packageName) != null;
+        }
+        @Override public boolean launch(Context context, String packageName) {
+            return HyperOsSettings.openTargetApplication(context, packageName);
+        }
+    };
     BottomSheetDialog activeAppSheet;
     private String activeSheetPackage;
+    private AppDiagnostics activeSheetRow;
+    private boolean activeSheetFromScannedRows;
+    private PushRuntime.AppPolicy rowsAppPolicy;
+    private PushRuntime.AppPolicy activeSheetBaselineAppPolicy;
     private boolean shizukuInstalled;
     private volatile boolean scanning;
     private boolean scanPending;
@@ -122,6 +138,10 @@ public class MainActivity extends AppCompatActivity {
     private final Runnable hideRefreshStatusRunnable = () -> {
         if (isDestroyed()) return;
         hideToolbarRefreshStatusView();
+    };
+    private final Runnable detailEvidenceExpiryRunnable = () -> {
+        if (isDestroyed()) return;
+        refreshActiveAppSheetIfShowing();
     };
     private PushRuntime.AppPolicy observedAppPolicy = PushRuntime.policySnapshot.appPolicy();
     private volatile boolean awaitingAppPolicy;
@@ -465,6 +485,7 @@ public class MainActivity extends AppCompatActivity {
         if (tileFeedbackActivity.get() == this) tileFeedbackActivity.clear();
         connectionHandler.removeCallbacks(stalePermissionCheck);
         connectionHandler.removeCallbacks(staleGuardPermissionCheck);
+        cancelDetailEvidenceExpiry();
         clearToolbarRefreshUiState();
         updateConnectionRefresh();
         super.onPause();
@@ -521,7 +542,11 @@ public class MainActivity extends AppCompatActivity {
             activeAppSheet.dismiss();
             activeAppSheet = null;
             activeSheetPackage = null;
+            activeSheetRow = null;
+            activeSheetFromScannedRows = false;
+            activeSheetBaselineAppPolicy = null;
         }
+        cancelDetailEvidenceExpiry();
         finishShizukuSetup();
         clearToolbarRefreshUiState();
         connectionHandler.removeCallbacks(stalePermissionCheck);
@@ -825,6 +850,7 @@ public class MainActivity extends AppCompatActivity {
         renderEnhanced(enhanced);
         renderGmsGuardSettings(romSupported, gmsReady, gmsListed);
         maybeCompleteManualToolbarRefresh(snapshot, probe, enhanced);
+        refreshActiveAppSheetIfShowing(ownAccess ? snapshot : PushRuntime.policySnapshot);
         continuePendingShizukuGrant();
     }
 
@@ -2164,6 +2190,7 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 appsLoaded = true;
+                rowsAppPolicy = scanPolicy;
                 apps = found; rows = result; renderApps();
             });
           } catch (RuntimeException e) {
@@ -2216,21 +2243,88 @@ public class MainActivity extends AppCompatActivity {
         appAdapter.submit(visible, chosen);
         maybeRestoreListState();
         renderWatchedSummary(chosen);
-        if (activeAppSheet != null && activeAppSheet.isShowing() && activeSheetPackage != null) {
-            AppDiagnostics matchedRow = null;
-            for (AppDiagnostics row : rows) {
-                if (row.app.packageName.equals(activeSheetPackage)) {
-                    matchedRow = row;
-                    break;
-                }
-            }
-            if (matchedRow != null) {
-                View sheet = activeAppSheet.findViewById(R.id.detailContentRoot);
-                if (sheet != null) bindAppSheetDetails(sheet, matchedRow, chosen);
-            } else if (appsLoaded) {
-                activeAppSheet.dismiss();
+        refreshActiveAppSheetFromRows(chosen);
+    }
+
+    private void refreshActiveAppSheetFromRows(Set<String> chosen) {
+        if (activeAppSheet == null || !activeAppSheet.isShowing() || activeSheetPackage == null) return;
+        AppDiagnostics matchedRow = findRowByPackage(activeSheetPackage);
+        if (matchedRow != null) {
+            activeSheetRow = matchedRow;
+            activeSheetFromScannedRows = true;
+            if (rowsAppPolicy != null) activeSheetBaselineAppPolicy = rowsAppPolicy;
+            View sheet = activeAppSheet.findViewById(R.id.detailContentRoot);
+            if (sheet != null) bindAppSheetDetails(sheet, matchedRow, chosen, PushRuntime.policySnapshot);
+        } else if (appsLoaded) {
+            activeAppSheet.dismiss();
+        } else if (activeSheetRow != null) {
+            View sheet = activeAppSheet.findViewById(R.id.detailContentRoot);
+            if (sheet != null) bindAppSheetDetails(sheet, activeSheetRow, chosen, PushRuntime.policySnapshot);
+        }
+    }
+
+    private void refreshActiveAppSheetIfShowing() {
+        refreshActiveAppSheetIfShowing(PushRuntime.policySnapshot);
+    }
+
+    private void refreshActiveAppSheetIfShowing(PushRuntime.PolicySnapshot snapshot) {
+        if (activeAppSheet == null || !activeAppSheet.isShowing() || activeSheetPackage == null) return;
+        AppDiagnostics target = findRowByPackage(activeSheetPackage);
+        if (target != null) {
+            activeSheetRow = target;
+            activeSheetFromScannedRows = true;
+            if (rowsAppPolicy != null) activeSheetBaselineAppPolicy = rowsAppPolicy;
+        } else {
+            target = activeSheetRow;
+        }
+        if (target == null) return;
+        View sheet = activeAppSheet.findViewById(R.id.detailContentRoot);
+        if (sheet != null) {
+            bindAppSheetDetails(sheet, target, DiagnosticPreferences.selected(this), snapshot);
+        }
+    }
+
+    private void cancelDetailEvidenceExpiry() {
+        connectionHandler.removeCallbacks(detailEvidenceExpiryRunnable);
+    }
+
+    static long greezerFreezeExpiryElapsed(
+            PushRuntime.PolicySnapshot snapshot,
+            long currentCacheGeneration,
+            long nowElapsed) {
+        if (snapshot == null || snapshot.systemPolicy() == null) return 0L;
+        return AppDetailEvidenceUiModel.greezerFreezeExpiryElapsed(
+                snapshot.systemPolicy().gmsFreezer(),
+                snapshot.greezerMeasuredElapsed(),
+                snapshot.greezerCacheGeneration(),
+                currentCacheGeneration,
+                SystemPushDiagnostics.GREEZER_CACHE_TTL_MS,
+                nowElapsed);
+    }
+
+    private Boolean resolveEffectiveInSystemList(AppDiagnostics row, PushRuntime.PolicySnapshot snapshot) {
+        if (row == null) return null;
+        if (snapshot == null || snapshot.appPolicy() == null) return row.inSystemList;
+        PushRuntime.AppPolicy latest = snapshot.appPolicy();
+        String whitelist = latest.whitelist();
+        if (activeSheetFromScannedRows) {
+            return whitelist == null ? null : PackageList.containsPackage(whitelist, row.app.packageName);
+        }
+        PushRuntime.AppPolicy baseline = activeSheetBaselineAppPolicy;
+        if (baseline != null && Objects.equals(whitelist, baseline.whitelist())) {
+            return row.inSystemList;
+        }
+        return whitelist == null ? null : PackageList.containsPackage(whitelist, row.app.packageName);
+    }
+
+    private AppDiagnostics findRowByPackage(String packageName) {
+        if (packageName == null) return null;
+        for (AppDiagnostics row : rows) {
+            if (packageName.equals(row.app.packageName)) {
+                return row;
             }
         }
+        return null;
     }
 
     private void renderWatchedSummary() {
@@ -2309,21 +2403,31 @@ public class MainActivity extends AppCompatActivity {
     void showApp(AppDiagnostics row) {
         if (row == null || isFinishing() || isDestroyed()) return;
         if (activeAppSheet != null && activeAppSheet.isShowing()) activeAppSheet.dismiss();
+        AppDiagnostics existingRow = findRowByPackage(row.app.packageName);
+        AppDiagnostics targetRow = existingRow != null ? existingRow : row;
         BottomSheetDialog dialog = new BottomSheetDialog(this);
         dialog.setContentView(R.layout.bottom_sheet_app_details);
         View sheet = dialog.findViewById(R.id.detailContentRoot);
-        ((ImageView) sheet.findViewById(R.id.detailAppIcon)).setImageDrawable(AppIconCache.load(this, row.app.packageName));
-        ((TextView) sheet.findViewById(R.id.detailAppTitle)).setText(row.app.label);
-        ((TextView) sheet.findViewById(R.id.detailAppPackage)).setText(row.app.packageName);
+        ((ImageView) sheet.findViewById(R.id.detailAppIcon)).setImageDrawable(AppIconCache.load(this, targetRow.app.packageName));
+        ((TextView) sheet.findViewById(R.id.detailAppTitle)).setText(targetRow.app.label);
+        ((TextView) sheet.findViewById(R.id.detailAppPackage)).setText(targetRow.app.packageName);
 
-        bindAppSheetDetails(sheet, row, DiagnosticPreferences.selected(this));
+        activeAppSheet = dialog;
+        activeSheetPackage = targetRow.app.packageName;
+        activeSheetRow = targetRow;
+        activeSheetFromScannedRows = existingRow != null;
+        activeSheetBaselineAppPolicy = activeSheetFromScannedRows && rowsAppPolicy != null
+                ? rowsAppPolicy
+                : PushRuntime.policySnapshot.appPolicy();
+
+        bindAppSheetDetails(sheet, targetRow, DiagnosticPreferences.selected(this), PushRuntime.policySnapshot);
 
         sheet.findViewById(R.id.detailOpenSettingsBtn).setOnClickListener(
-                v -> HyperOsSettings.openApplicationSettings(this, row.app.packageName));
+                v -> HyperOsSettings.openApplicationSettings(this, targetRow.app.packageName));
         sheet.findViewById(R.id.detailOpenNotificationsBtn).setOnClickListener(
-                v -> HyperOsSettings.openNotificationSettings(this, row.app.packageName));
+                v -> HyperOsSettings.openNotificationSettings(this, targetRow.app.packageName));
         sheet.findViewById(R.id.detailOpenBatteryBtn).setOnClickListener(
-                v -> HyperOsSettings.openBatterySettings(this, row.app.packageName));
+                v -> HyperOsSettings.openBatterySettings(this, targetRow.app.packageName));
         sheet.findViewById(R.id.detailLockHelpBtn).setOnClickListener(v -> {
             if (!HyperOsSettings.openLockedAppsSettings(this)) {
                 if (isFinishing() || isDestroyed()) return;
@@ -2344,24 +2448,81 @@ public class MainActivity extends AppCompatActivity {
 
         dialog.setOnDismissListener(d -> {
             if (activeAppSheet == dialog) {
+                cancelDetailEvidenceExpiry();
                 activeAppSheet = null;
                 activeSheetPackage = null;
+                activeSheetRow = null;
+                activeSheetFromScannedRows = false;
+                activeSheetBaselineAppPolicy = null;
             }
         });
-        activeAppSheet = dialog;
-        activeSheetPackage = row.app.packageName;
         dialog.show();
     }
 
-    private void bindAppSheetDetails(View sheet, AppDiagnostics row, Set<String> chosen) {
+    private void bindAppSheetDetails(
+            View sheet, AppDiagnostics row, Set<String> chosen, PushRuntime.PolicySnapshot snapshot) {
+        cancelDetailEvidenceExpiry();
+        boolean currentlyWatched = chosen.contains(row.app.packageName);
         MaterialButton watchBtn = sheet.findViewById(R.id.detailWatchBtn);
         if (watchBtn != null) {
-            boolean currentlyWatched = chosen.contains(row.app.packageName);
             watchBtn.setText(currentlyWatched ? R.string.unwatch_this_app : R.string.watch_this_app);
             watchBtn.setOnClickListener(v -> {
                 DiagnosticPreferences.setSelected(this, row.app.packageName, !currentlyWatched);
                 renderApps();
             });
+        }
+        Boolean effectiveInSystemList = resolveEffectiveInSystemList(row, snapshot);
+        boolean ownAccess = envAccessChecker.getAsBoolean();
+        boolean hyperOs = GmsFreezeGuard.isHyperOsDevice();
+        long nowElapsed = SystemClock.elapsedRealtime();
+        boolean currentlyFrozen = false;
+        boolean fcmUnacked = false;
+        long freezeExpiry = 0L;
+        Long fcmExpiry = null;
+        if (ownAccess && hyperOs) {
+            // Reuses the existing Play services greezer read (no extra dumpsys process);
+            // freeze hints therefore apply on HyperOS when Play services is available and diagnostics ran.
+            freezeExpiry = greezerFreezeExpiryElapsed(
+                    snapshot, SystemPushDiagnostics.currentGeneration(), nowElapsed);
+            GreezerParser.Report freezer = freezeExpiry > 0L ? snapshot.systemPolicy().gmsFreezer() : null;
+            currentlyFrozen = freezer != null && freezer.isUidCurrentlyFrozen(row.uid);
+            EnhancedStatus.Snapshot enhanced = EnhancedRuntime.snapshot(this);
+            fcmExpiry = enhanced.unacknowledgedBroadcastExpiryElapsed(row.app.packageName, nowElapsed);
+            fcmUnacked = fcmExpiry != null;
+        }
+        AppDetailEvidenceUiModel.Evaluation evidence = AppDetailEvidenceUiModel.evaluate(
+                new AppDetailEvidenceUiModel.Input(
+                        hyperOs,
+                        ownAccess,
+                        effectiveInSystemList,
+                        row.stopped,
+                        row.app.declaresFcm,
+                        currentlyWatched,
+                        currentlyFrozen,
+                        fcmUnacked));
+        bindRuntimeEvidenceCard(sheet, row.app.packageName, evidence);
+        if (evidence.visible()) {
+            long nextExpiry = 0L;
+            switch (evidence.kind()) {
+                case LISTED_STILL_FROZEN:
+                    nextExpiry = freezeExpiry;
+                    break;
+                case UNLISTED_FROZEN_AND_FCM_UNACKED:
+                    nextExpiry = fcmExpiry != null
+                            ? Math.min(freezeExpiry, fcmExpiry)
+                            : freezeExpiry;
+                    break;
+                case UNLISTED_FCM_UNACKED_ONLY:
+                    nextExpiry = fcmExpiry != null ? fcmExpiry : 0L;
+                    break;
+                case HIDDEN:
+                default:
+                    break;
+            }
+            if (nextExpiry > nowElapsed) {
+                long delayMs = Math.max(1L, nextExpiry - nowElapsed);
+                connectionHandler.postDelayed(detailEvidenceExpiryRunnable, delayMs);
+            }
         }
         int errorColor = MaterialColors.getColor(sheet, androidx.appcompat.R.attr.colorError);
         int titleColor = MaterialColors.getColor(sheet, com.google.android.material.R.attr.colorOnSurface);
@@ -2379,12 +2540,12 @@ public class MainActivity extends AppCompatActivity {
         notifications.setText(getString(R.string.notifications_label, getString(notificationLabel(row))));
         notifications.setTextColor(Boolean.FALSE.equals(row.notificationPermission) ? errorColor : titleColor);
 
-        // HyperOS unrestricted battery policy toggles both MILLET_NO_RESTRICT_APP and Doze exemption.
-        // High-priority FCM works without either, and per-app exemption does not guarantee immediate
-        // delivery for normal-priority FCM during Deep Doze, so keep both rows neutral with the
-        // always-visible policy hint declared in XML.
+        // HyperOS Unrestricted battery toggles both MILLET_NO_RESTRICT_APP and Doze exemption.
+        // Because MiPush, system-sync (e.g. Gmail), and non-urgent apps do not need it while
+        // pure-FCM instant-alert apps may need it against HyperOS greezer freezes, keep both
+        // rows neutral alongside the concise policy hint and evidence-driven runtime card.
         TextView listStatus = sheet.findViewById(R.id.detailList);
-        listStatus.setText(getString(R.string.list_label, flag(row.inSystemList, R.string.listed, R.string.not_listed)));
+        listStatus.setText(getString(R.string.list_label, flag(effectiveInSystemList, R.string.listed, R.string.not_listed)));
         listStatus.setTextColor(titleColor);
 
         TextView doze = sheet.findViewById(R.id.detailDoze);
@@ -2400,6 +2561,80 @@ public class MainActivity extends AppCompatActivity {
         locked.setText(getString(R.string.recents_lock_label,
                 flag(row.lockedInRecents, R.string.recents_locked, R.string.recents_not_locked)));
         locked.setTextColor(titleColor);
+    }
+
+    private void bindRuntimeEvidenceCard(
+            View sheet, String packageName, AppDetailEvidenceUiModel.Evaluation evidence) {
+        View card = sheet.findViewById(R.id.detailRuntimeEvidenceCard);
+        if (card == null) return;
+        TextView titleView = sheet.findViewById(R.id.detailRuntimeEvidenceTitle);
+        TextView bodyView = sheet.findViewById(R.id.detailRuntimeEvidenceBody);
+        MaterialButton actionBtn = sheet.findViewById(R.id.detailRuntimeEvidenceActionBtn);
+        if (evidence == null || !evidence.visible()) {
+            clearRuntimeEvidenceCard(card, titleView, bodyView, actionBtn);
+            return;
+        }
+        int titleRes;
+        int bodyRes;
+        switch (evidence.kind()) {
+            case LISTED_STILL_FROZEN:
+                titleRes = R.string.detail_evidence_listed_frozen_title;
+                bodyRes = R.string.detail_evidence_listed_frozen_body;
+                break;
+            case UNLISTED_FROZEN_AND_FCM_UNACKED:
+                titleRes = R.string.detail_evidence_unlisted_both_title;
+                bodyRes = R.string.detail_evidence_unlisted_both_body;
+                break;
+            case UNLISTED_FCM_UNACKED_ONLY:
+                titleRes = R.string.detail_evidence_unlisted_unacked_title;
+                bodyRes = R.string.detail_evidence_unlisted_unacked_body;
+                break;
+            case HIDDEN:
+            default:
+                clearRuntimeEvidenceCard(card, titleView, bodyView, actionBtn);
+                return;
+        }
+        if (titleView != null) titleView.setText(titleRes);
+        if (bodyView != null) bodyView.setText(bodyRes);
+        if (actionBtn != null) {
+            if (evidence.showOpenAppAction() && appLauncher.canLaunch(this, packageName)) {
+                actionBtn.setVisibility(View.VISIBLE);
+                actionBtn.setOnClickListener(v -> {
+                    if (!appLauncher.launch(this, packageName)) {
+                        showSheetMessage(sheet, getString(R.string.detail_evidence_open_app_failed));
+                    }
+                });
+            } else {
+                actionBtn.setVisibility(View.GONE);
+                actionBtn.setOnClickListener(null);
+            }
+        }
+        card.setVisibility(View.VISIBLE);
+    }
+
+    private static void clearRuntimeEvidenceCard(
+            View card, TextView titleView, TextView bodyView, MaterialButton actionBtn) {
+        card.setVisibility(View.GONE);
+        if (titleView != null) titleView.setText("");
+        if (bodyView != null) bodyView.setText("");
+        if (actionBtn != null) {
+            actionBtn.setVisibility(View.GONE);
+            actionBtn.setOnClickListener(null);
+        }
+    }
+
+    private void showSheetMessage(View sheet, String text) {
+        View anchor = null;
+        if (activeAppSheet != null && activeAppSheet.getWindow() != null) {
+            anchor = activeAppSheet.getWindow().getDecorView()
+                    .findViewById(com.google.android.material.R.id.coordinator);
+        }
+        if (anchor == null) anchor = sheet;
+        if (anchor != null) {
+            Snackbar.make(anchor, text, Snackbar.LENGTH_LONG).show();
+        } else {
+            message(text);
+        }
     }
 
     private void openGmsGuardSettingsCard() {
