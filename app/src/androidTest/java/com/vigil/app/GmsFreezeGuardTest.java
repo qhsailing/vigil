@@ -320,8 +320,13 @@ public class GmsFreezeGuardTest {
                 activity.selectTab(R.id.nav_connection);
                 activity.setEnvironmentExpanded(true);
                 activity.renderEnvironment(NetworkProbe.State.REACHABLE, advisoryPolicy, true, false, false);
-                assertEquals(View.GONE, activity.ui(R.id.envRowGmsUnrestricted).getVisibility());
-                assertEquals(View.GONE, activity.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+                assertEquals("Legacy duplicate unrestricted row ID must be removed",
+                        0, context.getResources().getIdentifier(
+                                "envRowGmsUnrestricted", "id", context.getPackageName()));
+                assertEquals("Legacy duplicate unrestricted button ID must be removed",
+                        0, context.getResources().getIdentifier(
+                                "envUnrestrictedActionBtn", "id", context.getPackageName()));
+                assertEquals(View.GONE, activity.ui(R.id.envKeepAliveActionBtn).getVisibility());
 
                 activity.ui(R.id.envRowGmsKeepAlive).performClick();
                 assertNotNull(activity.activeEnvInfoDialog);
@@ -455,8 +460,9 @@ public class GmsFreezeGuardTest {
                 BottomNavigationView nav = act.ui(R.id.bottomNav);
                 assertNull("Settings badge must clear immediately when GMS becomes disabled despite stale snapshot",
                         nav.getBadge(R.id.nav_settings));
-                assertEquals(View.GONE, act.ui(R.id.envRowGmsUnrestricted).getVisibility());
-                assertEquals(View.GONE, act.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.envRowGmsKeepAlive).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.envKeepAliveActionBtn).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.envGmsGuardActionBtn).getVisibility());
                 assertEquals(context.getString(R.string.gms_guard_gms_unavailable),
                         ((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString());
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
@@ -726,6 +732,26 @@ public class GmsFreezeGuardTest {
         GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
         GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
         MainActivity activity = null;
+        PushRuntime.PolicySnapshot previousSnapshot = PushRuntime.policySnapshot;
+        List<Intent> openedSettings = new ArrayList<>();
+        Instrumentation.ActivityMonitor settingsMonitor = new Instrumentation.ActivityMonitor() {
+            @Override public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                String action = intent.getAction();
+                boolean standard = android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS.equals(action)
+                        || android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS.equals(action)
+                        || android.provider.Settings.ACTION_SYNC_SETTINGS.equals(action);
+                boolean resolvableMiui = intent.getComponent() != null
+                        && "com.miui.securitycenter".equals(intent.getComponent().getPackageName())
+                        && context.getPackageManager().resolveActivity(
+                                intent, PackageManager.ResolveInfoFlags.of(0)) != null;
+                if (standard || resolvableMiui) {
+                    openedSettings.add(new Intent(intent));
+                    return new Instrumentation.ActivityResult(0, null);
+                }
+                return null;
+            }
+        };
+        in.addMonitor(settingsMonitor);
         EnhancedRuntime.periodicRefreshPausedForTest = true;
         PushRuntime.setMonitoringEnabledForTest(context, false);
         try {
@@ -733,6 +759,7 @@ public class GmsFreezeGuardTest {
             activity = launchMain();
             awaitRuntimeIdle();
             final MainActivity act = activity;
+            boolean gmsInstalled = HyperOsSettings.isPackageInstalled(context, SystemPushPolicy.GMS_PACKAGE);
             GreezerParser.Report zeroFreeze = new GreezerParser.Report(0, null, false);
             GreezerParser.Report freezeReport = new GreezerParser.Report(2, 12000L, true);
             DeviceIdleParser.DeepDozeInfo normalDoze = new DeviceIdleParser.DeepDozeInfo(
@@ -741,43 +768,47 @@ public class GmsFreezeGuardTest {
                     Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreeze, normalDoze);
             SystemPushPolicy freezerOnlyPolicy = SystemPushPolicy.evaluate(
                     Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, freezeReport, normalDoze);
+            SystemPushPolicy dozeRestrictedPolicy = SystemPushPolicy.evaluate(
+                    Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, freezeReport, normalDoze);
 
-            // 1. Collapsed unlisted state pins envRowGmsUnrestricted in red with action button -> jumps to Settings card.
+            // 1. Collapsed unlisted state pins unified envRowGmsKeepAlive in red with Settings action button -> jumps to Settings card.
             in.runOnMainSync(() -> {
                 act.envAccessChecker = () -> true;
                 act.selectTab(R.id.nav_connection);
                 act.setEnvironmentExpanded(false);
                 act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
                 TextView badge = act.ui(R.id.envStatusBadge);
-                View rowUnrestricted = act.ui(R.id.envRowGmsUnrestricted);
-                View dotUnrestricted = act.ui(R.id.envGmsUnrestrictedDot);
-                TextView statusUnrestricted = act.ui(R.id.envGmsUnrestrictedStatus);
-                Button actionBtn = act.ui(R.id.envUnrestrictedActionBtn);
+                View rowKeepAlive = act.ui(R.id.envRowGmsKeepAlive);
+                View dotKeepAlive = act.ui(R.id.envGmsKeepAliveDot);
+                TextView statusKeepAlive = act.ui(R.id.envGmsKeepAliveStatus);
+                Button actionBtn = act.ui(R.id.envKeepAliveActionBtn);
+                Button secondaryGuardBtn = act.ui(R.id.envGmsGuardActionBtn);
                 TextView expandText = act.ui(R.id.envExpandText);
                 LinearLayout items = act.ui(R.id.envItemsContainer);
-                int errorColor = MaterialColors.getColor(statusUnrestricted, androidx.appcompat.R.attr.colorError);
+                int errorColor = MaterialColors.getColor(statusKeepAlive, androidx.appcompat.R.attr.colorError);
 
                 assertEquals(context.getString(R.string.env_badge_attention_one), badge.getText().toString());
                 assertEquals(View.VISIBLE, items.getVisibility());
-                assertEquals(View.VISIBLE, rowUnrestricted.getVisibility());
-                assertEquals(0, items.indexOfChild(rowUnrestricted));
-                assertEquals(context.getString(R.string.env_gms_unrestricted_unlisted),
-                        statusUnrestricted.getText().toString());
-                assertEquals(errorColor, statusUnrestricted.getCurrentTextColor());
-                assertEquals(errorColor, dotUnrestricted.getBackgroundTintList().getDefaultColor());
+                assertEquals(View.VISIBLE, rowKeepAlive.getVisibility());
+                assertEquals(0, items.indexOfChild(rowKeepAlive));
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_unlisted),
+                        statusKeepAlive.getText().toString());
+                assertEquals(errorColor, statusKeepAlive.getCurrentTextColor());
+                assertEquals(errorColor, dotKeepAlive.getBackgroundTintList().getDefaultColor());
                 assertEquals(View.VISIBLE, actionBtn.getVisibility());
+                assertEquals(View.GONE, secondaryGuardBtn.getVisibility());
                 assertEquals(context.getString(R.string.env_action_open_gms_guard), actionBtn.getText().toString());
-                assertEquals(context.getString(R.string.env_expand_all_details, 6), expandText.getText().toString());
+                assertEquals(context.getString(R.string.env_expand_all_details, 5), expandText.getText().toString());
                 actionBtn.performClick();
             });
             in.waitForIdleSync();
             in.runOnMainSync(() -> {
                 assertEquals(R.id.nav_settings, act.currentTab());
                 assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
-                // Also verify tapping the row itself jumps to the Settings card.
+                // Also verify tapping the unified row itself jumps to the Settings card.
                 act.selectTab(R.id.nav_connection);
                 act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
-                act.ui(R.id.envRowGmsUnrestricted).performClick();
+                act.ui(R.id.envRowGmsKeepAlive).performClick();
             });
             in.waitForIdleSync();
             in.runOnMainSync(() -> {
@@ -785,7 +816,7 @@ public class GmsFreezeGuardTest {
                 assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
             });
 
-            // 2. Expanded with 24h freezes: keep-alive row stays deduplicated; freezer dialog links to Settings card.
+            // 2. Unlisted + 24h freezes combines both signals in the same row and jumps straight to Settings card.
             in.runOnMainSync(() -> {
                 act.selectTab(R.id.nav_connection);
                 act.setEnvironmentExpanded(true);
@@ -794,22 +825,16 @@ public class GmsFreezeGuardTest {
             in.runOnMainSync(() -> {
                 act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
                 String keepAliveText = ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString();
-                assertEquals(context.getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_unlisted) + "\n"
                         + context.getString(R.string.gms_freezer_anomaly_max_net, 2,
                                 context.getString(R.string.duration_seconds, 12)),
                         keepAliveText);
-
+                assertEquals(context.getString(R.string.env_action_open_gms_guard),
+                        ((Button) act.ui(R.id.envKeepAliveActionBtn)).getText().toString());
+                assertEquals(View.GONE, act.ui(R.id.envGmsGuardActionBtn).getVisibility());
                 act.ui(R.id.envRowGmsKeepAlive).performClick();
-                assertNotNull("Expected freezer explanation dialog", act.activeEnvInfoDialog);
-                TextView msg = act.activeEnvInfoDialog.findViewById(android.R.id.message);
-                assertEquals(context.getString(R.string.env_gms_freezer_dialog_body_unlisted),
-                        msg.getText().toString());
-                Button positive = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_POSITIVE);
-                Button neutral = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
-                assertEquals(context.getString(R.string.env_action_open_gms_guard), positive.getText().toString());
-                assertEquals(View.VISIBLE, neutral.getVisibility());
-                assertEquals(context.getString(R.string.env_action_gms_battery), neutral.getText().toString());
-                positive.performClick();
+                assertNull("Unlisted row should navigate straight to Settings without an extra dialog",
+                        act.activeEnvInfoDialog);
             });
             in.waitForIdleSync();
             in.runOnMainSync(() -> {
@@ -817,7 +842,65 @@ public class GmsFreezeGuardTest {
                 assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
             });
 
-            // 3. List absent (null): stays neutral (never pins red or traps card in INCOMPLETE); dialog hides Neutral.
+            // 2b. Dual Doze anomaly + Unlisted exposes standard battery-optimization button + direct guard button,
+            //     keeps Settings red dot active, sets accurate a11y ACTION_CLICK label, and launches expected intent.
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(false);
+                PushRuntime.setProbeStateForTest(NetworkProbe.State.REACHABLE);
+                PushRuntime.PolicySnapshot dualSnapshot = new PushRuntime.PolicySnapshot(
+                        new PushRuntime.AppPolicy("com.example.a", null), dozeRestrictedPolicy, 201);
+                PushRuntime.policySnapshot = dualSnapshot;
+                act.renderConnection(dualSnapshot);
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_doze_and_unlisted) + "\n"
+                        + context.getString(R.string.gms_freezer_anomaly_max_net, 2,
+                                context.getString(R.string.duration_seconds, 12)),
+                        ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString());
+                assertEquals(View.VISIBLE, act.ui(R.id.envKeepAliveActionBtn).getVisibility());
+                assertEquals(context.getString(R.string.env_action_gms_doze_settings),
+                        ((Button) act.ui(R.id.envKeepAliveActionBtn)).getText().toString());
+                assertEquals(View.VISIBLE, act.ui(R.id.envGmsGuardActionBtn).getVisibility());
+                assertEquals(context.getString(R.string.env_action_open_gms_guard),
+                        ((Button) act.ui(R.id.envGmsGuardActionBtn)).getText().toString());
+                BottomNavigationView nav = act.ui(R.id.bottomNav);
+                BadgeDrawable settingsBadge = nav.getBadge(R.id.nav_settings);
+                assertNotNull("Dual anomaly must still light Settings tab red dot", settingsBadge);
+                assertTrue(settingsBadge.isVisible());
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat info =
+                        androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+                androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(act.ui(R.id.envRowGmsKeepAlive), info);
+                CharSequence clickLabel = null;
+                for (androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat a
+                        : info.getActionList()) {
+                    if (a.getId() == androidx.core.view.accessibility.AccessibilityNodeInfoCompat.ACTION_CLICK) {
+                        clickLabel = a.getLabel();
+                        break;
+                    }
+                }
+                assertEquals(context.getString(gmsInstalled
+                        ? R.string.env_a11y_open_gms_doze_settings : R.string.env_a11y_open_sync_settings),
+                        clickLabel);
+                // Render with synthetic revision -1 to test intent without live PowerManager overriding Doze=FALSE.
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, dozeRestrictedPolicy, true, false, false);
+                openedSettings.clear();
+                act.ui(R.id.envKeepAliveActionBtn).performClick();
+                assertEquals(1, openedSettings.size());
+                assertEquals(gmsInstalled
+                        ? android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                        : android.provider.Settings.ACTION_SYNC_SETTINGS,
+                        openedSettings.get(0).getAction());
+                // Secondary guard button jumps straight to Settings guard card from the dual anomaly state.
+                act.ui(R.id.envGmsGuardActionBtn).performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals(R.id.nav_settings, act.currentTab());
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
+            });
+
+            // 3. List absent (null): converges to Healthy (5 items) without trapping in INCOMPLETE;
+            //    ungranted taps route to Settings top; granted freezes show HyperOS dialog with battery settings escape hatch;
+            //    double-clicking positive fires only once; live list mutation blocks stale dialog clicks (both rev -1 and >= 0).
             deleteSystemWhitelist(user);
             in.runOnMainSync(() -> {
                 act.selectTab(R.id.nav_connection);
@@ -830,32 +913,85 @@ public class GmsFreezeGuardTest {
                         ((TextView) act.ui(R.id.envStatusBadge)).getText().toString());
                 assertEquals(context.getString(R.string.env_summary_healthy_full),
                         ((TextView) act.ui(R.id.envSummaryText)).getText().toString());
+                assertEquals(context.getString(R.string.env_expand_details, 5),
+                        ((TextView) act.ui(R.id.envExpandText)).getText().toString());
                 assertEquals(View.GONE, act.ui(R.id.envItemsContainer).getVisibility());
-                assertEquals(View.GONE, act.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.envKeepAliveActionBtn).getVisibility());
 
                 act.setEnvironmentExpanded(true);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_ok_unavailable_full),
+                        ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString());
+
+                // Ungranted unavailable routes to Settings top (diagnostic access + guard cards).
+                act.envAccessChecker = () -> false;
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, false, false, false);
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_ungranted_unavailable),
+                        ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString());
+                act.ui(R.id.envRowGmsKeepAlive).performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals(R.id.nav_settings, act.currentTab());
+
+                // Granted unavailable with 24h freezes -> dialog retains battery settings action, and double-click fires once.
+                act.envAccessChecker = () -> true;
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(true);
                 act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
-                TextView statusUnrestricted = act.ui(R.id.envGmsUnrestrictedStatus);
+                TextView statusKeepAlive = act.ui(R.id.envGmsKeepAliveStatus);
                 int bodyColor = MaterialColors.getColor(
-                        statusUnrestricted, com.google.android.material.R.attr.colorOnSurfaceVariant);
-                assertEquals(View.VISIBLE, act.ui(R.id.envRowGmsUnrestricted).getVisibility());
-                assertEquals(context.getString(R.string.env_gms_unrestricted_unavailable),
-                        statusUnrestricted.getText().toString());
-                assertEquals(bodyColor, statusUnrestricted.getCurrentTextColor());
+                        statusKeepAlive, com.google.android.material.R.attr.colorOnSurfaceVariant);
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_ok_unavailable_doze) + "\n"
+                        + context.getString(R.string.gms_freezer_anomaly_max_net, 2,
+                                context.getString(R.string.duration_seconds, 12)),
+                        statusKeepAlive.getText().toString());
+                assertEquals(bodyColor, statusKeepAlive.getCurrentTextColor());
 
                 act.ui(R.id.envRowGmsKeepAlive).performClick();
                 assertNotNull(act.activeEnvInfoDialog);
                 TextView msg = act.activeEnvInfoDialog.findViewById(android.R.id.message);
-                assertEquals(context.getString(R.string.env_gms_freezer_dialog_body), msg.getText().toString());
+                assertEquals(context.getString(R.string.env_gms_freezer_dialog_body_hyperos),
+                        msg.getText().toString());
                 Button positive = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_POSITIVE);
-                assertEquals(context.getString(R.string.env_action_gms_battery), positive.getText().toString());
                 Button neutral = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                assertEquals(context.getString(R.string.env_action_gms_battery), positive.getText().toString());
                 assertTrue(neutral == null || neutral.getVisibility() != View.VISIBLE);
-                act.activeEnvInfoDialog.dismiss();
+
+                openedSettings.clear();
+                positive.performClick();
+                positive.performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals("Back-to-back dialog positive clicks must launch settings only once",
+                        1, openedSettings.size());
+                assertNull(act.activeEnvInfoDialog);
+
+                // Live list mutation under rev >= 0 must block stale battery-settings dialog positive click.
+                PushRuntime.setProbeStateForTest(NetworkProbe.State.REACHABLE);
+                PushRuntime.PolicySnapshot unavailableFreezeSnapshot = new PushRuntime.PolicySnapshot(
+                        new PushRuntime.AppPolicy(null, null), freezerOnlyPolicy, 202);
+                PushRuntime.policySnapshot = unavailableFreezeSnapshot;
+                act.renderConnection(unavailableFreezeSnapshot);
+                act.ui(R.id.envRowGmsKeepAlive).performClick();
+                assertNotNull(act.activeEnvInfoDialog);
+            });
+            putSystemWhitelist(user, "com.example.a," + SystemPushPolicy.GMS_PACKAGE);
+            in.runOnMainSync(() -> {
+                openedSettings.clear();
+                assertNotNull(act.activeEnvInfoDialog);
+                act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals("Stale dialog click under rev >= 0 must not launch settings after list becomes listed",
+                        0, openedSettings.size());
+                assertNull("Stale dialog must dismiss when live list state changed", act.activeEnvInfoDialog);
             });
 
-            // 4. Listed: collapsed converges to Healthy (6 items); expanded shows OK green dot + Listed; dialog uses listed body.
-            putSystemWhitelist(user, "com.example.a," + SystemPushPolicy.GMS_PACKAGE);
+            // 4. Listed: collapsed converges to Healthy (5 items); expanded shows OK green dot + merged copy,
+            //    tapping routes to Settings guard card; freezes show single-button Close listed dialog (zero dead-end jump).
             in.runOnMainSync(() -> {
                 act.selectTab(R.id.nav_connection);
                 act.setEnvironmentExpanded(false);
@@ -865,21 +1001,36 @@ public class GmsFreezeGuardTest {
                 act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
                 assertEquals(context.getString(R.string.env_badge_normal),
                         ((TextView) act.ui(R.id.envStatusBadge)).getText().toString());
-                assertEquals(context.getString(R.string.env_expand_details, 6),
+                assertEquals(context.getString(R.string.env_expand_details, 5),
                         ((TextView) act.ui(R.id.envExpandText)).getText().toString());
-                assertEquals(View.GONE, act.ui(R.id.envUnrestrictedActionBtn).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.envKeepAliveActionBtn).getVisibility());
 
                 act.setEnvironmentExpanded(true);
-                act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
-                View dotUnrestricted = act.ui(R.id.envGmsUnrestrictedDot);
-                TextView statusUnrestricted = act.ui(R.id.envGmsUnrestrictedStatus);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                View dotKeepAlive = act.ui(R.id.envGmsKeepAliveDot);
+                TextView statusKeepAlive = act.ui(R.id.envGmsKeepAliveStatus);
                 int okColor = MaterialColors.harmonizeWithPrimary(act, act.getColor(R.color.md_status_ok));
                 int bodyColor = MaterialColors.getColor(
-                        statusUnrestricted, com.google.android.material.R.attr.colorOnSurfaceVariant);
-                assertEquals(okColor, dotUnrestricted.getBackgroundTintList().getDefaultColor());
-                assertEquals(context.getString(R.string.env_gms_unrestricted_listed),
-                        statusUnrestricted.getText().toString());
-                assertEquals(bodyColor, statusUnrestricted.getCurrentTextColor());
+                        statusKeepAlive, com.google.android.material.R.attr.colorOnSurfaceVariant);
+                assertEquals(okColor, dotKeepAlive.getBackgroundTintList().getDefaultColor());
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_ok_full),
+                        statusKeepAlive.getText().toString());
+                assertEquals(bodyColor, statusKeepAlive.getCurrentTextColor());
+                act.ui(R.id.envRowGmsKeepAlive).performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals("Tapping listed healthy keep-alive row on HyperOS must route to Settings guard card",
+                        R.id.nav_settings, act.currentTab());
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
+
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(true);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, freezerOnlyPolicy, true, false, false);
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_ok_listed) + "\n"
+                        + context.getString(R.string.gms_freezer_anomaly_max_net, 2,
+                                context.getString(R.string.duration_seconds, 12)),
+                        ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString());
 
                 act.ui(R.id.envRowGmsKeepAlive).performClick();
                 assertNotNull(act.activeEnvInfoDialog);
@@ -887,13 +1038,22 @@ public class GmsFreezeGuardTest {
                 assertEquals(context.getString(R.string.env_gms_freezer_dialog_body_listed),
                         msg.getText().toString());
                 Button positive = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_POSITIVE);
-                assertEquals(context.getString(R.string.env_action_gms_battery), positive.getText().toString());
+                Button negative = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_NEGATIVE);
                 Button neutral = act.activeEnvInfoDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
-                assertTrue("Neutral button should be hidden when GMS is already listed",
-                        neutral == null || neutral.getVisibility() != View.VISIBLE);
-                act.activeEnvInfoDialog.dismiss();
+                assertEquals(context.getString(R.string.about_close_action), positive.getText().toString());
+                assertTrue("Listed freezer dialog should only show Close",
+                        negative == null || negative.getVisibility() != View.VISIBLE);
+                assertTrue(neutral == null || neutral.getVisibility() != View.VISIBLE);
+                positive.performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertNull(act.activeEnvInfoDialog);
+                assertEquals(R.id.nav_connection, act.currentTab());
             });
         } finally {
+            in.removeMonitor(settingsMonitor);
+            PushRuntime.policySnapshot = previousSnapshot;
             EnhancedRuntime.periodicRefreshPausedForTest = false;
             PushRuntime.setMonitoringEnabledForTest(context, true);
             if (activity != null) {
@@ -942,20 +1102,23 @@ public class GmsFreezeGuardTest {
         note.setVisibility(View.GONE);
         measureAndAssertNoEllipsis(root, card, widthPx, title, status);
 
-        // State 4: Connection tab Environment card with pinned unrestricted-list anomaly row and button.
+        // State 4: Connection tab Environment card with unified pinned HyperOS unlisted + 24h freeze row and button.
         View connRoot = LayoutInflater.from(compactContext).inflate(R.layout.tab_connection, null);
         View envCard = connRoot.findViewById(R.id.environmentCard);
         View envItems = connRoot.findViewById(R.id.envItemsContainer);
-        View rowUnrestricted = connRoot.findViewById(R.id.envRowGmsUnrestricted);
-        TextView unrestrictedStatus = connRoot.findViewById(R.id.envGmsUnrestrictedStatus);
+        View rowKeepAlive = connRoot.findViewById(R.id.envRowGmsKeepAlive);
+        TextView keepAliveStatus = connRoot.findViewById(R.id.envGmsKeepAliveStatus);
         View actionsRow = connRoot.findViewById(R.id.envActionsRow);
-        Button unrestrictedBtn = connRoot.findViewById(R.id.envUnrestrictedActionBtn);
+        Button keepAliveBtn = connRoot.findViewById(R.id.envKeepAliveActionBtn);
         envItems.setVisibility(View.VISIBLE);
-        rowUnrestricted.setVisibility(View.VISIBLE);
-        unrestrictedStatus.setText(R.string.env_gms_unrestricted_unlisted);
+        rowKeepAlive.setVisibility(View.VISIBLE);
+        keepAliveStatus.setText(compactContext.getString(R.string.env_gms_keepalive_hyperos_unlisted) + "\n"
+                + compactContext.getString(R.string.gms_freezer_anomaly_max_net, 12,
+                        compactContext.getString(R.string.duration_minutes_seconds, 18, 13)));
         actionsRow.setVisibility(View.VISIBLE);
-        unrestrictedBtn.setVisibility(View.VISIBLE);
-        measureAndAssertNoEllipsis(connRoot, envCard, widthPx, unrestrictedStatus, unrestrictedBtn);
+        keepAliveBtn.setVisibility(View.VISIBLE);
+        keepAliveBtn.setText(R.string.env_action_open_gms_guard);
+        measureAndAssertNoEllipsis(connRoot, envCard, widthPx, keepAliveStatus, keepAliveBtn);
     }
 
     private static void assertErrorPrefixSpanCount(TextView tv, int expectedCount, int expectedColor) {

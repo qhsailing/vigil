@@ -93,6 +93,28 @@ public final class HyperOsSettings {
         return openSyncSettings(context);
     }
 
+    static Intent createBatteryOptimizationSettingsIntent() {
+        return new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                .addCategory(Intent.CATEGORY_DEFAULT);
+    }
+
+    /**
+     * Opens Android's standard battery-optimization exemption list first so HyperOS builds that
+     * hide Play services' per-app battery toggle still expose Doze exemption management, falling
+     * back to Android's standard app details page rather than MIUI's PowerDetailActivity.
+     */
+    public static boolean openGmsDozeExemptionSettings(Context context) {
+        return openGmsDozeExemptionSettings(context, isPackageInstalled(context, SystemPushPolicy.GMS_PACKAGE));
+    }
+
+    static boolean openGmsDozeExemptionSettings(Context context, boolean gmsPackageInstalled) {
+        if (!gmsPackageInstalled) {
+            return openSyncSettings(context);
+        }
+        return launch(context, createBatteryOptimizationSettingsIntent())
+                || launch(context, createApplicationDetailsIntent(SystemPushPolicy.GMS_PACKAGE));
+    }
+
     /**
      * Opens the selected application's own settings, including the vendor battery,
      * notifications and Autostart controls when that ROM exposes them there.

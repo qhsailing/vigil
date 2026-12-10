@@ -643,7 +643,10 @@ final class PushRuntime {
     private static Boolean readGmsAvailable(Context context) {
         return readGmsPackageState(context).available();
     }
-    private static Boolean readGmsDoze(Context context) {
+    static Boolean readGmsDoze(Context context) {
+        if (!HyperOsSettings.isPackageInstalled(context, SystemPushPolicy.GMS_PACKAGE)) {
+            return null;
+        }
         try {
             PowerManager power = context.getSystemService(PowerManager.class);
             return power == null ? null : power.isIgnoringBatteryOptimizations(SystemPushPolicy.GMS_PACKAGE);

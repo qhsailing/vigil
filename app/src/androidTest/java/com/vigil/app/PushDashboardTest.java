@@ -27,6 +27,7 @@ public class PushDashboardTest {
  final Context c = in.getTargetContext();
  MainActivity activity;
  @Before public void setup() {
+  GmsFreezeGuard.hyperOsOverrideForTest = Boolean.FALSE;
   DiagnosticPreferences.prefs(c).edit().clear().commit();
   in.runOnMainSync(() -> {
    ShizukuBridge.endGrantSession();
@@ -41,6 +42,7 @@ public class PushDashboardTest {
    ShizukuBridge.endGrantSession();
    PushRuntime.resetMonitoringForTest(c);
   });
+  GmsFreezeGuard.hyperOsOverrideForTest = null;
   DiagnosticPreferences.prefs(c).edit().clear().commit();
  }
  @Test public void appStartsWithoutAuthorizationAndNoForegroundServicePermission() throws Exception {

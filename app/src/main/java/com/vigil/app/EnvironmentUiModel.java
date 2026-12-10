@@ -13,6 +13,7 @@ final class EnvironmentUiModel {
         OPEN_GMS_APP_SETTINGS,
         OPEN_SYNC_SETTINGS,
         OPEN_GMS_BATTERY_SETTINGS,
+        OPEN_GMS_DOZE_SETTINGS,
         SHOW_GMS_FREEZER_DIALOG,
         OPEN_GMS_GUARD_SETTINGS,
         OPEN_SETTINGS_TAB,
@@ -24,17 +25,38 @@ final class EnvironmentUiModel {
     enum AutoSyncDetail { ENABLED, DISABLED, CHECKING, UNKNOWN }
     enum KeepAliveDetail {
         HIDDEN,
+        // Non-HyperOS healthy & ungranted states
         OK_FULL,
         OK_DOZE,
         UNGRANTED_DOZE_OK,
+        // HyperOS healthy & ungranted states (LISTED / UNAVAILABLE)
+        HYPEROS_OK_FULL,
+        HYPEROS_OK_LISTED,
+        HYPEROS_OK_UNAVAILABLE_FULL,
+        HYPEROS_OK_UNAVAILABLE_DOZE,
+        HYPEROS_UNGRANTED_LISTED,
+        HYPEROS_UNGRANTED_UNAVAILABLE,
+        // Actionable anomaly states (Tone.ANOMALY)
+        HYPEROS_UNLISTED,
+        HYPEROS_UNLISTED_AND_FREEZER,
         DOZE_ONLY,
-        FREEZER_ONLY,
         DOZE_AND_FREEZER,
+        HYPEROS_DOZE_LISTED,
+        HYPEROS_DOZE_LISTED_AND_FREEZER,
+        HYPEROS_DOZE_AND_UNLISTED,
+        HYPEROS_DOZE_UNLISTED_AND_FREEZER,
+        // Calm advisory states (Tone.ADVISORY; granted & 24h freezeCount > 0)
+        FREEZER_ONLY,
+        HYPEROS_LISTED_AND_FREEZER,
+        HYPEROS_UNAVAILABLE_AND_FREEZER,
         UNKNOWN_DOZE_AND_FREEZER,
+        HYPEROS_UNKNOWN_DOZE_LISTED_FREEZER,
+        HYPEROS_UNKNOWN_DOZE_UNAVAILABLE_FREEZER,
+        // Checking & neutral unknown states (Tone.NEUTRAL)
+        HYPEROS_UNKNOWN_DOZE_LISTED,
         CHECKING,
         UNKNOWN
     }
-    enum UnrestrictedListDetail { HIDDEN, LISTED, UNLISTED, UNAVAILABLE, CHECKING, UNKNOWN }
     enum DeepDozeDetail { OK, SHORTENED, CHECKING, UNKNOWN, REQUIRES_ACCESS }
 
     record Evaluation(
@@ -50,9 +72,7 @@ final class EnvironmentUiModel {
             Tone keepAliveTone,
             KeepAliveDetail keepAliveDetail,
             ActionKind keepAliveAction,
-            Tone unrestrictedListTone,
-            UnrestrictedListDetail unrestrictedListDetail,
-            ActionKind unrestrictedListAction,
+            boolean needsGmsGuardAttention,
             Tone deepDozeTone,
             DeepDozeDetail deepDozeDetail,
             ActionKind deepDozeAction,
@@ -154,88 +174,146 @@ final class EnvironmentUiModel {
             autoSyncDetail = diagnosticsBusy ? AutoSyncDetail.CHECKING : AutoSyncDetail.UNKNOWN;
         }
 
-        // 4. GMS background keep-alive & freeze status (hidden when GMS is disabled/missing).
-        // Unexempt GMS battery optimization is an actionable anomaly; system-level HyperOS freezes
-        // when GMS is already exempt (or Doze state unknown) are non-root system advisories.
+        // 4. Unified GMS background keep-alive, HyperOS unrestricted list, and 24h freeze status.
+        // Hidden when GMS is disabled/missing. When MILLET_NO_RESTRICT_APP is readable (listed or
+        // unlisted), HyperOS avoids per-app battery screens that hide Play services' toggle and
+        // routes Doze anomalies to Android's battery-optimization screen; when the list key is
+        // unreadable (null), battery-settings routing stays available for ROMs that expose a toggle.
         Tone keepAliveTone;
         KeepAliveDetail keepAliveDetail;
         ActionKind keepAliveAction;
         boolean gmsDisabled = Boolean.FALSE.equals(policy.gmsAvailable());
+        boolean gmsReady = Boolean.TRUE.equals(policy.gmsAvailable());
+        boolean hyperOsListReadable = hyperOsSupported && gmsUnrestrictedListed != null;
+        boolean needsGmsGuardAttention = hyperOsSupported
+                && gmsReady
+                && Boolean.FALSE.equals(gmsUnrestrictedListed);
         if (gmsDisabled) {
             keepAliveTone = Tone.NEUTRAL;
             keepAliveDetail = KeepAliveDetail.HIDDEN;
             keepAliveAction = ActionKind.NONE;
+        } else if (!gmsReady) {
+            keepAliveTone = Tone.NEUTRAL;
+            keepAliveDetail = diagnosticsBusy ? KeepAliveDetail.CHECKING : KeepAliveDetail.UNKNOWN;
+            keepAliveAction = hyperOsListReadable
+                    ? ActionKind.OPEN_GMS_GUARD_SETTINGS
+                    : ActionKind.OPEN_GMS_BATTERY_SETTINGS;
         } else {
             boolean dozeAnomaly = policy.hasGmsDozeAnomaly();
             boolean freezerObserved = ownAccess && policy.hasGmsFreezerAnomaly();
-            if (dozeAnomaly && freezerObserved) {
+            boolean hyperOsUnlisted = hyperOsSupported && Boolean.FALSE.equals(gmsUnrestrictedListed);
+            boolean hyperOsListed = hyperOsSupported && Boolean.TRUE.equals(gmsUnrestrictedListed);
+            if (dozeAnomaly && hyperOsUnlisted) {
                 keepAliveTone = Tone.ANOMALY;
-                keepAliveDetail = KeepAliveDetail.DOZE_AND_FREEZER;
-                keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                keepAliveDetail = freezerObserved
+                        ? KeepAliveDetail.HYPEROS_DOZE_UNLISTED_AND_FREEZER
+                        : KeepAliveDetail.HYPEROS_DOZE_AND_UNLISTED;
+                keepAliveAction = ActionKind.OPEN_GMS_DOZE_SETTINGS;
+            } else if (dozeAnomaly && hyperOsListed) {
+                keepAliveTone = Tone.ANOMALY;
+                keepAliveDetail = freezerObserved
+                        ? KeepAliveDetail.HYPEROS_DOZE_LISTED_AND_FREEZER
+                        : KeepAliveDetail.HYPEROS_DOZE_LISTED;
+                keepAliveAction = ActionKind.OPEN_GMS_DOZE_SETTINGS;
             } else if (dozeAnomaly) {
                 keepAliveTone = Tone.ANOMALY;
-                keepAliveDetail = KeepAliveDetail.DOZE_ONLY;
+                keepAliveDetail = freezerObserved
+                        ? KeepAliveDetail.DOZE_AND_FREEZER
+                        : KeepAliveDetail.DOZE_ONLY;
                 keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
-            } else if (Boolean.TRUE.equals(policy.gmsAvailable())
-                    && Boolean.TRUE.equals(policy.gmsIgnoresDoze())) {
-                if (!ownAccess) {
-                    keepAliveTone = Tone.NEUTRAL;
-                    keepAliveDetail = KeepAliveDetail.UNGRANTED_DOZE_OK;
-                    keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
-                } else if (freezerObserved) {
-                    keepAliveTone = Tone.ADVISORY;
-                    keepAliveDetail = KeepAliveDetail.FREEZER_ONLY;
-                    keepAliveAction = ActionKind.SHOW_GMS_FREEZER_DIALOG;
-                } else if (policy.gmsFreezer() != null) {
-                    keepAliveTone = Tone.OK;
-                    keepAliveDetail = KeepAliveDetail.OK_FULL;
-                    keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+            } else if (hyperOsUnlisted) {
+                keepAliveTone = Tone.ANOMALY;
+                keepAliveDetail = freezerObserved
+                        ? KeepAliveDetail.HYPEROS_UNLISTED_AND_FREEZER
+                        : KeepAliveDetail.HYPEROS_UNLISTED;
+                keepAliveAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
+            } else if (Boolean.TRUE.equals(policy.gmsIgnoresDoze())) {
+                if (!hyperOsSupported) {
+                    if (!ownAccess) {
+                        keepAliveTone = Tone.NEUTRAL;
+                        keepAliveDetail = KeepAliveDetail.UNGRANTED_DOZE_OK;
+                        keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                    } else if (freezerObserved) {
+                        keepAliveTone = Tone.ADVISORY;
+                        keepAliveDetail = KeepAliveDetail.FREEZER_ONLY;
+                        keepAliveAction = ActionKind.SHOW_GMS_FREEZER_DIALOG;
+                    } else if (policy.gmsFreezer() != null) {
+                        keepAliveTone = Tone.OK;
+                        keepAliveDetail = KeepAliveDetail.OK_FULL;
+                        keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                    } else {
+                        keepAliveTone = Tone.OK;
+                        keepAliveDetail = KeepAliveDetail.OK_DOZE;
+                        keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                    }
+                } else if (hyperOsListed) {
+                    if (!ownAccess) {
+                        keepAliveTone = Tone.NEUTRAL;
+                        keepAliveDetail = KeepAliveDetail.HYPEROS_UNGRANTED_LISTED;
+                        keepAliveAction = ActionKind.OPEN_SETTINGS_TAB;
+                    } else if (freezerObserved) {
+                        keepAliveTone = Tone.ADVISORY;
+                        keepAliveDetail = KeepAliveDetail.HYPEROS_LISTED_AND_FREEZER;
+                        keepAliveAction = ActionKind.SHOW_GMS_FREEZER_DIALOG;
+                    } else if (policy.gmsFreezer() != null) {
+                        keepAliveTone = Tone.OK;
+                        keepAliveDetail = KeepAliveDetail.HYPEROS_OK_FULL;
+                        keepAliveAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
+                    } else {
+                        keepAliveTone = Tone.OK;
+                        keepAliveDetail = KeepAliveDetail.HYPEROS_OK_LISTED;
+                        keepAliveAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
+                    }
                 } else {
-                    keepAliveTone = Tone.OK;
-                    keepAliveDetail = KeepAliveDetail.OK_DOZE;
-                    keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                    // HyperOS with unreadable/absent MILLET_NO_RESTRICT_APP key (null):
+                    // stays non-blocking and preserves system battery routing when granted
+                    // so older MIUI / Global ROMs with a per-app toggle are never dead-ended.
+                    if (!ownAccess) {
+                        keepAliveTone = Tone.NEUTRAL;
+                        keepAliveDetail = KeepAliveDetail.HYPEROS_UNGRANTED_UNAVAILABLE;
+                        keepAliveAction = ActionKind.OPEN_SETTINGS_TAB;
+                    } else if (freezerObserved) {
+                        keepAliveTone = Tone.ADVISORY;
+                        keepAliveDetail = KeepAliveDetail.HYPEROS_UNAVAILABLE_AND_FREEZER;
+                        keepAliveAction = ActionKind.SHOW_GMS_FREEZER_DIALOG;
+                    } else if (policy.gmsFreezer() != null) {
+                        keepAliveTone = Tone.OK;
+                        keepAliveDetail = KeepAliveDetail.HYPEROS_OK_UNAVAILABLE_FULL;
+                        keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                    } else {
+                        keepAliveTone = Tone.OK;
+                        keepAliveDetail = KeepAliveDetail.HYPEROS_OK_UNAVAILABLE_DOZE;
+                        keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                    }
                 }
             } else if (freezerObserved) {
                 keepAliveTone = Tone.ADVISORY;
-                keepAliveDetail = KeepAliveDetail.UNKNOWN_DOZE_AND_FREEZER;
-                keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                if (!hyperOsSupported) {
+                    keepAliveDetail = KeepAliveDetail.UNKNOWN_DOZE_AND_FREEZER;
+                    keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                } else if (hyperOsListed) {
+                    keepAliveDetail = KeepAliveDetail.HYPEROS_UNKNOWN_DOZE_LISTED_FREEZER;
+                    keepAliveAction = ActionKind.SHOW_GMS_FREEZER_DIALOG;
+                } else {
+                    keepAliveDetail = KeepAliveDetail.HYPEROS_UNKNOWN_DOZE_UNAVAILABLE_FREEZER;
+                    keepAliveAction = ActionKind.SHOW_GMS_FREEZER_DIALOG;
+                }
             } else {
                 keepAliveTone = Tone.NEUTRAL;
-                keepAliveDetail = diagnosticsBusy ? KeepAliveDetail.CHECKING : KeepAliveDetail.UNKNOWN;
-                keepAliveAction = ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+                if (diagnosticsBusy) {
+                    keepAliveDetail = KeepAliveDetail.CHECKING;
+                } else if (hyperOsListed) {
+                    keepAliveDetail = KeepAliveDetail.HYPEROS_UNKNOWN_DOZE_LISTED;
+                } else {
+                    keepAliveDetail = KeepAliveDetail.UNKNOWN;
+                }
+                keepAliveAction = hyperOsListed
+                        ? ActionKind.OPEN_GMS_GUARD_SETTINGS
+                        : ActionKind.OPEN_GMS_BATTERY_SETTINGS;
             }
         }
 
-        // 5. HyperOS Play services unrestricted battery list (shown only on HyperOS/MIUI while GMS is not disabled).
-        Tone unrestrictedListTone;
-        UnrestrictedListDetail unrestrictedListDetail;
-        ActionKind unrestrictedListAction;
-        boolean unrestrictedApplicable = hyperOsSupported && !gmsDisabled;
-        if (!unrestrictedApplicable) {
-            unrestrictedListTone = Tone.NEUTRAL;
-            unrestrictedListDetail = UnrestrictedListDetail.HIDDEN;
-            unrestrictedListAction = ActionKind.NONE;
-        } else if (!Boolean.TRUE.equals(policy.gmsAvailable())) {
-            unrestrictedListTone = Tone.NEUTRAL;
-            unrestrictedListDetail = diagnosticsBusy
-                    ? UnrestrictedListDetail.CHECKING
-                    : UnrestrictedListDetail.UNKNOWN;
-            unrestrictedListAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
-        } else if (Boolean.TRUE.equals(gmsUnrestrictedListed)) {
-            unrestrictedListTone = Tone.OK;
-            unrestrictedListDetail = UnrestrictedListDetail.LISTED;
-            unrestrictedListAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
-        } else if (Boolean.FALSE.equals(gmsUnrestrictedListed)) {
-            unrestrictedListTone = Tone.ANOMALY;
-            unrestrictedListDetail = UnrestrictedListDetail.UNLISTED;
-            unrestrictedListAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
-        } else {
-            unrestrictedListTone = Tone.NEUTRAL;
-            unrestrictedListDetail = UnrestrictedListDetail.UNAVAILABLE;
-            unrestrictedListAction = ActionKind.OPEN_GMS_GUARD_SETTINGS;
-        }
-
-        // 6. System deep sleep (requires DUMP access; shortened threshold has no system UI switch, so advisory).
+        // 5. System deep sleep (requires DUMP access; shortened threshold has no system UI switch, so advisory).
         Tone deepDozeTone;
         DeepDozeDetail deepDozeDetail;
         ActionKind deepDozeAction;
@@ -261,13 +339,12 @@ final class EnvironmentUiModel {
             deepDozeAction = ActionKind.SHOW_DEEP_DOZE_DIALOG;
         }
 
-        int totalItems = gmsDisabled ? 4 : (hyperOsSupported ? 6 : 5);
+        int totalItems = gmsDisabled ? 4 : 5;
         int anomalyCount = 0;
         if (networkTone == Tone.ANOMALY) anomalyCount++;
         if (gmsTone == Tone.ANOMALY) anomalyCount++;
         if (autoSyncTone == Tone.ANOMALY) anomalyCount++;
         if (!gmsDisabled && keepAliveTone == Tone.ANOMALY) anomalyCount++;
-        if (unrestrictedApplicable && unrestrictedListTone == Tone.ANOMALY) anomalyCount++;
 
         int advisoryCount = 0;
         if (!gmsDisabled && keepAliveTone == Tone.ADVISORY) advisoryCount++;
@@ -280,14 +357,11 @@ final class EnvironmentUiModel {
                         || (!gmsDisabled && policy.gmsIgnoresDoze() == null)
                         || (ownAccess && (policy.deepDoze() == null
                                 || (!gmsDisabled && policy.gmsFreezer() == null)))));
-        boolean unrestrictedResolvedOrUnsupported = !unrestrictedApplicable
-                || unrestrictedListTone == Tone.OK
-                || unrestrictedListDetail == UnrestrictedListDetail.UNAVAILABLE;
         boolean coreChecksOk = networkTone == Tone.OK
                 && gmsTone == Tone.OK
                 && autoSyncTone == Tone.OK
                 && Boolean.TRUE.equals(policy.gmsIgnoresDoze())
-                && unrestrictedResolvedOrUnsupported;
+                && !needsGmsGuardAttention;
         boolean privilegedChecksResolved = !ownAccess
                 || ((keepAliveTone == Tone.OK || keepAliveTone == Tone.ADVISORY)
                         && (deepDozeTone == Tone.OK || deepDozeTone == Tone.ADVISORY));
@@ -327,9 +401,7 @@ final class EnvironmentUiModel {
                 keepAliveTone,
                 keepAliveDetail,
                 keepAliveAction,
-                unrestrictedListTone,
-                unrestrictedListDetail,
-                unrestrictedListAction,
+                needsGmsGuardAttention,
                 deepDozeTone,
                 deepDozeDetail,
                 deepDozeAction,

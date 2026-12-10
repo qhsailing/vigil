@@ -89,6 +89,10 @@ public class MainActivity extends AppCompatActivity {
     private boolean resumed;
     private boolean envExpanded;
     private EnvironmentUiModel.Evaluation lastEnvEval;
+    private NetworkProbe.State lastEnvProbeState = NetworkProbe.State.NOT_CHECKED;
+    private SystemPushPolicy lastEnvPolicy;
+    private boolean lastEnvNetworkBusy;
+    private boolean lastEnvDiagnosticsBusy;
     private int lastEnvPolicyRevision = -1;
     private boolean lastGmsPackageInstalled;
     java.util.function.BooleanSupplier envAccessChecker = () -> DirectGmsAccess.isReady(this);
@@ -312,10 +316,8 @@ public class MainActivity extends AppCompatActivity {
                 lastEnvEval != null ? lastEnvEval.gmsAction() : EnvironmentUiModel.ActionKind.OPEN_GMS_APP_SETTINGS));
         ui(R.id.syncSettingsBtn).setOnClickListener(v -> handleEnvironmentAction(
                 lastEnvEval != null ? lastEnvEval.autoSyncAction() : EnvironmentUiModel.ActionKind.OPEN_SYNC_SETTINGS));
-        ui(R.id.envKeepAliveActionBtn).setOnClickListener(v -> handleEnvironmentAction(
-                lastEnvEval != null ? lastEnvEval.keepAliveAction() : EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS));
-        ui(R.id.envUnrestrictedActionBtn).setOnClickListener(v -> handleEnvironmentAction(
-                lastEnvEval != null ? lastEnvEval.unrestrictedListAction() : EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS));
+        ui(R.id.envKeepAliveActionBtn).setOnClickListener(v -> handleKeepAliveEnvironmentClick());
+        ui(R.id.envGmsGuardActionBtn).setOnClickListener(v -> handleGmsGuardButtonClick());
 
         bindEnvRowInteraction(ui(R.id.envRowNetwork),
                 () -> lastEnvEval != null ? lastEnvEval.networkAction() : EnvironmentUiModel.ActionKind.OPEN_WIRELESS_SETTINGS);
@@ -324,9 +326,10 @@ public class MainActivity extends AppCompatActivity {
         bindEnvRowInteraction(ui(R.id.envRowAutoSync),
                 () -> lastEnvEval != null ? lastEnvEval.autoSyncAction() : EnvironmentUiModel.ActionKind.OPEN_SYNC_SETTINGS);
         bindEnvRowInteraction(ui(R.id.envRowGmsKeepAlive),
-                () -> lastEnvEval != null ? lastEnvEval.keepAliveAction() : EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS);
-        bindEnvRowInteraction(ui(R.id.envRowGmsUnrestricted),
-                () -> lastEnvEval != null ? lastEnvEval.unrestrictedListAction() : EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS);
+                () -> lastEnvEval != null
+                        ? lastEnvEval.keepAliveAction()
+                        : defaultKeepAliveFallbackAction(),
+                this::handleKeepAliveEnvironmentClick);
         bindEnvRowInteraction(ui(R.id.envRowDeepDoze),
                 () -> lastEnvEval != null ? lastEnvEval.deepDozeAction() : EnvironmentUiModel.ActionKind.OPEN_SETTINGS_TAB);
 
@@ -790,27 +793,29 @@ public class MainActivity extends AppCompatActivity {
     void renderConnection(PushRuntime.PolicySnapshot snapshot) {
         PushRuntime.ProbeSnapshot probe = PushRuntime.probeSnapshot;
         boolean ownAccess = DirectGmsAccess.isReady(this);
+        boolean envAccess = envAccessChecker.getAsBoolean();
         if (!ownAccess) {
-            if (PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals()
-                    || PushRuntime.policySnapshot.appPolicy().lockedAppsFromDump()) {
+            if (!envAccess && (PushRuntime.policySnapshot.systemPolicy().hasDiagnosticDumpSignals()
+                    || PushRuntime.policySnapshot.appPolicy().lockedAppsFromDump())) {
                 PushRuntime.clearPrivilegedPolicySignals();
             }
             clearPrivilegedRowSignals();
         }
-        SystemPushPolicy policy = ownAccess
+        SystemPushPolicy policy = envAccess
                 ? snapshot.systemPolicy()
                 : snapshot.systemPolicy().withoutDiagnosticDumpSignals();
         policy = applyGmsAvailableTestOverride(policy);
         boolean romSupported = GmsFreezeGuard.isHyperOsDevice();
-        boolean liveGmsAvailable = romSupported && GmsFreezeGuard.isGmsAvailable(this);
+        Boolean liveGmsAvailable = romSupported ? GmsFreezeGuard.readGmsAvailableState(this) : null;
         policy = reconcileHyperOsGmsAvailability(policy, romSupported, liveGmsAvailable);
-        Boolean gmsListed = romSupported && liveGmsAvailable
+        boolean gmsReady = Boolean.TRUE.equals(policy.gmsAvailable());
+        Boolean gmsListed = romSupported && gmsReady
                 ? GmsFreezeGuard.readGmsListed(this)
                 : null;
         renderEnvironment(
                 probe.state(),
                 policy,
-                ownAccess,
+                envAccess,
                 PushRuntime.busy(),
                 PushRuntime.isDiagnosticsBusy(),
                 romSupported,
@@ -818,7 +823,7 @@ public class MainActivity extends AppCompatActivity {
         lastEnvPolicyRevision = snapshot.revision();
         EnhancedStatus.Snapshot enhanced = EnhancedRuntime.snapshot(this);
         renderEnhanced(enhanced);
-        renderGmsGuardSettings(romSupported, liveGmsAvailable, gmsListed);
+        renderGmsGuardSettings(romSupported, gmsReady, gmsListed);
         maybeCompleteManualToolbarRefresh(snapshot, probe, enhanced);
         continuePendingShizukuGrant();
     }
@@ -902,7 +907,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void bindEnvRowInteraction(View row, Supplier<EnvironmentUiModel.ActionKind> actionSupplier) {
-        row.setOnClickListener(v -> handleEnvironmentAction(actionSupplier.get()));
+        bindEnvRowInteraction(row, actionSupplier, () -> handleEnvironmentAction(actionSupplier.get()));
+    }
+
+    private void bindEnvRowInteraction(
+            View row,
+            Supplier<EnvironmentUiModel.ActionKind> actionSupplier,
+            Runnable onClick) {
+        row.setOnClickListener(v -> onClick.run());
         ViewCompat.setAccessibilityDelegate(row, new AccessibilityDelegateCompat() {
             @Override
             public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfoCompat info) {
@@ -927,6 +939,8 @@ public class MainActivity extends AppCompatActivity {
             case OPEN_SYNC_SETTINGS: return R.string.env_a11y_open_sync_settings;
             case OPEN_GMS_BATTERY_SETTINGS:
                 return gmsPackageInstalled ? R.string.env_a11y_open_gms_battery : R.string.env_a11y_open_sync_settings;
+            case OPEN_GMS_DOZE_SETTINGS:
+                return gmsPackageInstalled ? R.string.env_a11y_open_gms_doze_settings : R.string.env_a11y_open_sync_settings;
             case OPEN_GMS_GUARD_SETTINGS:
                 return R.string.env_action_open_gms_guard;
             case OPEN_SETTINGS_TAB: return R.string.env_a11y_open_settings_tab;
@@ -945,25 +959,30 @@ public class MainActivity extends AppCompatActivity {
                 : R.string.env_deep_doze_info_dialog_body;
     }
 
-    private int gmsFreezerDialogBodyRes() {
-        if (!GmsFreezeGuard.isHyperOsDevice()) {
-            return R.string.env_gms_freezer_dialog_body;
-        }
-        Boolean listed = GmsFreezeGuard.readGmsListed(this);
-        if (Boolean.TRUE.equals(listed)) {
+    private EnvironmentUiModel.ActionKind defaultKeepAliveFallbackAction() {
+        return GmsFreezeGuard.isHyperOsDevice() && GmsFreezeGuard.readGmsListed(this) != null
+                ? EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS
+                : EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS;
+    }
+
+    private static int gmsFreezerDialogBodyRes(EnvironmentUiModel.KeepAliveDetail detail) {
+        if (detail == EnvironmentUiModel.KeepAliveDetail.HYPEROS_LISTED_AND_FREEZER
+                || detail == EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNKNOWN_DOZE_LISTED_FREEZER) {
             return R.string.env_gms_freezer_dialog_body_listed;
         }
-        if (Boolean.FALSE.equals(listed)) {
-            return R.string.env_gms_freezer_dialog_body_unlisted;
+        if (detail == EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNAVAILABLE_AND_FREEZER
+                || detail == EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNKNOWN_DOZE_UNAVAILABLE_FREEZER) {
+            return R.string.env_gms_freezer_dialog_body_hyperos;
         }
         return R.string.env_gms_freezer_dialog_body;
     }
 
-    private int gmsFreezerDialogPositiveRes() {
-        Boolean listed = GmsFreezeGuard.isHyperOsDevice() ? GmsFreezeGuard.readGmsListed(this) : null;
-        return Boolean.FALSE.equals(listed)
-                ? R.string.env_action_open_gms_guard
-                : R.string.env_action_gms_battery;
+    private static int gmsFreezerDialogPositiveRes(EnvironmentUiModel.KeepAliveDetail detail) {
+        if (detail == EnvironmentUiModel.KeepAliveDetail.HYPEROS_LISTED_AND_FREEZER
+                || detail == EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNKNOWN_DOZE_LISTED_FREEZER) {
+            return 0;
+        }
+        return R.string.env_action_gms_battery;
     }
 
     private static SystemPushPolicy applyGmsAvailableTestOverride(SystemPushPolicy policy) {
@@ -980,55 +999,158 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static SystemPushPolicy reconcileHyperOsGmsAvailability(
-            SystemPushPolicy policy, boolean romSupported, boolean liveGmsAvailable) {
-        if (!romSupported || policy == null) {
+            SystemPushPolicy policy, boolean romSupported, Boolean liveGmsAvailable) {
+        if (!romSupported || policy == null || liveGmsAvailable == null) {
             return policy;
         }
-        if (!liveGmsAvailable && !Boolean.FALSE.equals(policy.gmsAvailable())) {
+        if (Boolean.FALSE.equals(liveGmsAvailable) && !Boolean.FALSE.equals(policy.gmsAvailable())) {
             return SystemPushPolicy.evaluate(
                     Boolean.FALSE, null, policy.autoSyncEnabled(), null, policy.deepDoze());
         }
-        if (liveGmsAvailable && Boolean.FALSE.equals(policy.gmsAvailable())) {
+        if (Boolean.TRUE.equals(liveGmsAvailable) && !Boolean.TRUE.equals(policy.gmsAvailable())) {
             return SystemPushPolicy.evaluate(
                     Boolean.TRUE, null, policy.autoSyncEnabled(), null, policy.deepDoze());
         }
         return policy;
     }
 
+    private record LiveEnvironmentCheck(
+            NetworkProbe.State probeState,
+            SystemPushPolicy policy,
+            boolean ownAccess,
+            boolean networkBusy,
+            boolean diagnosticsBusy,
+            boolean romSupported,
+            Boolean gmsListed,
+            EnvironmentUiModel.Evaluation eval) { }
+
+    private LiveEnvironmentCheck evaluateLiveEnvironmentSnapshot() {
+        boolean ownAccess = envAccessChecker.getAsBoolean();
+        boolean romSupported = GmsFreezeGuard.isHyperOsDevice();
+        Boolean liveGmsAvailable = romSupported ? GmsFreezeGuard.readGmsAvailableState(this) : null;
+        NetworkProbe.State probeState;
+        SystemPushPolicy basePolicy;
+        boolean networkBusy;
+        boolean diagnosticsBusy;
+        if (lastEnvPolicyRevision >= 0) {
+            PushRuntime.PolicySnapshot latest = PushRuntime.policySnapshot;
+            probeState = PushRuntime.probeSnapshot.state();
+            basePolicy = latest.systemPolicy();
+            networkBusy = PushRuntime.busy();
+            diagnosticsBusy = PushRuntime.isDiagnosticsBusy();
+        } else {
+            probeState = lastEnvProbeState;
+            basePolicy = lastEnvPolicy;
+            networkBusy = lastEnvNetworkBusy;
+            diagnosticsBusy = lastEnvDiagnosticsBusy;
+        }
+        SystemPushPolicy latestPolicy = reconcileHyperOsGmsAvailability(
+                applyGmsAvailableTestOverride(basePolicy), romSupported, liveGmsAvailable);
+        if (lastEnvPolicyRevision >= 0
+                && latestPolicy != null
+                && Boolean.TRUE.equals(latestPolicy.gmsAvailable())) {
+            Boolean liveDoze = PushRuntime.readGmsDoze(this);
+            if (liveDoze != null && !liveDoze.equals(latestPolicy.gmsIgnoresDoze())) {
+                latestPolicy = SystemPushPolicy.evaluate(
+                        Boolean.TRUE,
+                        liveDoze,
+                        latestPolicy.autoSyncEnabled(),
+                        latestPolicy.gmsFreezer(),
+                        latestPolicy.deepDoze());
+            }
+        }
+        Boolean gmsListed = romSupported && latestPolicy != null && Boolean.TRUE.equals(latestPolicy.gmsAvailable())
+                ? GmsFreezeGuard.readGmsListed(this)
+                : null;
+        EnvironmentUiModel.Evaluation eval = EnvironmentUiModel.evaluate(
+                probeState,
+                latestPolicy,
+                ownAccess,
+                networkBusy,
+                diagnosticsBusy,
+                romSupported,
+                gmsListed);
+        return new LiveEnvironmentCheck(
+                probeState, latestPolicy, ownAccess, networkBusy, diagnosticsBusy, romSupported, gmsListed, eval);
+    }
+
+    private void applyLiveEnvironmentToUi(LiveEnvironmentCheck live) {
+        if (lastEnvPolicyRevision >= 0) {
+            int savedRevision = lastEnvPolicyRevision;
+            renderEnvironment(
+                    live.probeState(),
+                    live.policy(),
+                    live.ownAccess(),
+                    live.networkBusy(),
+                    live.diagnosticsBusy(),
+                    live.romSupported(),
+                    live.gmsListed());
+            lastEnvPolicyRevision = savedRevision;
+            boolean gmsReady = live.policy() != null && Boolean.TRUE.equals(live.policy().gmsAvailable());
+            renderGmsGuardSettings(live.romSupported(), gmsReady, live.gmsListed());
+        } else {
+            lastEnvEval = live.eval();
+        }
+    }
+
+    private void handleKeepAliveEnvironmentClick() {
+        if (lastEnvEval == null) {
+            handleEnvironmentAction(defaultKeepAliveFallbackAction(), null);
+            return;
+        }
+        LiveEnvironmentCheck live = evaluateLiveEnvironmentSnapshot();
+        if (live.eval().keepAliveAction() != lastEnvEval.keepAliveAction()
+                || live.eval().keepAliveDetail() != lastEnvEval.keepAliveDetail()) {
+            applyLiveEnvironmentToUi(live);
+        }
+        handleEnvironmentAction(live.eval().keepAliveAction(), live.eval().keepAliveDetail());
+    }
+
+    private void handleGmsGuardButtonClick() {
+        if (lastEnvEval == null) {
+            openGmsGuardSettingsCard();
+            return;
+        }
+        LiveEnvironmentCheck live = evaluateLiveEnvironmentSnapshot();
+        if (!live.eval().needsGmsGuardAttention()
+                && live.eval().keepAliveAction() != EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS) {
+            applyLiveEnvironmentToUi(live);
+            return;
+        }
+        openGmsGuardSettingsCard();
+    }
+
     private boolean isEnvDialogActionStillValid(EnvironmentUiModel.ActionKind kind) {
         if (lastEnvEval == null) return false;
         if (!envAccessChecker.getAsBoolean()) {
+            dismissEnvInfoDialog();
             renderConnection();
             return false;
         }
-        EnvironmentUiModel.Evaluation eval = lastEnvEval;
-        if (lastEnvPolicyRevision >= 0) {
-            PushRuntime.PolicySnapshot latest = PushRuntime.policySnapshot;
-            boolean romSupported = GmsFreezeGuard.isHyperOsDevice();
-            boolean liveGmsAvailable = romSupported && GmsFreezeGuard.isGmsAvailable(this);
-            SystemPushPolicy latestPolicy = reconcileHyperOsGmsAvailability(
-                    applyGmsAvailableTestOverride(latest.systemPolicy()), romSupported, liveGmsAvailable);
-            Boolean gmsListed = romSupported && liveGmsAvailable
-                    ? GmsFreezeGuard.readGmsListed(this)
-                    : null;
-            eval = EnvironmentUiModel.evaluate(
-                    PushRuntime.probeSnapshot.state(),
-                    latestPolicy,
-                    true,
-                    PushRuntime.busy(),
-                    PushRuntime.isDiagnosticsBusy(),
-                    romSupported,
-                    gmsListed);
-        }
+        LiveEnvironmentCheck live = evaluateLiveEnvironmentSnapshot();
+        EnvironmentUiModel.Evaluation eval = live.eval();
         if (kind == EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG) {
-            return eval.keepAliveAction() == kind
-                    && activeEnvDialogBodyRes == gmsFreezerDialogBodyRes()
-                    && activeEnvDialogPositiveRes == gmsFreezerDialogPositiveRes();
+            boolean stillValid = eval.keepAliveAction() == kind
+                    && activeEnvDialogBodyRes == gmsFreezerDialogBodyRes(eval.keepAliveDetail())
+                    && activeEnvDialogPositiveRes == gmsFreezerDialogPositiveRes(eval.keepAliveDetail());
+            if (!stillValid) {
+                dismissEnvInfoDialog();
+                if (lastEnvPolicyRevision >= 0) {
+                    applyLiveEnvironmentToUi(live);
+                }
+            }
+            return stillValid;
         }
         return false;
     }
 
     private void handleEnvironmentAction(EnvironmentUiModel.ActionKind action) {
+        handleEnvironmentAction(action, lastEnvEval != null ? lastEnvEval.keepAliveDetail() : null);
+    }
+
+    private void handleEnvironmentAction(
+            EnvironmentUiModel.ActionKind action,
+            EnvironmentUiModel.KeepAliveDetail keepAliveDetail) {
         if (action == null || action == EnvironmentUiModel.ActionKind.NONE) return;
         switch (action) {
             case OPEN_WIRELESS_SETTINGS:
@@ -1046,31 +1168,26 @@ public class MainActivity extends AppCompatActivity {
             case OPEN_GMS_BATTERY_SETTINGS:
                 if (!HyperOsSettings.openGmsBatterySettings(this)) message(getString(R.string.page_missing));
                 break;
+            case OPEN_GMS_DOZE_SETTINGS:
+                if (!HyperOsSettings.openGmsDozeExemptionSettings(this)) message(getString(R.string.page_missing));
+                break;
             case SHOW_GMS_FREEZER_DIALOG: {
-                Boolean listed = GmsFreezeGuard.isHyperOsDevice() ? GmsFreezeGuard.readGmsListed(this) : null;
-                boolean offerUnrestrictedList = Boolean.FALSE.equals(listed);
-                Runnable openBattery = () -> {
-                    if (!HyperOsSettings.openGmsBatterySettings(this)) {
-                        message(getString(R.string.page_missing));
-                    }
-                };
-                if (offerUnrestrictedList) {
-                    showEnvInfoDialog(
-                            EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG,
-                            R.string.env_gms_freezer_dialog_title,
-                            gmsFreezerDialogBodyRes(),
-                            R.string.env_action_open_gms_guard,
-                            this::openGmsGuardSettingsCard,
-                            R.string.env_action_gms_battery,
-                            openBattery);
-                } else {
-                    showEnvInfoDialog(
-                            EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG,
-                            R.string.env_gms_freezer_dialog_title,
-                            gmsFreezerDialogBodyRes(),
-                            R.string.env_action_gms_battery,
-                            openBattery);
+                int bodyRes = gmsFreezerDialogBodyRes(keepAliveDetail);
+                int positiveRes = gmsFreezerDialogPositiveRes(keepAliveDetail);
+                Runnable positiveAction = null;
+                if (positiveRes == R.string.env_action_gms_battery) {
+                    positiveAction = () -> {
+                        if (!HyperOsSettings.openGmsBatterySettings(this)) {
+                            message(getString(R.string.page_missing));
+                        }
+                    };
                 }
+                showEnvInfoDialog(
+                        EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG,
+                        R.string.env_gms_freezer_dialog_title,
+                        bodyRes,
+                        positiveRes,
+                        positiveAction);
                 break;
             }
             case OPEN_GMS_GUARD_SETTINGS:
@@ -1102,17 +1219,6 @@ public class MainActivity extends AppCompatActivity {
             int bodyRes,
             int positiveRes,
             Runnable positiveAction) {
-        showEnvInfoDialog(kind, titleRes, bodyRes, positiveRes, positiveAction, 0, null);
-    }
-
-    private void showEnvInfoDialog(
-            EnvironmentUiModel.ActionKind kind,
-            int titleRes,
-            int bodyRes,
-            int positiveRes,
-            Runnable positiveAction,
-            int neutralRes,
-            Runnable neutralAction) {
         if (isFinishing() || isDestroyed()) return;
         dismissEnvInfoDialog();
         final long dialogGeneration = ++activeEnvDialogGeneration;
@@ -1120,7 +1226,7 @@ public class MainActivity extends AppCompatActivity {
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
                 .setTitle(titleRes)
                 .setMessage(bodyRes);
-        if (positiveAction != null) {
+        if (positiveRes != 0 && positiveAction != null) {
             builder.setPositiveButton(positiveRes, (d, which) -> {
                 if (isFinishing() || isDestroyed()
                         || activeEnvDialogGeneration != dialogGeneration
@@ -1129,20 +1235,15 @@ public class MainActivity extends AppCompatActivity {
                         || !isEnvDialogActionStillValid(kind)) {
                     return;
                 }
+                // Synchronously invalidate before running the action so back-to-back queued
+                // clicks cannot fire twice before AlertDialog's asynchronous OnDismissListener runs.
+                activeEnvDialogGeneration++;
+                activeEnvInfoDialog = null;
+                activeEnvDialogAction = null;
+                activeEnvDialogBodyRes = 0;
+                activeEnvDialogPositiveRes = 0;
                 positiveAction.run();
             }).setNegativeButton(R.string.about_close_action, null);
-            if (neutralRes != 0 && neutralAction != null) {
-                builder.setNeutralButton(neutralRes, (d, which) -> {
-                    if (isFinishing() || isDestroyed()
-                            || activeEnvDialogGeneration != dialogGeneration
-                            || activeEnvInfoDialog != dialogRef[0]
-                            || activeEnvDialogAction != kind
-                            || !isEnvDialogActionStillValid(kind)) {
-                        return;
-                    }
-                    neutralAction.run();
-                });
-            }
         } else {
             builder.setPositiveButton(R.string.about_close_action, null);
         }
@@ -1206,13 +1307,17 @@ public class MainActivity extends AppCompatActivity {
         EnvironmentUiModel.Evaluation eval = EnvironmentUiModel.evaluate(
                 probeState, policy, ownAccess, networkBusy, diagnosticsBusy, romSupported, gmsListed);
         lastEnvEval = eval;
+        lastEnvProbeState = probeState;
+        lastEnvPolicy = policy;
+        lastEnvNetworkBusy = networkBusy;
+        lastEnvDiagnosticsBusy = diagnosticsBusy;
         lastEnvPolicyRevision = -1;
         lastGmsPackageInstalled = HyperOsSettings.isPackageInstalled(this, SystemPushPolicy.GMS_PACKAGE);
 
         if (activeEnvDialogAction == EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG
                 && (eval.keepAliveAction() != EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG
-                        || activeEnvDialogBodyRes != gmsFreezerDialogBodyRes()
-                        || activeEnvDialogPositiveRes != gmsFreezerDialogPositiveRes())) {
+                        || activeEnvDialogBodyRes != gmsFreezerDialogBodyRes(eval.keepAliveDetail())
+                        || activeEnvDialogPositiveRes != gmsFreezerDialogPositiveRes(eval.keepAliveDetail()))) {
             dismissEnvInfoDialog();
         } else if (activeEnvDialogAction == EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG
                 && (eval.deepDozeAction() != EnvironmentUiModel.ActionKind.SHOW_DEEP_DOZE_DIALOG
@@ -1227,7 +1332,6 @@ public class MainActivity extends AppCompatActivity {
         View rowGms = ui(R.id.envRowGms);
         View rowAutoSync = ui(R.id.envRowAutoSync);
         View rowKeepAlive = ui(R.id.envRowGmsKeepAlive);
-        View rowUnrestricted = ui(R.id.envRowGmsUnrestricted);
         View rowDeepDoze = ui(R.id.envRowDeepDoze);
         View foldedDivider = ui(R.id.envFoldedDivider);
         View actionsRow = ui(R.id.envActionsRow);
@@ -1235,7 +1339,7 @@ public class MainActivity extends AppCompatActivity {
         MaterialButton gmsActionBtn = ui(R.id.envGmsActionBtn);
         MaterialButton syncActionBtn = ui(R.id.syncSettingsBtn);
         MaterialButton keepAliveActionBtn = ui(R.id.envKeepAliveActionBtn);
-        MaterialButton unrestrictedActionBtn = ui(R.id.envUnrestrictedActionBtn);
+        MaterialButton gmsGuardActionBtn = ui(R.id.envGmsGuardActionBtn);
         View expandRow = ui(R.id.envExpandRow);
         TextView expandText = ui(R.id.envExpandText);
         ImageView expandChevron = ui(R.id.envExpandChevron);
@@ -1286,8 +1390,6 @@ public class MainActivity extends AppCompatActivity {
                 formatAutoSyncDetail(eval.autoSyncDetail()), errorColor, bodyColor);
         bindEnvRow(ui(R.id.envGmsKeepAliveDot), ui(R.id.envGmsKeepAliveStatus), eval.keepAliveTone(),
                 formatKeepAliveDetail(eval.keepAliveDetail(), policy), errorColor, bodyColor);
-        bindEnvRow(ui(R.id.envGmsUnrestrictedDot), ui(R.id.envGmsUnrestrictedStatus), eval.unrestrictedListTone(),
-                formatUnrestrictedListDetail(eval.unrestrictedListDetail()), errorColor, bodyColor);
         bindEnvRow(ui(R.id.envDeepDozeDot), ui(R.id.envDeepDozeStatus), eval.deepDozeTone(),
                 formatDeepDozeDetail(eval.deepDozeDetail(), policy), errorColor, bodyColor);
 
@@ -1304,13 +1406,21 @@ public class MainActivity extends AppCompatActivity {
         gmsActionBtn.setVisibility(showGmsBtn ? View.VISIBLE : View.GONE);
         syncActionBtn.setVisibility(eval.autoSyncTone() == EnvironmentUiModel.Tone.ANOMALY ? View.VISIBLE : View.GONE);
         boolean keepAliveApplicable = eval.keepAliveDetail() != EnvironmentUiModel.KeepAliveDetail.HIDDEN;
+        int keepAliveBtnRes;
+        if (eval.keepAliveAction() == EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS) {
+            keepAliveBtnRes = R.string.env_action_open_gms_guard;
+        } else if (eval.keepAliveAction() == EnvironmentUiModel.ActionKind.OPEN_GMS_DOZE_SETTINGS) {
+            keepAliveBtnRes = R.string.env_action_gms_doze_settings;
+        } else {
+            keepAliveBtnRes = R.string.env_action_gms_battery;
+        }
+        keepAliveActionBtn.setText(keepAliveBtnRes);
         keepAliveActionBtn.setVisibility(
                 keepAliveApplicable && eval.keepAliveTone() == EnvironmentUiModel.Tone.ANOMALY ? View.VISIBLE : View.GONE);
-        boolean unrestrictedApplicable = eval.unrestrictedListDetail() != EnvironmentUiModel.UnrestrictedListDetail.HIDDEN;
-        unrestrictedActionBtn.setVisibility(
-                unrestrictedApplicable && eval.unrestrictedListTone() == EnvironmentUiModel.Tone.ANOMALY
-                        ? View.VISIBLE
-                        : View.GONE);
+        boolean showSecondaryGuardBtn = keepAliveApplicable
+                && eval.needsGmsGuardAttention()
+                && eval.keepAliveAction() != EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS;
+        gmsGuardActionBtn.setVisibility(showSecondaryGuardBtn ? View.VISIBLE : View.GONE);
         actionsRow.setVisibility(eval.hasActionableAnomalies() ? View.VISIBLE : View.GONE);
 
         boolean showItems = eval.anomalyCount() > 0 || envExpanded;
@@ -1337,25 +1447,21 @@ public class MainActivity extends AppCompatActivity {
             summary.setVisibility(View.GONE);
             itemsContainer.setVisibility(View.VISIBLE);
 
-            List<View> anomalyRows = new ArrayList<>(6);
-            List<View> otherRows = new ArrayList<>(6);
+            List<View> anomalyRows = new ArrayList<>(5);
+            List<View> otherRows = new ArrayList<>(5);
             classifyEnvRow(rowNetwork, eval.networkTone(), true, anomalyRows, otherRows);
             classifyEnvRow(rowGms, eval.gmsTone(), true, anomalyRows, otherRows);
             classifyEnvRow(rowAutoSync, eval.autoSyncTone(), true, anomalyRows, otherRows);
             classifyEnvRow(rowKeepAlive, eval.keepAliveTone(), keepAliveApplicable, anomalyRows, otherRows);
-            classifyEnvRow(rowUnrestricted, eval.unrestrictedListTone(), unrestrictedApplicable, anomalyRows, otherRows);
             classifyEnvRow(rowDeepDoze, eval.deepDozeTone(), true, anomalyRows, otherRows);
 
-            List<View> desiredOrder = new ArrayList<>(8);
+            List<View> desiredOrder = new ArrayList<>(7);
             desiredOrder.addAll(anomalyRows);
             desiredOrder.add(actionsRow);
             desiredOrder.add(foldedDivider);
             desiredOrder.addAll(otherRows);
             if (!keepAliveApplicable) {
                 desiredOrder.add(rowKeepAlive);
-            }
-            if (!unrestrictedApplicable) {
-                desiredOrder.add(rowUnrestricted);
             }
             applyChildOrderIfChanged(itemsContainer, desiredOrder);
 
@@ -1367,9 +1473,6 @@ public class MainActivity extends AppCompatActivity {
             }
             if (!keepAliveApplicable) {
                 rowKeepAlive.setVisibility(View.GONE);
-            }
-            if (!unrestrictedApplicable) {
-                rowUnrestricted.setVisibility(View.GONE);
             }
             boolean showDivider = envExpanded && eval.anomalyCount() > 0 && eval.anomalyCount() < eval.totalItems();
             foldedDivider.setVisibility(showDivider ? View.VISIBLE : View.GONE);
@@ -1495,31 +1598,51 @@ public class MainActivity extends AppCompatActivity {
             case OK_FULL: return getString(R.string.env_gms_keepalive_ok_full);
             case OK_DOZE: return getString(R.string.env_gms_keepalive_ok_doze);
             case UNGRANTED_DOZE_OK: return getString(R.string.env_gms_keepalive_ungranted);
-            case DOZE_ONLY: return getString(R.string.gms_doze_restricted_anomaly);
-            case FREEZER_ONLY:
-                return getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+            case HYPEROS_OK_FULL: return getString(R.string.env_gms_keepalive_hyperos_ok_full);
+            case HYPEROS_OK_LISTED: return getString(R.string.env_gms_keepalive_hyperos_ok_listed);
+            case HYPEROS_OK_UNAVAILABLE_FULL: return getString(R.string.env_gms_keepalive_hyperos_ok_unavailable_full);
+            case HYPEROS_OK_UNAVAILABLE_DOZE: return getString(R.string.env_gms_keepalive_hyperos_ok_unavailable_doze);
+            case HYPEROS_UNGRANTED_LISTED: return getString(R.string.env_gms_keepalive_hyperos_ungranted_listed);
+            case HYPEROS_UNGRANTED_UNAVAILABLE:
+                return getString(R.string.env_gms_keepalive_hyperos_ungranted_unavailable);
+            case HYPEROS_UNLISTED: return getString(R.string.env_gms_keepalive_hyperos_unlisted);
+            case HYPEROS_UNLISTED_AND_FREEZER:
+                return getString(R.string.env_gms_keepalive_hyperos_unlisted) + "\n"
                         + formatFreezerAnomaly(policy.gmsFreezer());
+            case DOZE_ONLY: return getString(R.string.gms_doze_restricted_anomaly);
             case DOZE_AND_FREEZER:
                 return getString(R.string.gms_doze_restricted_anomaly) + "\n"
                         + formatFreezerAnomaly(policy.gmsFreezer());
+            case HYPEROS_DOZE_LISTED:
+                return getString(R.string.env_gms_keepalive_hyperos_doze_listed);
+            case HYPEROS_DOZE_LISTED_AND_FREEZER:
+                return getString(R.string.env_gms_keepalive_hyperos_doze_listed) + "\n"
+                        + formatFreezerAnomaly(policy.gmsFreezer());
+            case HYPEROS_DOZE_AND_UNLISTED:
+                return getString(R.string.env_gms_keepalive_hyperos_doze_and_unlisted);
+            case HYPEROS_DOZE_UNLISTED_AND_FREEZER:
+                return getString(R.string.env_gms_keepalive_hyperos_doze_and_unlisted) + "\n"
+                        + formatFreezerAnomaly(policy.gmsFreezer());
+            case FREEZER_ONLY:
+                return getString(R.string.env_gms_keepalive_ok_doze) + "\n"
+                        + formatFreezerAnomaly(policy.gmsFreezer());
+            case HYPEROS_LISTED_AND_FREEZER:
+                return getString(R.string.env_gms_keepalive_hyperos_ok_listed) + "\n"
+                        + formatFreezerAnomaly(policy.gmsFreezer());
+            case HYPEROS_UNAVAILABLE_AND_FREEZER:
+                return getString(R.string.env_gms_keepalive_hyperos_ok_unavailable_doze) + "\n"
+                        + formatFreezerAnomaly(policy.gmsFreezer());
             case UNKNOWN_DOZE_AND_FREEZER:
+            case HYPEROS_UNKNOWN_DOZE_UNAVAILABLE_FREEZER:
                 return getString(R.string.env_gms_keepalive_doze_unknown) + "\n"
                         + formatFreezerAnomaly(policy.gmsFreezer());
+            case HYPEROS_UNKNOWN_DOZE_LISTED_FREEZER:
+                return getString(R.string.env_gms_keepalive_hyperos_doze_unknown_listed) + "\n"
+                        + formatFreezerAnomaly(policy.gmsFreezer());
+            case HYPEROS_UNKNOWN_DOZE_LISTED:
+                return getString(R.string.env_gms_keepalive_hyperos_doze_unknown_listed);
             case HIDDEN: return "";
             case CHECKING: return getString(R.string.checking);
-            case UNKNOWN:
-            default:
-                return getString(R.string.unknown_state);
-        }
-    }
-
-    private String formatUnrestrictedListDetail(EnvironmentUiModel.UnrestrictedListDetail detail) {
-        switch (detail) {
-            case LISTED: return getString(R.string.env_gms_unrestricted_listed);
-            case UNLISTED: return getString(R.string.env_gms_unrestricted_unlisted);
-            case UNAVAILABLE: return getString(R.string.env_gms_unrestricted_unavailable);
-            case CHECKING: return getString(R.string.checking);
-            case HIDDEN: return "";
             case UNKNOWN:
             default:
                 return getString(R.string.unknown_state);
@@ -2553,8 +2676,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        boolean showSettingsBadge = lastEnvEval != null
-                && lastEnvEval.unrestrictedListDetail() == EnvironmentUiModel.UnrestrictedListDetail.UNLISTED;
+        boolean showSettingsBadge = lastEnvEval != null && lastEnvEval.needsGmsGuardAttention();
         updateSettingsTabBadge(showSettingsBadge);
 
         boolean addingInFlight = GmsFreezeGuard.isAddingInFlight();
