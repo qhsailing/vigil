@@ -19,7 +19,7 @@
 
 1. **Android 电池优化豁免（Doze 白名单）**：先确认 Vigil「运行环境」中没有报红「Google Play 服务未豁免系统电池优化」。多数机型默认已豁免；若报红，请按提示开启豁免。
 2. **关于 HyperOS 省电策略「无限制」开关**：
-   - **部分国行 HyperOS 4 等固件**：Google Play 服务属于特权系统组件，系统在「电量详情」页**通常未提供「省电策略 / 无限制」开关**（且一般不会写入普通应用的 `MILLET_NO_RESTRICT_APP` 名单）。点进 Play 服务电量详情看不到「无限制」按钮属于常见系统表现，无需反复寻找。
+   - **部分国行 HyperOS 4 等固件**：Google Play 服务属于特权系统组件，系统在「电量详情」页**通常不显示「省电策略 / 无限制」开关**，且默认不会将 `com.google.android.gms` 写入底层的防冻结名单（`MILLET_NO_RESTRICT_APP`）。因此看不到该按钮属正常系统表现，无需在系统电量页反复寻找；如需防冻结，请直接在 Vigil 首页「Play 服务后台保活与冻结」或「设置 → Play 服务防冻结（省电无限制名单）」通过 Shizuku 一次性写入底层名单。
    - **部分旧版 MIUI / 国际版 ROM**：如果点进 Play 服务电池设置后系统确实提供了「省电策略」选项，可顺手确认设为 **「无限制」**。
 
 ---
@@ -68,7 +68,7 @@ adb shell settings delete global device_idle_constants
    - **关于「省电无限制」与 HyperOS `greezer` 冻结拦截（重要）**：在 HyperOS 上，将省电策略设为「无限制」会同时写入 `MILLET_NO_RESTRICT_APP`（小米后台冻结白名单）与 Android Doze 白名单。
      - **HyperOS 4 实测行为（`Greezer Denial`）**：在部分 HyperOS 4 固件上，当目标应用处于默认「智能省电（`miuiAuto`）」且**进程仍存活在后台并被 `greezer` 冻结**时，即便 GMS 发出的是带 `high-prio FCM` 临时豁免的高优先级广播，系统 `BroadcastQueue` 也可能**不会解冻进程**，而是直接以 `reason: Greezer Denial` 跳过投递并导致消息丢失（带通知监听服务等常驻进程的应用几乎 100% 处于「存活且被冻结」状态，普通通讯/社交应用在切后台被缓存并冻结期间同样可能触发）。将应用设为 **「无限制」** 可让其留在 `MILLET_NO_RESTRICT_APP` 免遭 `greezer` 冻结。
      - **取舍与建议**：把所有日常应用都设为「无限制」会增加待机耗电并在应用出现后台异常循环时绕过系统冻结保护，因此 Vigil 将省电项保持中性、不自动标红。推荐按需为三类应用开启 **「省电无限制」**：① **代理 / VPN 应用**；② **不含 FCM、需自行保持后台连接或定时轮询的应用**；③ **需要息屏即时送达的关键通讯、社交或通知监听类应用**（注：对普通优先级 FCM 如部分邮件，开启电池豁免仍不会改变消息优先级）。**后台任务锁定** 则按需用于防止「一键清理」误杀的代理或非 FCM 常驻应用。
-     - **修改后顺手复查 Play 服务名单**：在系统设置中修改任意应用的省电策略后，PowerKeeper 可能会重置 `MILLET_NO_RESTRICT_APP` 并把 `com.google.android.gms` 移出名单，改完后回 Vigil 看一眼 **「Play 服务省电无限制名单」**，如掉出则临时启动 Shizuku 一键补回即可。
+     - **修改后顺手复查 Play 服务名单**：在系统设置中修改任意应用的省电策略后，PowerKeeper 可能会重置 `MILLET_NO_RESTRICT_APP` 并把 `com.google.android.gms` 移出名单，改完后回 Vigil 看一眼 **「Play 服务后台保活与冻结」**（或 **「设置 → Play 服务防冻结」**），如掉出则临时启动 Shizuku 一键补回即可。
    - 补充说明：个别应用自身的后台推送通道或服务端策略也会影响送达，可参考社区案例讨论 [Discussion #46](https://github.com/qhsailing/vigil/discussions/46)。
 
 ---
@@ -95,7 +95,7 @@ Seeing `greezer` freeze events does **not** automatically mean push delivery is 
 
 1. **Android battery optimization exemption (Doze whitelist)**: confirm Vigil’s **Environment** card does not show a red warning for Play services battery exemption. Most ROMs exempt it by default; if flagged, follow the prompt to exempt it.
 2. **About the HyperOS “Unrestricted” battery toggle**:
-   - **Some HyperOS 4 CN builds**: Google Play services is managed as a privileged system core package, so many builds omit the **Unrestricted** battery toggle on its battery details screen (and do not add `com.google.android.gms` to `MILLET_NO_RESTRICT_APP`). Not seeing an Unrestricted button there is expected on those builds.
+   - **Some HyperOS 4 CN builds**: Google Play services is managed as a privileged system core package, so system settings **typically omit its Unrestricted battery toggle** while leaving `com.google.android.gms` out of the underlying `MILLET_NO_RESTRICT_APP` freezer whitelist by default. Not seeing an Unrestricted button on its battery screen is expected; instead, use Vigil’s unified **Play services background keep-alive** row or **Settings → Play services unrestricted list** to append it once via Shizuku.
    - **Older MIUI / Global builds**: if your ROM does expose a battery policy switch on Play services’ battery screen, confirm it is set to **Unrestricted**.
 
 ### Step 3: Diagnose “Deep sleep shortened under 1 minute” and check reversible ADB reset
@@ -141,7 +141,7 @@ On HyperOS 4, Play services itself is system-managed, so the highest-impact user
    - **About Unrestricted battery & HyperOS `greezer` drops (important)**: On HyperOS, setting an app’s battery policy to **Unrestricted** adds it to both `MILLET_NO_RESTRICT_APP` (HyperOS’s freezer whitelist) and the Android Doze whitelist.
      - **Observed HyperOS 4 behavior (`Greezer Denial`)**: On some HyperOS 4 builds, when an app uses default Smart battery optimization (`miuiAuto`) and its **still-living background process is frozen by `greezer`**, the system `BroadcastQueue` may **skip even `high-prio FCM` broadcasts** with `reason: Greezer Denial` instead of thawing the process, silently dropping the message. Apps that stay resident in memory (for example via a Notification Listener or bound service) remain trapped in this alive-and-frozen state almost continuously, and regular messaging or social apps hit the same drop whenever cached and frozen. Setting the app to **Unrestricted** keeps it in `MILLET_NO_RESTRICT_APP` so `greezer` does not freeze it.
      - **Trade-off & recommendation**: Setting *all* everyday apps Unrestricted increases idle drain and bypasses system freeze protection against runaway CPU loops, so Vigil keeps these rows neutral rather than red. Enable **Unrestricted** selectively for: (1) **VPN / proxy apps**, (2) **non-FCM apps that keep their own background connection or polling**, and (3) **critical messaging, social, or notification-listener apps** that must receive real-time alerts without `greezer` drops (note: for normal-priority FCM such as non-urgent email during Deep Doze, per-app battery exemption still does not change message priority). Reserve **Recents lock** for VPN / proxy or non-FCM apps that must survive “Clear all”.
-     - **Re-check Play services afterward**: Changing any app’s battery policy in system settings may cause PowerKeeper to reset `MILLET_NO_RESTRICT_APP` and drop `com.google.android.gms`. Check **Play services unrestricted list** in Vigil afterward; if unlisted, briefly start Shizuku to add Play services back in **Settings** and turn Shizuku off again.
+     - **Re-check Play services afterward**: Changing any app’s battery policy in system settings may cause PowerKeeper to reset `MILLET_NO_RESTRICT_APP` and drop `com.google.android.gms`. Check **Play services background keep-alive** (or **Settings → Play services unrestricted list**) in Vigil afterward; if unlisted, briefly start Shizuku to add Play services back in **Settings** and turn Shizuku off again.
    - Note: app-specific push channel or server policies can also affect delivery; see community discussion [Discussion #46](https://github.com/qhsailing/vigil/discussions/46).
 
 ### Step 5: Limits between unrooted and rooted setups

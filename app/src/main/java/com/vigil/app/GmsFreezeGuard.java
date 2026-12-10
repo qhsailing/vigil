@@ -100,15 +100,26 @@ final class GmsFreezeGuard {
     }
 
     static boolean isGmsAvailable(Context context) {
+        return Boolean.TRUE.equals(readGmsAvailableState(context));
+    }
+
+    /**
+     * Three-state read of Google Play services availability: {@code Boolean.TRUE} when installed
+     * and enabled, {@code Boolean.FALSE} when missing or disabled, or {@code null} when package
+     * inspection fails transiently (e.g. binder/runtime error) so callers never misreport disabled.
+     */
+    static Boolean readGmsAvailableState(Context context) {
         Boolean override = gmsAvailableOverrideForTest;
         if (override != null) return override;
-        if (context == null) return false;
+        if (context == null) return null;
         try {
             ApplicationInfo info = context.getPackageManager().getApplicationInfo(
                     SystemPushPolicy.GMS_PACKAGE, PackageManager.ApplicationInfoFlags.of(0));
             return info != null && info.enabled;
-        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
-            return false;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return Boolean.FALSE;
+        } catch (RuntimeException ignored) {
+            return null;
         }
     }
 

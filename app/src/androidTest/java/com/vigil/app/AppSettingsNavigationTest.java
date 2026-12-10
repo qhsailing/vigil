@@ -185,6 +185,30 @@ public class AppSettingsNavigationTest {
         assertTrue(HyperOsSettings.openGmsBatterySettings(missingBattery, false));
         assertEquals(1, missingBattery.attempts.size());
         assertEquals(Settings.ACTION_SYNC_SETTINGS, missingBattery.attempts.get(0).getAction());
+
+        RecordingContext installedDoze = new RecordingContext(false);
+        assertTrue(HyperOsSettings.openGmsDozeExemptionSettings(installedDoze, true));
+        assertEquals(1, installedDoze.attempts.size());
+        assertEquals(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, installedDoze.attempts.get(0).getAction());
+
+        RecordingContext blockedDoze = new RecordingContext(false, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+        assertTrue(HyperOsSettings.openGmsDozeExemptionSettings(blockedDoze, true));
+        assertEquals(2, blockedDoze.attempts.size());
+        assertEquals(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, blockedDoze.attempts.get(0).getAction());
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, blockedDoze.attempts.get(1).getAction());
+        assertEquals("package:" + SystemPushPolicy.GMS_PACKAGE, blockedDoze.attempts.get(1).getDataString());
+
+        RecordingContext blockedDozeAll = new RecordingContext(
+                false,
+                Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        assertFalse(HyperOsSettings.openGmsDozeExemptionSettings(blockedDozeAll, true));
+        assertEquals(2, blockedDozeAll.attempts.size());
+
+        RecordingContext missingDoze = new RecordingContext(false);
+        assertTrue(HyperOsSettings.openGmsDozeExemptionSettings(missingDoze, false));
+        assertEquals(1, missingDoze.attempts.size());
+        assertEquals(Settings.ACTION_SYNC_SETTINGS, missingDoze.attempts.get(0).getAction());
     }
 
     private static final class RecordingContext extends ContextWrapper {

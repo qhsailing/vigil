@@ -326,32 +326,38 @@ public class EnvironmentUiModelTest {
     }
 
     @Test
-    public void hyperOsUnrestrictedListEvaluatesListedUnlistedUnavailableAndDisabledGms() {
+    public void hyperOsUnifiedKeepAliveRowCoversListedUnlistedUnavailableDozeAndDisabledGms() {
         GreezerParser.Report zeroFreezes = new GreezerParser.Report(0, null, false);
         GreezerParser.Report activeFreezes = new GreezerParser.Report(3, 60_000L, true);
         DeviceIdleParser.DeepDozeInfo normalDoze = new DeviceIdleParser.DeepDozeInfo(
                 1_800_000L, 240_000L, 30_000L, 1_800_000L);
         SystemPushPolicy healthyGms = SystemPushPolicy.evaluate(
                 Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreezes, normalDoze);
+        SystemPushPolicy pixelLikeGms = SystemPushPolicy.evaluate(
+                Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, null, normalDoze);
+        SystemPushPolicy advisoryGms = SystemPushPolicy.evaluate(
+                Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, activeFreezes, normalDoze);
 
-        // Non-HyperOS ignores gmsUnrestrictedListed completely and stays 5 items.
+        // Non-HyperOS ignores gmsUnrestrictedListed completely and stays 5 items with non-HyperOS details.
         EnvironmentUiModel.Evaluation nonHyperOs = EnvironmentUiModel.evaluate(
                 NetworkProbe.State.REACHABLE, healthyGms, true, false, false, false, Boolean.FALSE);
-        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.HIDDEN, nonHyperOs.unrestrictedListDetail());
-        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, nonHyperOs.unrestrictedListTone());
-        assertEquals(EnvironmentUiModel.ActionKind.NONE, nonHyperOs.unrestrictedListAction());
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.OK_FULL, nonHyperOs.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.OK, nonHyperOs.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS, nonHyperOs.keepAliveAction());
+        assertFalse(nonHyperOs.needsGmsGuardAttention());
         assertEquals(5, nonHyperOs.totalItems());
         assertEquals(0, nonHyperOs.anomalyCount());
         assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, nonHyperOs.badgeState());
 
-        // HyperOS + GMS disabled hides both keep-alive and unrestricted list rows (4 items).
+        // HyperOS + GMS disabled hides unified keep-alive row (4 items) and clears Settings badge attention.
         SystemPushPolicy disabledGms = SystemPushPolicy.evaluate(
                 Boolean.FALSE, Boolean.FALSE, Boolean.TRUE, null, normalDoze);
         EnvironmentUiModel.Evaluation disabledEval = EnvironmentUiModel.evaluate(
                 NetworkProbe.State.REACHABLE, disabledGms, true, false, false, true, Boolean.FALSE);
-        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.HIDDEN, disabledEval.unrestrictedListDetail());
-        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, disabledEval.unrestrictedListTone());
-        assertEquals(EnvironmentUiModel.ActionKind.NONE, disabledEval.unrestrictedListAction());
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HIDDEN, disabledEval.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, disabledEval.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.NONE, disabledEval.keepAliveAction());
+        assertFalse(disabledEval.needsGmsGuardAttention());
         assertEquals(4, disabledEval.totalItems());
         assertEquals(1, disabledEval.anomalyCount());
 
@@ -359,65 +365,217 @@ public class EnvironmentUiModelTest {
         SystemPushPolicy pendingGms = SystemPushPolicy.evaluate(null, null, Boolean.TRUE);
         EnvironmentUiModel.Evaluation pendingBusy = EnvironmentUiModel.evaluate(
                 NetworkProbe.State.REACHABLE, pendingGms, false, false, true, true, Boolean.FALSE);
-        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.CHECKING, pendingBusy.unrestrictedListDetail());
-        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, pendingBusy.unrestrictedListTone());
-        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, pendingBusy.unrestrictedListAction());
-        assertEquals(6, pendingBusy.totalItems());
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.CHECKING, pendingBusy.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, pendingBusy.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, pendingBusy.keepAliveAction());
+        assertFalse(pendingBusy.needsGmsGuardAttention());
+        assertEquals(5, pendingBusy.totalItems());
         assertEquals(0, pendingBusy.anomalyCount());
         assertEquals(EnvironmentUiModel.BadgeState.CHECKING, pendingBusy.badgeState());
 
-        EnvironmentUiModel.Evaluation pendingIdle = EnvironmentUiModel.evaluate(
-                NetworkProbe.State.REACHABLE, pendingGms, false, false, false, true, Boolean.FALSE);
-        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.UNKNOWN, pendingIdle.unrestrictedListDetail());
-        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, pendingIdle.unrestrictedListTone());
-        assertEquals(0, pendingIdle.anomalyCount());
-        assertEquals(EnvironmentUiModel.BadgeState.INCOMPLETE, pendingIdle.badgeState());
+        EnvironmentUiModel.Evaluation pendingIdleUnreadable = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, pendingGms, false, false, false, true, null);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.UNKNOWN, pendingIdleUnreadable.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, pendingIdleUnreadable.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS, pendingIdleUnreadable.keepAliveAction());
+        assertFalse(pendingIdleUnreadable.needsGmsGuardAttention());
+        assertEquals(0, pendingIdleUnreadable.anomalyCount());
+        assertEquals(EnvironmentUiModel.BadgeState.INCOMPLETE, pendingIdleUnreadable.badgeState());
 
-        // HyperOS + GMS enabled + Listed -> OK, 6 items, healthy.
+        // HyperOS + GMS enabled + Listed -> OK, 5 items, routes to Settings guard card (ungranted routes to Settings top).
         EnvironmentUiModel.Evaluation listedFull = EnvironmentUiModel.evaluate(
                 NetworkProbe.State.REACHABLE, healthyGms, true, false, false, true, Boolean.TRUE);
-        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.LISTED, listedFull.unrestrictedListDetail());
-        assertEquals(EnvironmentUiModel.Tone.OK, listedFull.unrestrictedListTone());
-        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, listedFull.unrestrictedListAction());
-        assertEquals(6, listedFull.totalItems());
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_OK_FULL, listedFull.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.OK, listedFull.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, listedFull.keepAliveAction());
+        assertFalse(listedFull.needsGmsGuardAttention());
+        assertEquals(5, listedFull.totalItems());
         assertEquals(0, listedFull.anomalyCount());
         assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, listedFull.badgeState());
         assertEquals(EnvironmentUiModel.SummaryKind.HEALTHY_FULL, listedFull.summaryKind());
 
+        EnvironmentUiModel.Evaluation listedNoFreezerData = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, pixelLikeGms, true, false, false, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_OK_LISTED, listedNoFreezerData.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.OK, listedNoFreezerData.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, listedNoFreezerData.keepAliveAction());
+        assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, listedNoFreezerData.badgeState());
+        assertEquals(EnvironmentUiModel.SummaryKind.HEALTHY_FULL, listedNoFreezerData.summaryKind());
+
         EnvironmentUiModel.Evaluation listedBasic = EnvironmentUiModel.evaluate(
                 NetworkProbe.State.REACHABLE, healthyGms, false, false, false, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNGRANTED_LISTED, listedBasic.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, listedBasic.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_SETTINGS_TAB, listedBasic.keepAliveAction());
         assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, listedBasic.badgeState());
         assertEquals(EnvironmentUiModel.SummaryKind.HEALTHY_BASIC, listedBasic.summaryKind());
 
-        // HyperOS + GMS enabled + Unlisted -> ANOMALY (+1), ATTENTION badge, actionable.
+        EnvironmentUiModel.Evaluation listedWithFreezes = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, advisoryGms, true, false, false, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_LISTED_AND_FREEZER,
+                listedWithFreezes.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.ADVISORY, listedWithFreezes.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG, listedWithFreezes.keepAliveAction());
+        assertFalse(listedWithFreezes.needsGmsGuardAttention());
+        assertEquals(0, listedWithFreezes.anomalyCount());
+        assertEquals(1, listedWithFreezes.advisoryCount());
+        assertEquals(EnvironmentUiModel.BadgeState.ADVISORY, listedWithFreezes.badgeState());
+
+        // HyperOS + GMS enabled + Unlisted -> ANOMALY (+1), ATTENTION badge, Settings badge attention, routes to Settings guard card.
         EnvironmentUiModel.Evaluation unlisted = EnvironmentUiModel.evaluate(
                 NetworkProbe.State.REACHABLE, healthyGms, true, false, false, true, Boolean.FALSE);
-        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.UNLISTED, unlisted.unrestrictedListDetail());
-        assertEquals(EnvironmentUiModel.Tone.ANOMALY, unlisted.unrestrictedListTone());
-        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, unlisted.unrestrictedListAction());
-        assertEquals(6, unlisted.totalItems());
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNLISTED, unlisted.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.ANOMALY, unlisted.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, unlisted.keepAliveAction());
+        assertTrue(unlisted.needsGmsGuardAttention());
+        assertEquals(5, unlisted.totalItems());
         assertEquals(1, unlisted.anomalyCount());
         assertTrue(unlisted.hasActionableAnomalies());
         assertEquals(EnvironmentUiModel.BadgeState.ATTENTION, unlisted.badgeState());
 
-        // HyperOS + GMS enabled + list unavailable (null) -> NEUTRAL row without permanently trapping card in INCOMPLETE.
-        EnvironmentUiModel.Evaluation unavailable = EnvironmentUiModel.evaluate(
-                NetworkProbe.State.REACHABLE, healthyGms, true, false, false, true, null);
-        assertEquals(EnvironmentUiModel.UnrestrictedListDetail.UNAVAILABLE, unavailable.unrestrictedListDetail());
-        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, unavailable.unrestrictedListTone());
-        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, unavailable.unrestrictedListAction());
-        assertEquals(6, unavailable.totalItems());
-        assertEquals(0, unavailable.anomalyCount());
-        assertFalse(unavailable.hasActionableAnomalies());
-        assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, unavailable.badgeState());
-        assertEquals(EnvironmentUiModel.SummaryKind.HEALTHY_FULL, unavailable.summaryKind());
+        // Unlisted + 24h freezes combines both signals in the same anomaly row (still 1 anomaly, 0 advisory).
+        EnvironmentUiModel.Evaluation unlistedWithFreezes = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, advisoryGms, true, false, false, true, Boolean.FALSE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNLISTED_AND_FREEZER,
+                unlistedWithFreezes.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.ANOMALY, unlistedWithFreezes.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, unlistedWithFreezes.keepAliveAction());
+        assertTrue(unlistedWithFreezes.needsGmsGuardAttention());
+        assertEquals(1, unlistedWithFreezes.anomalyCount());
+        assertEquals(0, unlistedWithFreezes.advisoryCount());
 
-        SystemPushPolicy advisoryGms = SystemPushPolicy.evaluate(
-                Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, activeFreezes, normalDoze);
+        // Unlisted + unknown Doze still surfaces actionable unlisted anomaly.
+        SystemPushPolicy unknownDozeFreezes = SystemPushPolicy.evaluate(
+                Boolean.TRUE, null, Boolean.TRUE, activeFreezes, normalDoze);
+        EnvironmentUiModel.Evaluation unlistedUnknownDoze = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, unknownDozeFreezes, true, false, false, true, Boolean.FALSE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNLISTED_AND_FREEZER,
+                unlistedUnknownDoze.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, unlistedUnknownDoze.keepAliveAction());
+        assertTrue(unlistedUnknownDoze.needsGmsGuardAttention());
+
+        // Dual Doze anomaly + Unlisted routes to standard battery-optimization settings while preserving Settings badge attention.
+        SystemPushPolicy dozeRestricted = SystemPushPolicy.evaluate(
+                Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, zeroFreezes, normalDoze);
+        EnvironmentUiModel.Evaluation dozeAndUnlisted = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, dozeRestricted, true, false, false, true, Boolean.FALSE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_DOZE_AND_UNLISTED,
+                dozeAndUnlisted.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.ANOMALY, dozeAndUnlisted.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_DOZE_SETTINGS, dozeAndUnlisted.keepAliveAction());
+        assertTrue(dozeAndUnlisted.needsGmsGuardAttention());
+        assertEquals(1, dozeAndUnlisted.anomalyCount());
+
+        SystemPushPolicy dozeRestrictedFreezes = SystemPushPolicy.evaluate(
+                Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, activeFreezes, normalDoze);
+        EnvironmentUiModel.Evaluation dozeUnlistedFreezes = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, dozeRestrictedFreezes, true, false, false, true, Boolean.FALSE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_DOZE_UNLISTED_AND_FREEZER,
+                dozeUnlistedFreezes.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_DOZE_SETTINGS, dozeUnlistedFreezes.keepAliveAction());
+        assertTrue(dozeUnlistedFreezes.needsGmsGuardAttention());
+
+        // Doze anomaly when already listed preserves listed confirmation and routes to standard battery-optimization settings.
+        EnvironmentUiModel.Evaluation dozeListed = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, dozeRestricted, true, false, false, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_DOZE_LISTED, dozeListed.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_DOZE_SETTINGS, dozeListed.keepAliveAction());
+        assertFalse(dozeListed.needsGmsGuardAttention());
+
+        EnvironmentUiModel.Evaluation dozeListedFreezes = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, dozeRestrictedFreezes, true, false, false, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_DOZE_LISTED_AND_FREEZER,
+                dozeListedFreezes.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_DOZE_SETTINGS, dozeListedFreezes.keepAliveAction());
+        assertFalse(dozeListedFreezes.needsGmsGuardAttention());
+
+        // Doze anomaly when list is unreadable falls back to DOZE_AND_FREEZER + battery settings.
+        EnvironmentUiModel.Evaluation dozeUnavailable = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, dozeRestrictedFreezes, true, false, false, true, null);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.DOZE_AND_FREEZER, dozeUnavailable.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS, dozeUnavailable.keepAliveAction());
+        assertFalse(dozeUnavailable.needsGmsGuardAttention());
+
+        // HyperOS + list unavailable (null) -> never traps card in INCOMPLETE and keeps battery settings reachable when granted.
+        EnvironmentUiModel.Evaluation unavailableFull = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, healthyGms, true, false, false, true, null);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_OK_UNAVAILABLE_FULL,
+                unavailableFull.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.OK, unavailableFull.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS, unavailableFull.keepAliveAction());
+        assertFalse(unavailableFull.needsGmsGuardAttention());
+        assertEquals(5, unavailableFull.totalItems());
+        assertEquals(0, unavailableFull.anomalyCount());
+        assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, unavailableFull.badgeState());
+        assertEquals(EnvironmentUiModel.SummaryKind.HEALTHY_FULL, unavailableFull.summaryKind());
+
+        EnvironmentUiModel.Evaluation unavailableDozeOnly = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, pixelLikeGms, true, false, false, true, null);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_OK_UNAVAILABLE_DOZE,
+                unavailableDozeOnly.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.OK, unavailableDozeOnly.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS, unavailableDozeOnly.keepAliveAction());
+        assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, unavailableDozeOnly.badgeState());
+
+        EnvironmentUiModel.Evaluation unavailableUngranted = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, healthyGms, false, false, false, true, null);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNGRANTED_UNAVAILABLE,
+                unavailableUngranted.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, unavailableUngranted.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_SETTINGS_TAB, unavailableUngranted.keepAliveAction());
+        assertEquals(EnvironmentUiModel.BadgeState.HEALTHY, unavailableUngranted.badgeState());
+        assertEquals(EnvironmentUiModel.SummaryKind.HEALTHY_BASIC, unavailableUngranted.summaryKind());
+
         EnvironmentUiModel.Evaluation unavailableAdvisory = EnvironmentUiModel.evaluate(
                 NetworkProbe.State.REACHABLE, advisoryGms, true, false, false, true, null);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNAVAILABLE_AND_FREEZER,
+                unavailableAdvisory.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.ADVISORY, unavailableAdvisory.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG, unavailableAdvisory.keepAliveAction());
         assertEquals(EnvironmentUiModel.BadgeState.ADVISORY, unavailableAdvisory.badgeState());
         assertEquals(EnvironmentUiModel.SummaryKind.ADVISORY, unavailableAdvisory.summaryKind());
+
+        // HyperOS + unknown Doze: listed routes to guard/dialog, unavailable retains battery settings fallback.
+        EnvironmentUiModel.Evaluation unknownDozeListedFreezes = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, unknownDozeFreezes, true, false, false, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNKNOWN_DOZE_LISTED_FREEZER,
+                unknownDozeListedFreezes.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.ADVISORY, unknownDozeListedFreezes.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG, unknownDozeListedFreezes.keepAliveAction());
+        assertEquals(EnvironmentUiModel.BadgeState.INCOMPLETE, unknownDozeListedFreezes.badgeState());
+        assertEquals(EnvironmentUiModel.SummaryKind.INCOMPLETE_ADVISORY, unknownDozeListedFreezes.summaryKind());
+
+        EnvironmentUiModel.Evaluation unknownDozeUnavailableFreezes = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, unknownDozeFreezes, true, false, false, true, null);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNKNOWN_DOZE_UNAVAILABLE_FREEZER,
+                unknownDozeUnavailableFreezes.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.ADVISORY, unknownDozeUnavailableFreezes.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.SHOW_GMS_FREEZER_DIALOG,
+                unknownDozeUnavailableFreezes.keepAliveAction());
+        assertEquals(EnvironmentUiModel.BadgeState.INCOMPLETE, unknownDozeUnavailableFreezes.badgeState());
+
+        SystemPushPolicy unknownDozeZeroFreezes = SystemPushPolicy.evaluate(
+                Boolean.TRUE, null, Boolean.TRUE, zeroFreezes, normalDoze);
+        EnvironmentUiModel.Evaluation unknownDozeListedIdle = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, unknownDozeZeroFreezes, true, false, false, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.HYPEROS_UNKNOWN_DOZE_LISTED,
+                unknownDozeListedIdle.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.Tone.NEUTRAL, unknownDozeListedIdle.keepAliveTone());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, unknownDozeListedIdle.keepAliveAction());
+        assertEquals(EnvironmentUiModel.BadgeState.INCOMPLETE, unknownDozeListedIdle.badgeState());
+
+        EnvironmentUiModel.Evaluation unknownDozeListedBusy = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, unknownDozeZeroFreezes, true, false, true, true, Boolean.TRUE);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.CHECKING, unknownDozeListedBusy.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS, unknownDozeListedBusy.keepAliveAction());
+        assertEquals(EnvironmentUiModel.BadgeState.CHECKING, unknownDozeListedBusy.badgeState());
+
+        EnvironmentUiModel.Evaluation unknownDozeUnavailableIdle = EnvironmentUiModel.evaluate(
+                NetworkProbe.State.REACHABLE, unknownDozeZeroFreezes, true, false, false, true, null);
+        assertEquals(EnvironmentUiModel.KeepAliveDetail.UNKNOWN, unknownDozeUnavailableIdle.keepAliveDetail());
+        assertEquals(EnvironmentUiModel.ActionKind.OPEN_GMS_BATTERY_SETTINGS,
+                unknownDozeUnavailableIdle.keepAliveAction());
+        assertEquals(EnvironmentUiModel.BadgeState.INCOMPLETE, unknownDozeUnavailableIdle.badgeState());
     }
 
     @Test
