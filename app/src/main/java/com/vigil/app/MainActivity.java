@@ -35,7 +35,6 @@ import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.color.*;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.snackbar.Snackbar;
 import java.lang.ref.WeakReference;
 import java.text.DateFormat;
@@ -82,9 +81,6 @@ public class MainActivity extends AppCompatActivity {
     AlertDialog activeInstallPermissionDialog;
     AlertDialog activeDownloadErrorDialog;
     AlertDialog activeInstallErrorDialog;
-    AlertDialog activeAnalyticsSampleDialog;
-    private boolean syncingAnalyticsSwitch;
-    private boolean analyticsNoticeSuppressedForLaunch;
     private String pendingLaunchEntry = "launcher";
     private boolean pendingLaunchExternal;
     private boolean pendingLaunchAppOpenRecord = true;
@@ -377,7 +373,6 @@ public class MainActivity extends AppCompatActivity {
         selectTab(selectedTabId);
         View toolbarContainer = ui(R.id.toolbarContainer);
         View pageContainer = ui(R.id.pageContainer);
-        View analyticsNoticeContainer = ui(R.id.analyticsNoticeContainer);
         ViewCompat.setOnApplyWindowInsetsListener(toolbarContainer, (v, insets) -> {
             androidx.core.graphics.Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             v.setPadding(safe.left, safe.top, safe.right, 0);
@@ -388,13 +383,6 @@ public class MainActivity extends AppCompatActivity {
             v.setPadding(safe.left, 0, safe.right, 0);
             return insets;
         });
-        if (analyticsNoticeContainer != null) {
-            ViewCompat.setOnApplyWindowInsetsListener(analyticsNoticeContainer, (v, insets) -> {
-                androidx.core.graphics.Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-                v.setPadding(safe.left, 0, safe.right, 0);
-                return insets;
-            });
-        }
         final int navLeft = bottomNav.getPaddingLeft();
         final int navTop = bottomNav.getPaddingTop();
         final int navRight = bottomNav.getPaddingRight();
@@ -474,14 +462,11 @@ public class MainActivity extends AppCompatActivity {
         ((TextView) ui(R.id.aboutVersionSummary)).setText(
                 getString(R.string.about_entry_summary, getString(R.string.app_name), BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
         ui(R.id.aboutCard).setOnClickListener(v -> startActivity(new Intent(this, AboutActivity.class)));
-        bindAnalyticsControls();
         PushRuntime.start(this);
         shizukuInstalled = ShizukuBridge.isInstalled(this);
         renderConnection();
         renderWatchedSummary();
         handleLaunchActions();
-        renderAnalyticsSettings();
-        renderAnalyticsNotice();
         renderUpdateIndicators();
     }
     private void handleLaunchActions() {
@@ -498,13 +483,6 @@ public class MainActivity extends AppCompatActivity {
             launchIntent.removeExtra(UpdateRuntime.EXTRA_DEBUG_SIMULATE_UPDATE);
             UpdateRuntime.setDebugSimulateUpdate(this, simulate);
             renderUpdateIndicators();
-        }
-        if (BuildConfig.DEBUG && launchIntent.hasExtra(AnalyticsRuntime.EXTRA_DEBUG_SIMULATE_ANALYTICS_NOTICE)) {
-            boolean simulate = launchIntent.getBooleanExtra(AnalyticsRuntime.EXTRA_DEBUG_SIMULATE_ANALYTICS_NOTICE, false);
-            launchIntent.removeExtra(AnalyticsRuntime.EXTRA_DEBUG_SIMULATE_ANALYTICS_NOTICE);
-            AnalyticsRuntime.setDebugSimulateNotice(this, simulate);
-            renderAnalyticsSettings();
-            renderAnalyticsNotice();
         }
         boolean openDiagnostics = launchIntent.getBooleanExtra("open_diagnostics", false);
         boolean requestRecovery = launchIntent.getBooleanExtra("request_recovery", false);
@@ -529,7 +507,6 @@ public class MainActivity extends AppCompatActivity {
         boolean tilePreferences = android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES
                 .equals(launchIntent.getAction());
         boolean suppressedLaunch = openDiagnostics || requestRecovery || suppressAutoPrompt || tilePreferences;
-        analyticsNoticeSuppressedForLaunch = suppressedLaunch;
         if (requestRecovery) {
             pendingLaunchEntry = "qs_tile_click";
             pendingLaunchExternal = true;
@@ -565,7 +542,6 @@ public class MainActivity extends AppCompatActivity {
             scrollTabToTop(R.id.nav_connection);
             ui(R.id.root).post(() -> openDiagnostics(diagSurface));
         }
-        renderAnalyticsNotice();
     }
     @Override public void recreate() {
         awaitingRecreate = true;
@@ -645,8 +621,6 @@ public class MainActivity extends AppCompatActivity {
         }
         updateConnectionRefresh();
         renderConnection();
-        renderAnalyticsSettings();
-        renderAnalyticsNotice();
         recordPendingAppOpenIfNeeded();
         AnalyticsRuntime.recordTabView(this, tabKey(selectedTabId), "initial");
         scheduleDiagnosticSnapshotFallbackIfNeeded();
@@ -661,7 +635,6 @@ public class MainActivity extends AppCompatActivity {
         connectionHandler.removeCallbacks(stalePermissionCheck);
         connectionHandler.removeCallbacks(staleGuardPermissionCheck);
         connectionHandler.removeCallbacks(diagnosticSnapshotFallbackRunnable);
-        AnalyticsRuntime.onNoticeVisibilityChanged(this, false);
         cancelDetailEvidenceExpiry();
         clearToolbarRefreshUiState();
         updateConnectionRefresh();
@@ -713,11 +686,6 @@ public class MainActivity extends AppCompatActivity {
             activeGmsGuardShizukuDialog.dismiss();
             activeGmsGuardShizukuDialog = null;
             activeGmsGuardShizukuDialogKind = 0;
-        }
-        if (activeAnalyticsSampleDialog != null) {
-            activeAnalyticsSampleDialog.setOnDismissListener(null);
-            activeAnalyticsSampleDialog.dismiss();
-            activeAnalyticsSampleDialog = null;
         }
         if (isFinishing() && ownedGuardPermissionRequestId != 0L) {
             ShizukuBridge.cancelGuardPermissionRequest(ownedGuardPermissionRequestId);
@@ -2935,23 +2903,7 @@ public class MainActivity extends AppCompatActivity {
         scrollSettingsCardIntoView(R.id.gmsGuardCard);
     }
 
-    private void openAnalyticsSettingsCard() {
-        selectTab(R.id.nav_settings, "analytics_notice");
-        scrollSettingsCardIntoView(R.id.analyticsCard, () -> {
-            View sw = ui(R.id.analyticsSwitch);
-            if (sw != null && sw.isShown()) {
-                sw.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);
-                sw.performAccessibilityAction(
-                        android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
-            }
-        });
-    }
-
     private void scrollSettingsCardIntoView(int cardId) {
-        scrollSettingsCardIntoView(cardId, null);
-    }
-
-    private void scrollSettingsCardIntoView(int cardId, Runnable onScrolled) {
         NestedScrollView scroll = ui(R.id.settingsScroll);
         View card = ui(cardId);
         if (scroll == null || card == null) return;
@@ -2959,7 +2911,6 @@ public class MainActivity extends AppCompatActivity {
             if (!isFinishing() && !isDestroyed() && card.isShown() && card.getHeight() > 0) {
                 card.requestRectangleOnScreen(
                         new android.graphics.Rect(0, 0, card.getWidth(), card.getHeight()), false);
-                if (onScrolled != null) onScrolled.run();
             }
         };
         if (card.getHeight() > 0) {
@@ -3247,8 +3198,7 @@ public class MainActivity extends AppCompatActivity {
                 || isDialogShowing(activeLockHelpDialog)
                 || isDialogShowing(activeGmsGuardConsentDialog)
                 || isDialogShowing(activeGmsGuardShizukuDialog)
-                || isDialogShowing(activeEnvInfoDialog)
-                || isDialogShowing(activeAnalyticsSampleDialog)) {
+                || isDialogShowing(activeEnvInfoDialog)) {
             return false;
         }
         if (activeAppSheet != null && activeAppSheet.isShowing()) return false;
@@ -3491,110 +3441,6 @@ public class MainActivity extends AppCompatActivity {
             }
         }
     }
-    private void bindAnalyticsControls() {
-        MaterialSwitch analyticsSwitch = ui(R.id.analyticsSwitch);
-        View toggleRow = ui(R.id.analyticsToggleRow);
-        if (analyticsSwitch != null) {
-            analyticsSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-                if (syncingAnalyticsSwitch) return;
-                AnalyticsRuntime.setEnabled(this, isChecked);
-                renderAnalyticsNotice();
-            });
-            if (toggleRow != null) {
-                toggleRow.setOnClickListener(v -> analyticsSwitch.toggle());
-            }
-        }
-        View sampleBtn = ui(R.id.analyticsSampleBtn);
-        if (sampleBtn != null) {
-            sampleBtn.setOnClickListener(v -> showAnalyticsSampleDialog());
-        }
-        View dismissBtn = ui(R.id.analyticsNoticeDismissBtn);
-        if (dismissBtn != null) {
-            dismissBtn.setOnClickListener(v -> {
-                AnalyticsRuntime.acknowledgeNotice(this);
-                renderAnalyticsNotice();
-                View title = ui(R.id.toolbarTitle);
-                if (title != null && title.isShown()) {
-                    title.performAccessibilityAction(
-                            android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
-                }
-            });
-        }
-        View turnOffBtn = ui(R.id.analyticsNoticeTurnOffBtn);
-        if (turnOffBtn != null) {
-            turnOffBtn.setOnClickListener(v -> {
-                AnalyticsRuntime.setEnabled(this, false);
-                renderAnalyticsSettings();
-                renderAnalyticsNotice();
-                message(getString(R.string.analytics_turned_off_toast));
-            });
-        }
-        View settingsBtn = ui(R.id.analyticsNoticeSettingsBtn);
-        if (settingsBtn != null) {
-            settingsBtn.setOnClickListener(v -> {
-                AnalyticsRuntime.onNoticeNavigatedToSettings(this);
-                renderAnalyticsNotice();
-                openAnalyticsSettingsCard();
-            });
-        }
-    }
-
-    void renderAnalyticsSettings() {
-        MaterialSwitch analyticsSwitch = ui(R.id.analyticsSwitch);
-        if (analyticsSwitch == null) return;
-        boolean enabled = AnalyticsRuntime.isEnabled(this);
-        if (analyticsSwitch.isChecked() != enabled) {
-            syncingAnalyticsSwitch = true;
-            try {
-                analyticsSwitch.setChecked(enabled);
-            } finally {
-                syncingAnalyticsSwitch = false;
-            }
-        }
-    }
-
-    void renderAnalyticsNotice() {
-        View container = ui(R.id.analyticsNoticeContainer);
-        if (container == null) return;
-        boolean show = AnalyticsRuntime.shouldShowFirstLaunchNotice(this, analyticsNoticeSuppressedForLaunch);
-        container.setVisibility(show ? View.VISIBLE : View.GONE);
-        AnalyticsRuntime.onNoticeVisibilityChanged(this, show);
-    }
-
-    private void showAnalyticsSampleDialog() {
-        if (isFinishing() || isDestroyed()) return;
-        if (activeAnalyticsSampleDialog != null && activeAnalyticsSampleDialog.isShowing()) {
-            activeAnalyticsSampleDialog.dismiss();
-        }
-        View content = LayoutInflater.from(this).inflate(R.layout.dialog_analytics_sample, null);
-        String channel = AnalyticsRuntime.resolveChannel();
-        String romFamily = AnalyticsRuntime.resolveRomFamily();
-        String regularJson = AnalyticsJson.buildPrettyRegularSampleJson(
-                BuildConfig.VERSION_NAME,
-                BuildConfig.VERSION_CODE,
-                channel,
-                Build.VERSION.SDK_INT,
-                romFamily,
-                DirectGmsAccess.isReady(this),
-                AnalyticsConfig.bucketWatchedCount(DiagnosticPreferences.selected(this).size()));
-        String unlinkedJson = AnalyticsJson.buildPrettyUnlinkedSampleJson(romFamily);
-        ((TextView) content.findViewById(R.id.analyticsSampleRegularJson)).setText(regularJson);
-        ((TextView) content.findViewById(R.id.analyticsSampleUnlinkedJson)).setText(unlinkedJson);
-        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.analytics_sample_dialog_title)
-                .setView(content)
-                .setPositiveButton(R.string.about_close_action, null)
-                .create();
-        dialog.setOnDismissListener(d -> {
-            if (activeAnalyticsSampleDialog == dialog) {
-                activeAnalyticsSampleDialog = null;
-            }
-        });
-        activeAnalyticsSampleDialog = dialog;
-        dialog.show();
-        UpdateFlowController.ensureDialogButtonsVisible(dialog);
-    }
-
     private void recordPendingAppOpenIfNeeded() {
         String entry = pendingLaunchAppOpenRecord ? pendingLaunchEntry : "launcher";
         boolean external = pendingLaunchAppOpenRecord && pendingLaunchExternal;

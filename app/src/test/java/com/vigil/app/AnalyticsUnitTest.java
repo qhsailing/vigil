@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -13,6 +15,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import javax.net.ssl.SSLSocketFactory;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -181,26 +184,6 @@ public class AnalyticsUnitTest {
         assertTrue(singleUnlinked.contains("\"event\":\"watched_app_signal\""));
         assertTrue(singleUnlinked.contains("\"uuid\":\"evt-uuid-2\""));
         assertTrue(singleUnlinked.contains("org.telegram.messenger"));
-
-        // Regular sample matches real diagnostic_snapshot schema (no app_open-only locale/theme_mode).
-        String regSample = AnalyticsJson.buildPrettyRegularSampleJson(
-                "1.4.1", 17, "stable", 37, "hyperos_4", true, "4_8");
-        assertTrue(regSample.contains("\"diagnostic_snapshot\""));
-        assertTrue(regSample.contains("\"network_state\""));
-        assertTrue(regSample.contains("\"gms_unrestricted_state\""));
-        assertTrue(regSample.contains("\"deep_doze_state\""));
-        assertFalse(regSample.contains("\"locale\""));
-        assertFalse(regSample.contains("\"theme_mode\""));
-        assertFalse(regSample.contains("package_name"));
-
-        String unlinkedSample = AnalyticsJson.buildPrettyUnlinkedSampleJson("hyperos_4");
-        assertTrue(unlinkedSample.contains("\"watched_app_signal\""));
-        assertTrue(unlinkedSample.contains("T00:00:00Z"));
-        assertTrue(unlinkedSample.contains("\"package_name\": \"org.example.messenger\""));
-        assertTrue(unlinkedSample.contains("\"rom_family\": \"hyperos_4\""));
-        assertFalse(unlinkedSample.contains("\"$lib_version\""));
-        assertFalse(unlinkedSample.contains("\"channel\""));
-        assertFalse(unlinkedSample.contains("\"android_api\""));
     }
 
     @Test
@@ -244,15 +227,55 @@ public class AnalyticsUnitTest {
             preCancelHandle.cancel();
             return abortedConn;
         });
-        assertEquals(AnalyticsTransport.SendOutcome.ABORTED,
+        assertEquals(AnalyticsTransport.SendOutcome.ABORTED_BEFORE_WRITE,
                 preCancelTransport.sendBatch(
                         "https://eu.i.posthog.com/batch/", "{\"batch\":[1]}", "1.4.1",
                         preCancelHandle, () -> true));
         assertTrue("Cancelled connection must be disconnected", abortedConn.disconnected);
         assertEquals("Aborted request must write 0 bytes", "", abortedConn.writtenBody());
+
+        // Cancelling AFTER payload bytes were written returns ABORTED_AFTER_WRITE so runtime keeps stagger.
+        AnalyticsTransport.CancelHandle postWriteHandle = new AnalyticsTransport.CancelHandle();
+        FakeHttpURLConnection postWriteConn = new FakeHttpURLConnection(
+                new URL("https://eu.i.posthog.com/batch/"), 200) {
+            @Override public int getResponseCode() {
+                postWriteHandle.cancel();
+                throw new RuntimeException("socket closed");
+            }
+        };
+        assertEquals(AnalyticsTransport.SendOutcome.ABORTED_AFTER_WRITE,
+                new AnalyticsTransport(url -> postWriteConn).sendBatch(
+                        "https://eu.i.posthog.com/batch/", "{\"batch\":[1]}", "1.4.1",
+                        postWriteHandle, () -> true));
+        assertEquals("{\"batch\":[1]}", postWriteConn.writtenBody());
+
+        // CancellableSSLSocketFactory must block socket creation once cancelled and close tracked sockets on cancel.
+        AnalyticsTransport.CancelHandle socketHandle = new AnalyticsTransport.CancelHandle();
+        final Socket trackedSocket = new Socket();
+        SSLSocketFactory stubFactory = new SSLSocketFactory() {
+            @Override public String[] getDefaultCipherSuites() { return new String[0]; }
+            @Override public String[] getSupportedCipherSuites() { return new String[0]; }
+            @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) { return trackedSocket; }
+            @Override public Socket createSocket(String host, int port) { return trackedSocket; }
+            @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) { return trackedSocket; }
+            @Override public Socket createSocket(InetAddress host, int port) { return trackedSocket; }
+            @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) { return trackedSocket; }
+        };
+        AnalyticsTransport.CancellableSSLSocketFactory cancellableFactory =
+                new AnalyticsTransport.CancellableSSLSocketFactory(stubFactory, socketHandle, () -> true);
+        assertSame(trackedSocket, cancellableFactory.createSocket("eu.i.posthog.com", 443));
+        assertFalse(trackedSocket.isClosed());
+        socketHandle.cancel();
+        assertTrue("CancelHandle.cancel() must close active tracked socket", trackedSocket.isClosed());
+        try {
+            cancellableFactory.createSocket("eu.i.posthog.com", 443);
+            fail("Cancelled SSLSocketFactory must refuse new sockets");
+        } catch (IOException expected) {
+            assertEquals("aborted", expected.getMessage());
+        }
     }
 
-    private static final class FakeHttpURLConnection extends HttpURLConnection {
+    private static class FakeHttpURLConnection extends HttpURLConnection {
         final int statusCode;
         final Map<String, String> headers = new LinkedHashMap<>();
         final ByteArrayOutputStream output = new ByteArrayOutputStream();

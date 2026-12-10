@@ -3,20 +3,10 @@ package com.vigil.app;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.Configuration;
-import android.os.Parcelable;
-import android.text.Layout;
-import android.util.SparseArray;
-import android.view.LayoutInflater;
-import android.view.View;
-import android.widget.Button;
-import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
-import com.google.android.material.materialswitch.MaterialSwitch;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -27,11 +17,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.After;
@@ -67,11 +55,8 @@ public class AnalyticsInstrumentationTest {
     }
 
     private MainActivity launchMain() {
-        return launchMainWithIntent(new Intent(context, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
-    }
-
-    private MainActivity launchMainWithIntent(Intent intent) {
+        Intent intent = new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         MainActivity activity = (MainActivity) in.startActivitySync(intent);
         in.waitForIdleSync();
         return activity;
@@ -107,217 +92,49 @@ public class AnalyticsInstrumentationTest {
     }
 
     @Test
-    public void firstLaunchNoticeTurnOffClearsQueueAndSendsZeroRequests() {
-        RecordingTransport recorder = new RecordingTransport();
+    public void configuredLaunchRecordsAndFlushesAutomaticallyInForegroundWithoutSettingsToggle() throws Exception {
+        CountDownLatch delivered = new CountDownLatch(1);
+        List<String> payloads = Collections.synchronizedList(new ArrayList<>());
+        AnalyticsTransport autoTransport = new AnalyticsTransport(url -> new HttpURLConnection(url) {
+            private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+            @Override public void connect() { }
+            @Override public void disconnect() { }
+            @Override public boolean usingProxy() { return false; }
+            @Override public OutputStream getOutputStream() { return out; }
+
+            @Override public int getResponseCode() {
+                payloads.add(out.toString(StandardCharsets.UTF_8));
+                delivered.countDown();
+                return 200;
+            }
+
+            @Override public InputStream getInputStream() {
+                return new ByteArrayInputStream("{\"status\":1}".getBytes(StandardCharsets.UTF_8));
+            }
+        });
+
         AnalyticsRuntime.configuredOverrideForTest = true;
-        AnalyticsRuntime.noticeEnabledOverrideForTest = true;
-        AnalyticsRuntime.transportOverrideForTest = recorder.transport;
+        AnalyticsRuntime.transportOverrideForTest = autoTransport;
+        AnalyticsRuntime.flushDelayOverrideMsForTest = 50L;
         AnalyticsRuntime.onlineOverrideForTest = true;
 
         MainActivity activity = launchMain();
         try {
-            in.runOnMainSync(() -> {
-                assertEquals(View.VISIBLE, activity.ui(R.id.analyticsNoticeContainer).getVisibility());
-                assertTrue("app_open should wait in grace window before sending",
-                        AnalyticsRuntime.queuedRegularCountForTest() >= 1);
-                assertEquals(0, recorder.payloads.size());
-
-                activity.ui(R.id.analyticsNoticeTurnOffBtn).performClick();
-            });
-            in.waitForIdleSync();
-            AnalyticsRuntime.flushNowForTest();
-
-            in.runOnMainSync(() -> {
-                assertEquals(View.GONE, activity.ui(R.id.analyticsNoticeContainer).getVisibility());
-                assertFalse(AnalyticsPreferences.isEnabled(context));
-                assertTrue(AnalyticsPreferences.isNoticeSeen(context));
-                assertNull(AnalyticsPreferences.getOrCreateDistinctId(context));
-                MaterialSwitch sw = activity.ui(R.id.analyticsSwitch);
-                assertFalse(sw.isChecked());
-                assertEquals(0, AnalyticsRuntime.queuedRegularCountForTest());
-                assertEquals(0, AnalyticsRuntime.queuedUnlinkedCountForTest());
-                assertEquals(0, recorder.payloads.size());
-            });
-        } finally {
-            in.runOnMainSync(activity::finish);
-            in.waitForIdleSync();
-        }
-    }
-
-    @Test
-    public void firstLaunchNoticeSettingsButtonPreservesGraceWindowAndDismissPersists() {
-        RecordingTransport recorder = new RecordingTransport();
-        AnalyticsRuntime.configuredOverrideForTest = true;
-        AnalyticsRuntime.noticeEnabledOverrideForTest = true;
-        AnalyticsRuntime.transportOverrideForTest = recorder.transport;
-        AnalyticsRuntime.onlineOverrideForTest = true;
-
-        MainActivity activity = launchMain();
-        try {
-            in.runOnMainSync(() -> {
-                assertEquals(View.VISIBLE, activity.ui(R.id.analyticsNoticeContainer).getVisibility());
-                activity.ui(R.id.analyticsNoticeSettingsBtn).performClick();
-            });
-            in.waitForIdleSync();
-            // Navigating to Settings must NOT mark notice_seen early or shorten the 15s grace window.
-            AnalyticsRuntime.flushNowForTest();
-            in.runOnMainSync(() -> {
-                assertEquals(R.id.nav_settings, activity.currentTab());
-                assertEquals(View.GONE, activity.ui(R.id.analyticsNoticeContainer).getVisibility());
-                assertFalse("Opening Settings must preserve grace window until elapsed or dismissed",
-                        AnalyticsPreferences.isNoticeSeen(context));
-                assertEquals("Zero requests while still inside grace window", 0, recorder.payloads.size());
-                // Explicitly dismissing persists notice_seen.
-                AnalyticsRuntime.acknowledgeNotice(context);
-                assertTrue(AnalyticsPreferences.isNoticeSeen(context));
-            });
-        } finally {
-            in.runOnMainSync(activity::finish);
-            in.waitForIdleSync();
-        }
-
-        MainActivity relaunched = launchMain();
-        try {
-            in.runOnMainSync(() ->
-                    assertEquals(View.GONE, relaunched.ui(R.id.analyticsNoticeContainer).getVisibility()));
-        } finally {
-            in.runOnMainSync(relaunched::finish);
-            in.waitForIdleSync();
-        }
-    }
-
-    @Test
-    public void settingsSwitchRotatesUuidOnReEnableAndIgnoresStaleViewStateRestore() {
-        AnalyticsRuntime.configuredOverrideForTest = true;
-        AnalyticsRuntime.noticeEnabledOverrideForTest = false;
-
-        MainActivity activity = launchMain();
-        try {
+            // Verify automatic scheduled flush fires on its own without calling flushNowForTest().
+            assertTrue("Foreground launch should automatically schedule and flush app_open",
+                    delivered.await(5, TimeUnit.SECONDS));
             in.runOnMainSync(() -> {
                 activity.selectTab(R.id.nav_settings);
-                MaterialSwitch sw = activity.ui(R.id.analyticsSwitch);
-                assertFalse("Switch must disable View state saving to prevent stale restore opt-in",
-                        sw.isSaveEnabled());
-                assertTrue(sw.isChecked());
-
-                // Build an explicit stale snapshot that ACTUALLY contains checked=true for analyticsSwitch.
-                MaterialSwitch staleSource = new MaterialSwitch(activity);
-                staleSource.setId(R.id.analyticsSwitch);
-                staleSource.setSaveEnabled(true);
-                staleSource.setChecked(true);
-                SparseArray<Parcelable> savedWhileEnabled = new SparseArray<>();
-                staleSource.saveHierarchyState(savedWhileEnabled);
-                assertNotNull("Stale snapshot must contain saved checked=true switch state",
-                        savedWhileEnabled.get(R.id.analyticsSwitch));
-
-                String firstId = AnalyticsPreferences.getOrCreateDistinctId(context);
-                assertTrue(AnalyticsPreferences.isValidUuidV4(firstId));
-
-                AnalyticsRuntime.recordTabView(context, "settings", "bottom_nav");
-                assertTrue(AnalyticsRuntime.queuedRegularCountForTest() > 0);
-
-                // Toggle via row click to verify full-row tap target works too.
-                activity.ui(R.id.analyticsToggleRow).performClick();
-                assertFalse(sw.isChecked());
-                assertFalse(AnalyticsPreferences.isEnabled(context));
-                assertNull(AnalyticsPreferences.getOrCreateDistinctId(context));
-                assertEquals(0, AnalyticsRuntime.queuedRegularCountForTest());
-                assertEquals(0, AnalyticsRuntime.queuedUnlinkedCountForTest());
-
-                // Restoring a stale hierarchy snapshot containing checked=true must NOT re-enable analytics.
-                activity.ui(R.id.settingsScroll).restoreHierarchyState(savedWhileEnabled);
-                assertFalse(sw.isChecked());
-                assertFalse(AnalyticsPreferences.isEnabled(context));
-                assertNull(AnalyticsPreferences.getOrCreateDistinctId(context));
-
-                sw.setChecked(true);
-                assertTrue(AnalyticsPreferences.isEnabled(context));
-                String secondId = AnalyticsPreferences.getOrCreateDistinctId(context);
-                assertTrue(AnalyticsPreferences.isValidUuidV4(secondId));
-                assertNotEquals("Re-enabling analytics must rotate sandbox UUID", firstId, secondId);
+                assertNotNull(activity.ui(R.id.aboutCard));
             });
+            String body = payloads.get(0);
+            assertTrue(body.contains("\"event\":\"app_open\""));
+            assertTrue(body.contains("\"$process_person_profile\":false"));
+            assertTrue(body.contains("\"$ip\":\"0.0.0.0\""));
+            assertFalse(body.contains("package_name"));
         } finally {
             in.runOnMainSync(activity::finish);
             in.waitForIdleSync();
-        }
-    }
-
-    @Test
-    public void samplePayloadDialogDisplaysExactRegularAndUnlinkedExamples() {
-        MainActivity activity = launchMain();
-        try {
-            in.runOnMainSync(() -> {
-                activity.selectTab(R.id.nav_settings);
-                activity.ui(R.id.analyticsSampleBtn).performClick();
-            });
-            in.waitForIdleSync();
-            in.runOnMainSync(() -> {
-                assertNotNull(activity.activeAnalyticsSampleDialog);
-                assertTrue(activity.activeAnalyticsSampleDialog.isShowing());
-                TextView regJsonView = activity.activeAnalyticsSampleDialog.findViewById(R.id.analyticsSampleRegularJson);
-                TextView unlinkedJsonView = activity.activeAnalyticsSampleDialog.findViewById(R.id.analyticsSampleUnlinkedJson);
-                assertNotNull(regJsonView);
-                assertNotNull(unlinkedJsonView);
-                String regText = regJsonView.getText().toString();
-                String unlinkedText = unlinkedJsonView.getText().toString();
-
-                assertTrue(regText.contains("\"diagnostic_snapshot\""));
-                assertTrue(regText.contains("\"network_state\""));
-                assertTrue(regText.contains("\"$process_person_profile\": false"));
-                assertTrue(regText.contains("\"$ip\": \"0.0.0.0\""));
-                assertFalse(regText.contains("\"locale\""));
-                assertFalse(regText.contains("package_name"));
-
-                assertTrue(unlinkedText.contains("\"watched_app_signal\""));
-                assertTrue(unlinkedText.contains("T00:00:00Z"));
-                assertTrue(unlinkedText.contains("\"package_name\": \"org.example.messenger\""));
-                assertFalse(unlinkedText.contains("\"$lib_version\""));
-                assertFalse(unlinkedText.contains("\"channel\""));
-
-                Button close = activity.activeAnalyticsSampleDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
-                assertNotNull(close);
-                assertEquals(View.VISIBLE, close.getVisibility());
-                close.performClick();
-            });
-            in.waitForIdleSync();
-            in.runOnMainSync(() -> assertNull(activity.activeAnalyticsSampleDialog));
-        } finally {
-            in.runOnMainSync(activity::finish);
-            in.waitForIdleSync();
-        }
-    }
-
-    @Test
-    public void compact320dpLargeFontAndRtlRenderBannerAndCardWithoutEllipsis() {
-        Locale[] locales = {Locale.US, Locale.SIMPLIFIED_CHINESE, Locale.forLanguageTag("ar")};
-        for (Locale locale : locales) {
-            Configuration config = new Configuration(context.getResources().getConfiguration());
-            config.screenWidthDp = 320;
-            config.smallestScreenWidthDp = 320;
-            config.fontScale = 1.3f;
-            config.setLocale(locale);
-            Context compactContext = context.createConfigurationContext(config);
-            compactContext.setTheme(R.style.AppTheme);
-            int widthPx = Math.round(320 * compactContext.getResources().getDisplayMetrics().density);
-
-            View mainRoot = LayoutInflater.from(compactContext).inflate(R.layout.activity_main, null);
-            View bannerContainer = mainRoot.findViewById(R.id.analyticsNoticeContainer);
-            View bannerCard = mainRoot.findViewById(R.id.analyticsNoticeBanner);
-            bannerContainer.setVisibility(View.VISIBLE);
-            TextView noticeText = mainRoot.findViewById(R.id.analyticsNoticeText);
-            Button turnOffBtn = mainRoot.findViewById(R.id.analyticsNoticeTurnOffBtn);
-            Button settingsBtn = mainRoot.findViewById(R.id.analyticsNoticeSettingsBtn);
-            measureAndAssertNoEllipsis(bannerContainer, bannerCard, widthPx, noticeText, turnOffBtn, settingsBtn);
-
-            View settingsRoot = LayoutInflater.from(compactContext).inflate(R.layout.tab_settings, null);
-            View analyticsCard = settingsRoot.findViewById(R.id.analyticsCard);
-            TextView title = settingsRoot.findViewById(R.id.analyticsTitle);
-            TextView summary = settingsRoot.findViewById(R.id.analyticsSummaryText);
-            MaterialSwitch sw = settingsRoot.findViewById(R.id.analyticsSwitch);
-            Button sampleBtn = settingsRoot.findViewById(R.id.analyticsSampleBtn);
-            measureAndAssertNoEllipsis(settingsRoot, analyticsCard, widthPx, title, summary, sampleBtn);
-            assertTrue("Switch and title must not overlap in " + locale,
-                    title.getRight() <= sw.getLeft() || sw.getRight() <= title.getLeft());
         }
     }
 
@@ -325,12 +142,10 @@ public class AnalyticsInstrumentationTest {
     public void coreEventsRecordSanitizedPropertiesWithoutPackageNames() {
         RecordingTransport recorder = new RecordingTransport();
         AnalyticsRuntime.configuredOverrideForTest = true;
-        AnalyticsRuntime.noticeEnabledOverrideForTest = false;
         AnalyticsRuntime.transportOverrideForTest = recorder.transport;
         AnalyticsRuntime.flushDelayOverrideMsForTest = 60_000L;
         AnalyticsRuntime.onlineOverrideForTest = true;
         AnalyticsRuntime.foregroundOverrideForTest = true;
-        AnalyticsPreferences.markNoticeSeen(context);
 
         assertTrue(DiagnosticPreferences.canRequestNow(context));
         AnalyticsRuntime.recordTabView(context, "apps", "bottom_nav");
@@ -381,14 +196,12 @@ public class AnalyticsInstrumentationTest {
     public void unlinkedWatchedAppSignalsStaggerSeparatelyAndHandleNullAospWhitelist() {
         RecordingTransport recorder = new RecordingTransport();
         AnalyticsRuntime.configuredOverrideForTest = true;
-        AnalyticsRuntime.noticeEnabledOverrideForTest = false;
         AnalyticsRuntime.transportOverrideForTest = recorder.transport;
         AnalyticsRuntime.flushDelayOverrideMsForTest = 60_000L;
         AnalyticsRuntime.unlinkedDelayOverrideMsForTest = 12_000L;
         AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 100_000L;
         AnalyticsRuntime.onlineOverrideForTest = true;
         AnalyticsRuntime.foregroundOverrideForTest = true;
-        AnalyticsPreferences.markNoticeSeen(context);
 
         String installId = AnalyticsPreferences.getOrCreateDistinctId(context);
         assertNotNull(installId);
@@ -427,12 +240,12 @@ public class AnalyticsInstrumentationTest {
         assertEquals("Daily sample quota must not be consumed before delivery",
                 0L, AnalyticsPreferences.prefs(context).getLong(AnalyticsPreferences.KEY_LAST_WATCHED_SAMPLE_MS, 0L));
 
-        // 2) Within the 12s stagger window after regular batch, unlinked signal must NOT send.
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 105_000L;
+        // 2) At 11_999ms after regular batch, unlinked signal must STILL NOT send.
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 111_999L;
         AnalyticsRuntime.flushNowForTest();
-        assertEquals("Regular -> unlinked stagger must hold for >= 12s", 1, recorder.payloads.size());
+        assertEquals("Regular -> unlinked stagger must hold for the full 12_000ms", 1, recorder.payloads.size());
 
-        // 3) Once 12s has elapsed, exactly ONE isolated single-app signal sends.
+        // 3) Once 12_000ms has elapsed, exactly ONE isolated single-app signal sends.
         AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 112_000L;
         AnalyticsRuntime.flushNowForTest();
         assertEquals(2, recorder.payloads.size());
@@ -441,11 +254,11 @@ public class AnalyticsInstrumentationTest {
                 AnalyticsPreferences.prefs(context).getLong(AnalyticsPreferences.KEY_LAST_WATCHED_SAMPLE_MS, 0L) > 0L);
 
         // 4) Bidirectional stagger: enqueueing a regular event right after an unlinked signal must
-        // ALSO wait >= 12s before either the regular batch or the next unlinked signal can send.
+        // ALSO wait the full 12_000ms before either the regular batch or next unlinked signal sends.
         AnalyticsRuntime.recordTabView(context, "settings", "bottom_nav");
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 117_000L;
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 123_999L;
         AnalyticsRuntime.flushNowForTest();
-        assertEquals("Unlinked -> regular stagger must also hold for >= 12s", 2, recorder.payloads.size());
+        assertEquals("Unlinked -> regular stagger must hold for the full 12_000ms", 2, recorder.payloads.size());
 
         // 5) After 12s, regular batch sends (still never back-to-back with remaining unlinked item).
         AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 124_000L;
@@ -506,137 +319,103 @@ public class AnalyticsInstrumentationTest {
     }
 
     @Test
-    public void backgroundAndSuppressedNoticeLaunchesNeverSendRequests() {
+    public void backgroundEventsNeverSendAndBackgroundingAbortsInFlightConnection() throws Exception {
         RecordingTransport recorder = new RecordingTransport();
         AnalyticsRuntime.configuredOverrideForTest = true;
-        AnalyticsRuntime.noticeEnabledOverrideForTest = true;
         AnalyticsRuntime.transportOverrideForTest = recorder.transport;
+        AnalyticsRuntime.flushDelayOverrideMsForTest = 0L;
         AnalyticsRuntime.onlineOverrideForTest = true;
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 200_000L;
 
-        // 1) Background-only tile callback: queues in memory but sends 0 requests while not foreground.
+        // 1) Background-only tile callback queues in memory but sends 0 requests while not foreground.
         AnalyticsRuntime.foregroundOverrideForTest = false;
         AnalyticsRuntime.recordTileAction(context, "system_tile_added", "na", null);
         AnalyticsRuntime.flushNowForTest();
         assertEquals(0, recorder.payloads.size());
 
-        // 2) Normal launch displays banner for only 2s, then backgrounds for 20s, then returns via
-        // a suppressed shortcut launch: background time must NOT satisfy the 15s visible grace window.
-        AnalyticsRuntime.foregroundOverrideForTest = true;
-        MainActivity normalLaunch = launchMain();
-        try {
-            in.runOnMainSync(() -> assertEquals(View.VISIBLE,
-                    normalLaunch.ui(R.id.analyticsNoticeContainer).getVisibility()));
-            AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 202_000L;
-            AnalyticsRuntime.simulateBackgroundForTest();
-        } finally {
-            in.runOnMainSync(normalLaunch::finish);
-            in.waitForIdleSync();
-        }
+        // Reset queues so step 2 isolates a single unlinked signal hitting ABORTED_AFTER_WRITE.
+        AnalyticsRuntime.resetForTest(context);
+        AnalyticsRuntime.configuredOverrideForTest = true;
+        AnalyticsRuntime.onlineOverrideForTest = true;
 
-        // Advance monotonic clock by 20 seconds while app is in background.
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 222_000L;
-        Intent suppressed = new Intent(context, MainActivity.class)
-                .putExtra(UpdateRuntime.EXTRA_SUPPRESS_AUTO_UPDATE_PROMPT, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-        MainActivity activity = launchMainWithIntent(suppressed);
-        try {
-            in.runOnMainSync(() -> assertEquals(View.GONE,
-                    activity.ui(R.id.analyticsNoticeContainer).getVisibility()));
-            AnalyticsRuntime.flushNowForTest();
-            assertEquals("Background time must not count toward 15s visible grace window",
-                    0, recorder.payloads.size());
-            assertFalse("Notice must not be marked seen before 15s of foreground visibility",
-                    AnalyticsPreferences.isNoticeSeen(context));
-        } finally {
-            in.runOnMainSync(activity::finish);
-            in.waitForIdleSync();
-        }
-    }
-
-    @Test
-    public void optOutDuringInFlightSendAbortsConnectionAndReEnableNeverRequeuesOldUuid() throws Exception {
-        CountDownLatch enteredOpen = new CountDownLatch(1);
-        CountDownLatch releaseOpen = new CountDownLatch(1);
-        AtomicBoolean aborted = new AtomicBoolean(false);
-        AtomicBoolean outputStreamOpened = new AtomicBoolean(false);
+        // 2) Active backgrounding while response read is blocked must actively invoke
+        // CancelHandle.cancel() -> disconnect() BEFORE the worker unwinds, and preserve the full
+        // 12_000ms bidirectional stagger on a subsequent regular batch after returning to foreground.
+        CountDownLatch enteredResponseRead = new CountDownLatch(1);
+        CountDownLatch activelyDisconnected = new CountDownLatch(1);
         List<String> completedPayloads = Collections.synchronizedList(new ArrayList<>());
 
-        AnalyticsTransport blockingTransport = new AnalyticsTransport(url -> {
-            // Pause BEFORE AnalyticsTransport registers the connection to verify pre-register opt-out race.
-            enteredOpen.countDown();
-            try {
-                releaseOpen.await(5, TimeUnit.SECONDS);
-            } catch (InterruptedException ignored) { }
-            return new HttpURLConnection(url) {
-                private final ByteArrayOutputStream out = new ByteArrayOutputStream();
-                @Override public void connect() { }
-                @Override public boolean usingProxy() { return false; }
+        AnalyticsTransport blockingTransport = new AnalyticsTransport(url -> new HttpURLConnection(url) {
+            private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+            @Override public void connect() { }
+            @Override public boolean usingProxy() { return false; }
+            @Override public OutputStream getOutputStream() { return out; }
 
-                @Override public OutputStream getOutputStream() {
-                    outputStreamOpened.set(true);
-                    return out;
-                }
+            @Override public void disconnect() {
+                activelyDisconnected.countDown();
+            }
 
-                @Override public void disconnect() {
-                    aborted.set(true);
-                }
-
-                @Override public int getResponseCode() {
-                    completedPayloads.add(out.toString(StandardCharsets.UTF_8));
-                    return 200;
-                }
-            };
+            @Override public int getResponseCode() {
+                enteredResponseRead.countDown();
+                try {
+                    // Only unblocks if CancelHandle.cancel() actively calls disconnect().
+                    if (activelyDisconnected.await(5, TimeUnit.SECONDS)) {
+                        throw new RuntimeException("aborted");
+                    }
+                } catch (InterruptedException ignored) { }
+                completedPayloads.add(out.toString(StandardCharsets.UTF_8));
+                return 200;
+            }
         });
 
-        AnalyticsRuntime.configuredOverrideForTest = true;
-        AnalyticsRuntime.noticeEnabledOverrideForTest = false;
         AnalyticsRuntime.transportOverrideForTest = blockingTransport;
         AnalyticsRuntime.flushDelayOverrideMsForTest = 60_000L;
-        AnalyticsRuntime.onlineOverrideForTest = true;
+        AnalyticsRuntime.unlinkedDelayOverrideMsForTest = 12_000L;
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 300_000L;
         AnalyticsRuntime.foregroundOverrideForTest = true;
-        AnalyticsPreferences.markNoticeSeen(context);
-
-        String oldId = AnalyticsPreferences.getOrCreateDistinctId(context);
-        assertNotNull(oldId);
-        AnalyticsRuntime.recordTabView(context, "connection", "initial");
+        AnalyticsRuntime.recordWatchedAppAdded(context, "org.telegram.messenger", true, null, null, null, null);
 
         Thread flushTrigger = new Thread(AnalyticsRuntime::flushNowForTest);
         flushTrigger.start();
-        assertTrue("Worker should enter connection open", enteredOpen.await(5, TimeUnit.SECONDS));
+        assertTrue("Worker should enter response wait", enteredResponseRead.await(5, TimeUnit.SECONDS));
 
-        // Opt out BEFORE connection registration completes, then immediately re-enable.
-        AnalyticsRuntime.setEnabled(context, false);
-        AnalyticsRuntime.setEnabled(context, true);
-        releaseOpen.countDown();
+        // Trigger active background cancellation BEFORE flipping foregroundOverrideForTest so the
+        // test fails if CancelHandle.cancel() does not actively invoke disconnect().
+        AnalyticsRuntime.simulateBackgroundForTest();
+        assertTrue("Backgrounding must actively disconnect the in-flight connection",
+                activelyDisconnected.await(2, TimeUnit.SECONDS));
+        AnalyticsRuntime.foregroundOverrideForTest = false;
         flushTrigger.join(5_000L);
         AnalyticsRuntime.awaitWorkerIdleForTest();
 
-        String newId = AnalyticsPreferences.getOrCreateDistinctId(context);
-        assertNotNull(newId);
-        assertNotEquals(oldId, newId);
-        assertTrue("Connection opened during opt-out race must be disconnected immediately", aborted.get());
-        assertFalse("Opted-out connection must never open OutputStream", outputStreamOpened.get());
-        assertEquals("Opted-out batch must not remain queued after re-enable",
-                0, AnalyticsRuntime.queuedRegularCountForTest());
         assertEquals(0, completedPayloads.size());
+        assertEquals(1, AnalyticsRuntime.queuedUnlinkedCountForTest());
+
+        // Quick return to foreground after ABORTED_AFTER_WRITE on an unlinked signal must STILL
+        // block a newly enqueued regular batch for the full 12_000ms bidirectional stagger.
+        AnalyticsRuntime.transportOverrideForTest = recorder.transport;
+        AnalyticsRuntime.foregroundOverrideForTest = true;
+        AnalyticsRuntime.recordTabView(context, "apps", "bottom_nav");
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 311_999L;
+        AnalyticsRuntime.flushNowForTest();
+        assertEquals("ABORTED_AFTER_WRITE must preserve 12_000ms unlinked -> regular stagger",
+                0, recorder.payloads.size());
+
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 312_000L;
+        AnalyticsRuntime.flushNowForTest();
+        assertEquals(1, recorder.payloads.size());
+        assertTrue(recorder.payloads.get(0).contains("\"event\":\"tab_view\""));
     }
 
     @Test
     public void unconfiguredBuildPerformsZeroAnalyticsPreferenceWrites() {
         AnalyticsRuntime.configuredOverrideForTest = false;
-        AnalyticsRuntime.noticeEnabledOverrideForTest = null;
 
         AnalyticsRuntime.observeAndRecordGrantState(context);
         AnalyticsRuntime.recordTabView(context, "settings", "bottom_nav");
-        AnalyticsRuntime.setEnabled(context, false);
-        AnalyticsRuntime.setEnabled(context, true);
 
         assertFalse("Unconfigured build must not write last_grant_ready",
                 AnalyticsPreferences.prefs(context).contains(AnalyticsPreferences.KEY_LAST_GRANT_READY));
-        assertFalse("Unconfigured build switch toggle must not mark notice_seen for future official upgrades",
-                AnalyticsPreferences.prefs(context).contains(AnalyticsPreferences.KEY_NOTICE_SEEN));
-        assertFalse("Unconfigured build re-enabling switch must not generate a sandbox UUID",
+        assertFalse("Unconfigured build must not generate a sandbox UUID",
                 AnalyticsPreferences.prefs(context).contains(AnalyticsPreferences.KEY_DISTINCT_ID));
         assertEquals(0, AnalyticsRuntime.queuedRegularCountForTest());
     }
@@ -645,12 +424,10 @@ public class AnalyticsInstrumentationTest {
     public void shizukuInFlightGrantSuppressesDuplicateExternalAdbAttribution() {
         RecordingTransport recorder = new RecordingTransport();
         AnalyticsRuntime.configuredOverrideForTest = true;
-        AnalyticsRuntime.noticeEnabledOverrideForTest = false;
         AnalyticsRuntime.transportOverrideForTest = recorder.transport;
         AnalyticsRuntime.flushDelayOverrideMsForTest = 60_000L;
         AnalyticsRuntime.onlineOverrideForTest = true;
         AnalyticsRuntime.foregroundOverrideForTest = true;
-        AnalyticsPreferences.markNoticeSeen(context);
 
         // Seed previous state as ungranted.
         AnalyticsPreferences.prefs(context).edit()
@@ -667,24 +444,5 @@ public class AnalyticsInstrumentationTest {
         AnalyticsPreferences.GrantTransition followUp = AnalyticsPreferences.observeGrantState(
                 context, true, true, true, true, false, false);
         assertEquals(AnalyticsPreferences.GrantTransition.NONE, followUp);
-    }
-
-    private static void measureAndAssertNoEllipsis(View root, View card, int widthPx, TextView... views) {
-        root.measure(
-                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        root.layout(0, 0, root.getMeasuredWidth(), root.getMeasuredHeight());
-        assertTrue(card.getMeasuredWidth() <= widthPx);
-        for (TextView tv : views) {
-            assertTrue("Expected positive width for " + tv, tv.getMeasuredWidth() > 0);
-            assertTrue("Expected view to fit inside compact width: " + tv.getText(),
-                    tv.getMeasuredWidth() <= widthPx);
-            Layout layout = tv.getLayout();
-            assertNotNull("Expected layout for " + tv.getText(), layout);
-            for (int line = 0; line < layout.getLineCount(); line++) {
-                assertEquals("Text must not ellipsize on 320dp 1.3x screen: " + tv.getText(),
-                        0, layout.getEllipsisCount(line));
-            }
-        }
     }
 }

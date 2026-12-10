@@ -37,14 +37,11 @@ import java.util.concurrent.TimeUnit;
  * Never runs background services, jobs, wake locks, or post-background network flushes.
  */
 final class AnalyticsRuntime {
-    static final String EXTRA_DEBUG_SIMULATE_ANALYTICS_NOTICE = "debug_simulate_analytics_notice";
-
     static final int MAX_REGULAR_QUEUE_SIZE = 20;
     static final int MAX_UNLINKED_QUEUE_SIZE = 20;
     static final int MAX_DAILY_WATCHED_SAMPLE = 8;
     static final int MAX_SEND_ATTEMPTS = 2;
 
-    static final long FIRST_LAUNCH_GRACE_DELAY_MS = 15_000L;
     static final long NORMAL_FLUSH_DELAY_MS = 2_500L;
     static final long UNLINKED_STAGGER_MIN_MS = 12_000L;
     static final long UNLINKED_STAGGER_MAX_MS = 35_000L;
@@ -67,15 +64,10 @@ final class AnalyticsRuntime {
     private static Context appContext;
     private static boolean initialized;
     private static int startedActivityCount;
-    private static long optOutEpoch;
+    private static long dispatchEpoch;
     private static boolean flushInFlight;
+    private static boolean dailySampleInFlight;
     private static long cooldownUntilElapsedMs;
-
-    // Monotonic visible-only accumulator for the 15s first-launch notice grace window.
-    private static long noticeVisibleAccumulatedMs;
-    private static long noticeVisibleSegmentStartElapsedMs;
-    private static boolean noticeDeferredViaSettings;
-    private static boolean debugSimulatedNotice;
 
     // Bidirectional spacing between regular batches and single-app signals.
     private static long nextRegularAllowedElapsedMs;
@@ -92,7 +84,6 @@ final class AnalyticsRuntime {
 
     // Test hooks; always null in production.
     static volatile Boolean configuredOverrideForTest;
-    static volatile Boolean noticeEnabledOverrideForTest;
     static volatile AnalyticsTransport transportOverrideForTest;
     static volatile Long flushDelayOverrideMsForTest;
     static volatile Long unlinkedDelayOverrideMsForTest;
@@ -152,134 +143,8 @@ final class AnalyticsRuntime {
         return !IS_INSTRUMENTATION_PROCESS && AnalyticsConfig.isConfigured();
     }
 
-    static boolean isEnabled(Context context) {
-        return AnalyticsPreferences.isEnabled(context);
-    }
-
     static boolean canRecord(Context context) {
-        return context != null && isConfigured() && AnalyticsPreferences.isEnabled(context);
-    }
-
-    static void setDebugSimulateNotice(Context context, boolean enable) {
-        if (!BuildConfig.DEBUG) return;
-        synchronized (LOCK) {
-            debugSimulatedNotice = enable;
-            if (enable) {
-                noticeVisibleAccumulatedMs = 0L;
-                noticeVisibleSegmentStartElapsedMs = 0L;
-                noticeDeferredViaSettings = false;
-            }
-        }
-        if (enable && context != null) {
-            AnalyticsPreferences.prefs(context).edit()
-                    .putBoolean(AnalyticsPreferences.KEY_ENABLED, true)
-                    .putBoolean(AnalyticsPreferences.KEY_NOTICE_SEEN, false)
-                    .apply();
-        }
-    }
-
-    static boolean shouldShowFirstLaunchNotice(Context context, boolean suppressedByLaunchIntent) {
-        if (context == null || !AnalyticsPreferences.isEnabled(context) || AnalyticsPreferences.isNoticeSeen(context)) {
-            return false;
-        }
-        synchronized (LOCK) {
-            if (noticeDeferredViaSettings) return false;
-        }
-        Boolean testOverride = noticeEnabledOverrideForTest;
-        if (testOverride != null) {
-            return testOverride && !suppressedByLaunchIntent;
-        }
-        if (BuildConfig.DEBUG && debugSimulatedNotice) {
-            return !suppressedByLaunchIntent;
-        }
-        if (IS_INSTRUMENTATION_PROCESS || suppressedByLaunchIntent) {
-            return false;
-        }
-        return AnalyticsConfig.isConfigured();
-    }
-
-    /**
-     * Updates whether the first-launch notice is currently visible in the foreground.
-     * Only foreground-visible time counts toward the 15s grace window; background time never counts.
-     */
-    static void onNoticeVisibilityChanged(Context context, boolean visible) {
-        if (context == null) return;
-        Context app = context.getApplicationContext();
-        boolean needsSchedule = false;
-        synchronized (LOCK) {
-            if (appContext == null) appContext = app;
-            long now = nowElapsedMs();
-            if (visible && isForegroundLocked()) {
-                if (noticeVisibleSegmentStartElapsedMs <= 0L) {
-                    noticeVisibleSegmentStartElapsedMs = now;
-                }
-                needsSchedule = !REGULAR_QUEUE.isEmpty() || !UNLINKED_QUEUE.isEmpty();
-            } else if (!visible && !noticeDeferredViaSettings) {
-                pauseNoticeVisibilityTimerLocked(now);
-            }
-        }
-        if (needsSchedule && isConfigured() && AnalyticsPreferences.isEnabled(app)) {
-            scheduleFlush(app);
-        }
-    }
-
-    /** User tapped "Settings" on the notice: hide the banner while keeping the remaining foreground grace window. */
-    static void onNoticeNavigatedToSettings(Context context) {
-        if (context == null) return;
-        synchronized (LOCK) {
-            noticeDeferredViaSettings = true;
-            if (noticeVisibleSegmentStartElapsedMs <= 0L && isForegroundLocked()) {
-                noticeVisibleSegmentStartElapsedMs = nowElapsedMs();
-            }
-        }
-    }
-
-    /** User explicitly dismissed the notice ("x"): mark acknowledged and allow normal foreground flush. */
-    static void acknowledgeNotice(Context context) {
-        if (context == null) return;
-        Context app = context.getApplicationContext();
-        boolean shouldMark = isConfigured() || Boolean.TRUE.equals(noticeEnabledOverrideForTest)
-                || (BuildConfig.DEBUG && debugSimulatedNotice);
-        if (shouldMark) {
-            AnalyticsPreferences.markNoticeSeen(app);
-        }
-        boolean hasQueuedAndForeground;
-        synchronized (LOCK) {
-            noticeDeferredViaSettings = false;
-            noticeVisibleSegmentStartElapsedMs = 0L;
-            hasQueuedAndForeground = (!REGULAR_QUEUE.isEmpty() || !UNLINKED_QUEUE.isEmpty())
-                    && isForegroundLocked();
-        }
-        if (hasQueuedAndForeground && isEnabled(app) && isConfigured()) {
-            scheduleFlush(app);
-        }
-    }
-
-    static void setEnabled(Context context, boolean enabled) {
-        if (context == null) return;
-        Context app = context.getApplicationContext();
-        AnalyticsTransport.CancelHandle toCancel = null;
-        synchronized (LOCK) {
-            boolean configuredOrSimulating = isConfigured()
-                    || Boolean.TRUE.equals(noticeEnabledOverrideForTest)
-                    || (BuildConfig.DEBUG && debugSimulatedNotice);
-            optOutEpoch++;
-            AnalyticsPreferences.setEnabled(app, enabled, configuredOrSimulating, configuredOrSimulating);
-            if (!enabled) {
-                REGULAR_QUEUE.clear();
-                UNLINKED_QUEUE.clear();
-                cooldownUntilElapsedMs = 0L;
-                noticeDeferredViaSettings = false;
-                noticeVisibleSegmentStartElapsedMs = 0L;
-                toCancel = activeCancelHandle;
-            }
-        }
-        if (!enabled) {
-            removeScheduledFlush();
-            if (toCancel != null) {
-                toCancel.cancel();
-            }
-        }
+        return context != null && isConfigured();
     }
 
     static void markShizukuGrantJustCompleted() {
@@ -681,7 +546,7 @@ final class AnalyticsRuntime {
         long nowElapsed = nowElapsedMs();
         synchronized (LOCK) {
             pruneExpiredLocked(nowElapsed);
-            if (hasQueuedDailySampleLocked()) return;
+            if (dailySampleInFlight || hasQueuedDailySampleLocked()) return;
             if (!AnalyticsPreferences.shouldSampleWatchedApps(app, nowEpochMs, nowElapsed)) {
                 return;
             }
@@ -768,7 +633,7 @@ final class AnalyticsRuntime {
         long nowElapsed = nowElapsedMs();
         boolean shouldSchedule;
         synchronized (LOCK) {
-            if (!isConfigured() || !AnalyticsPreferences.isEnabled(app)) return;
+            if (!isConfigured()) return;
             String distinctId = AnalyticsPreferences.getOrCreateDistinctId(app);
             if (distinctId == null) return;
             if (appContext == null) appContext = app;
@@ -788,7 +653,7 @@ final class AnalyticsRuntime {
             shouldSchedule = isForegroundLocked();
         }
         if (shouldSchedule) {
-            scheduleFlush(app);
+            scheduleFlush();
         }
     }
 
@@ -831,7 +696,7 @@ final class AnalyticsRuntime {
         long nowElapsed = nowElapsedMs();
         boolean shouldSchedule;
         synchronized (LOCK) {
-            if (!isConfigured() || !AnalyticsPreferences.isEnabled(app)) return false;
+            if (!isConfigured()) return false;
             if (appContext == null) appContext = app;
             AnalyticsJson.EventRecord record = new AnalyticsJson.EventRecord(
                     AnalyticsJson.EVENT_WATCHED_APP_SIGNAL,
@@ -849,7 +714,7 @@ final class AnalyticsRuntime {
             shouldSchedule = isForegroundLocked();
         }
         if (shouldSchedule) {
-            scheduleFlush(app);
+            scheduleFlush();
         }
         return true;
     }
@@ -860,44 +725,7 @@ final class AnalyticsRuntime {
         return startedActivityCount > 0;
     }
 
-    private static void pauseNoticeVisibilityTimerLocked(long nowElapsed) {
-        if (noticeVisibleSegmentStartElapsedMs > 0L) {
-            if (nowElapsed >= noticeVisibleSegmentStartElapsedMs) {
-                noticeVisibleAccumulatedMs += (nowElapsed - noticeVisibleSegmentStartElapsedMs);
-            }
-            noticeVisibleSegmentStartElapsedMs = 0L;
-        }
-    }
-
-    /**
-     * Checks whether the first-launch notice has either been acknowledged or has accumulated the
-     * full 15s of foreground visibility. Returns 0 if ready, >0 if currently visible and counting
-     * down, or -1 if paused/not visible (e.g. suppressed shortcut launch after backgrounding).
-     */
-    private static long remainingNoticeGraceMsLocked(Context app, long nowElapsed) {
-        if (AnalyticsPreferences.isNoticeSeen(app) || Boolean.FALSE.equals(noticeEnabledOverrideForTest)) {
-            return 0L;
-        }
-        long graceMs = flushDelayOverrideMsForTest != null
-                ? Math.max(0L, flushDelayOverrideMsForTest)
-                : FIRST_LAUNCH_GRACE_DELAY_MS;
-        long totalVisibleMs = noticeVisibleAccumulatedMs;
-        if (noticeVisibleSegmentStartElapsedMs > 0L && nowElapsed >= noticeVisibleSegmentStartElapsedMs) {
-            totalVisibleMs += (nowElapsed - noticeVisibleSegmentStartElapsedMs);
-        }
-        if (totalVisibleMs >= graceMs) {
-            return 0L;
-        }
-        if (noticeVisibleSegmentStartElapsedMs <= 0L) {
-            // Timer is paused (banner not currently visible); do not count hidden or background time.
-            return -1L;
-        }
-        return graceMs - totalVisibleMs;
-    }
-
-    private static long nextEligibleDelayMsLocked(Context app, long nowElapsed) {
-        long remainingGrace = remainingNoticeGraceMsLocked(app, nowElapsed);
-        if (remainingGrace < 0L) return -1L;
+    private static long nextEligibleDelayMsLocked(long nowElapsed) {
         long cooldownRemaining = cooldownUntilElapsedMs > nowElapsed
                 ? (cooldownUntilElapsedMs - nowElapsed) : 0L;
 
@@ -914,22 +742,21 @@ final class AnalyticsRuntime {
         if (!UNLINKED_QUEUE.isEmpty()) {
             long staggerWait = nextUnlinkedAllowedElapsedMs > nowElapsed
                     ? (nextUnlinkedAllowedElapsedMs - nowElapsed) : 0L;
-            long minUnlinked = staggerWait > 0L ? staggerWait : nextStaggerIntervalMs();
-            unlinkedDelay = minUnlinked;
+            unlinkedDelay = staggerWait > 0L ? staggerWait : nextStaggerIntervalMs();
         }
 
         long queueDelay = Math.min(regularDelay, unlinkedDelay);
         if (queueDelay == Long.MAX_VALUE) return -1L;
-        return Math.max(Math.max(queueDelay, remainingGrace), cooldownRemaining);
+        return Math.max(queueDelay, cooldownRemaining);
     }
 
-    private static void scheduleFlush(Context app) {
+    private static void scheduleFlush() {
         long delayMs;
         synchronized (LOCK) {
             if (!isForegroundLocked() || (REGULAR_QUEUE.isEmpty() && UNLINKED_QUEUE.isEmpty())) {
                 return;
             }
-            delayMs = nextEligibleDelayMsLocked(app, nowElapsedMs());
+            delayMs = nextEligibleDelayMsLocked(nowElapsedMs());
             if (delayMs < 0L) {
                 return;
             }
@@ -962,17 +789,15 @@ final class AnalyticsRuntime {
             if (appContext == null) appContext = app;
             hasQueued = !REGULAR_QUEUE.isEmpty() || !UNLINKED_QUEUE.isEmpty();
         }
-        if (hasQueued && isConfigured() && AnalyticsPreferences.isEnabled(app)) {
-            scheduleFlush(app);
+        if (hasQueued && isConfigured()) {
+            scheduleFlush();
         }
     }
 
-    /** Strictly foreground-only: backgrounding pauses visible notice timer, cancels timers, and aborts active send. */
+    /** Strictly foreground-only: backgrounding cancels pending timers and aborts any active send. */
     private static void onAppEnteredBackground() {
         AnalyticsTransport.CancelHandle toCancel;
         synchronized (LOCK) {
-            pauseNoticeVisibilityTimerLocked(nowElapsedMs());
-            noticeDeferredViaSettings = false;
             toCancel = activeCancelHandle;
         }
         removeScheduledFlush();
@@ -992,39 +817,29 @@ final class AnalyticsRuntime {
             long nowElapsed = nowElapsedMs();
             pruneExpiredLocked(nowElapsed);
             if (REGULAR_QUEUE.isEmpty() && UNLINKED_QUEUE.isEmpty()) return;
-            if (!isConfigured() || !AnalyticsPreferences.isEnabled(app)) return;
-            long remainingGrace = remainingNoticeGraceMsLocked(app, nowElapsed);
-            if (remainingGrace != 0L) {
-                if (remainingGrace > 0L) {
-                    scheduleFlush(app);
-                }
-                return;
-            }
+            if (!isConfigured()) return;
             if (cooldownUntilElapsedMs > nowElapsed) {
-                scheduleFlush(app);
+                scheduleFlush();
                 return;
             }
             boolean regularReady = !REGULAR_QUEUE.isEmpty() && nowElapsed >= nextRegularAllowedElapsedMs;
             boolean unlinkedReady = !UNLINKED_QUEUE.isEmpty() && nowElapsed >= nextUnlinkedAllowedElapsedMs;
             if (!regularReady && !unlinkedReady) {
-                scheduleFlush(app);
+                scheduleFlush();
                 return;
             }
-            if (!AnalyticsPreferences.isNoticeSeen(app) && !Boolean.FALSE.equals(noticeEnabledOverrideForTest)) {
-                AnalyticsPreferences.markNoticeSeen(app);
-                noticeDeferredViaSettings = false;
-                noticeVisibleSegmentStartElapsedMs = 0L;
-            }
             sendRegular = regularReady;
-            epoch = optOutEpoch;
+            epoch = dispatchEpoch;
             cancelHandle = new AnalyticsTransport.CancelHandle();
             activeCancelHandle = cancelHandle;
             flushInFlight = true;
         }
         if (!isOnline(app)) {
             synchronized (LOCK) {
-                if (activeCancelHandle == cancelHandle) activeCancelHandle = null;
-                flushInFlight = false;
+                if (activeCancelHandle == cancelHandle) {
+                    activeCancelHandle = null;
+                    flushInFlight = false;
+                }
             }
             return;
         }
@@ -1041,6 +856,7 @@ final class AnalyticsRuntime {
             AnalyticsTransport.CancelHandle cancelHandle,
             boolean sendRegular) {
         boolean transientFailure = false;
+        boolean sendingDailySample = false;
         try {
             String endpoint = resolveEndpoint();
             String apiKey = resolveApiKey();
@@ -1056,8 +872,7 @@ final class AnalyticsRuntime {
                 long nowElapsed = nowElapsedMs();
                 pruneExpiredLocked(nowElapsed);
                 if (cancelHandle.isCancelled()
-                        || startEpoch != optOutEpoch
-                        || !AnalyticsPreferences.isEnabled(app)
+                        || startEpoch != dispatchEpoch
                         || !isForegroundLocked()) {
                     return;
                 }
@@ -1068,6 +883,11 @@ final class AnalyticsRuntime {
                 } else {
                     if (!UNLINKED_QUEUE.isEmpty() && nowElapsed >= nextUnlinkedAllowedElapsedMs) {
                         singleUnlinked = UNLINKED_QUEUE.peekFirst();
+                        if (singleUnlinked != null
+                                && "daily_sample".equals(singleUnlinked.properties().get("trigger"))) {
+                            sendingDailySample = true;
+                            dailySampleInFlight = true;
+                        }
                     }
                 }
             }
@@ -1075,9 +895,8 @@ final class AnalyticsRuntime {
             java.util.function.BooleanSupplier stillAllowed = () -> {
                 synchronized (LOCK) {
                     return !cancelHandle.isCancelled()
-                            && startEpoch == optOutEpoch
-                            && isForegroundLocked()
-                            && AnalyticsPreferences.isEnabled(app);
+                            && startEpoch == dispatchEpoch
+                            && isForegroundLocked();
                 }
             };
 
@@ -1087,8 +906,14 @@ final class AnalyticsRuntime {
                 AnalyticsTransport.SendOutcome outcome = transport.sendBatch(
                         endpoint, payload, BuildConfig.VERSION_NAME, cancelHandle, stillAllowed);
                 synchronized (LOCK) {
-                    if (startEpoch != optOutEpoch || !AnalyticsPreferences.isEnabled(app)) return;
-                    if (outcome == AnalyticsTransport.SendOutcome.ABORTED) {
+                    if (startEpoch != dispatchEpoch) return;
+                    if (outcome == AnalyticsTransport.SendOutcome.ABORTED_BEFORE_WRITE) {
+                        return;
+                    }
+                    if (outcome == AnalyticsTransport.SendOutcome.ABORTED_AFTER_WRITE) {
+                        // Body may have reached the server; preserve regular -> unlinked stagger.
+                        nextUnlinkedAllowedElapsedMs = Math.max(
+                                nextUnlinkedAllowedElapsedMs, nowElapsedMs() + nextStaggerIntervalMs());
                         return;
                     }
                     if (outcome == AnalyticsTransport.SendOutcome.SUCCESS
@@ -1112,8 +937,16 @@ final class AnalyticsRuntime {
                 AnalyticsTransport.SendOutcome outcome = transport.sendBatch(
                         endpoint, payload, BuildConfig.VERSION_NAME, cancelHandle, stillAllowed);
                 synchronized (LOCK) {
-                    if (startEpoch != optOutEpoch || !AnalyticsPreferences.isEnabled(app)) return;
-                    if (outcome == AnalyticsTransport.SendOutcome.ABORTED) {
+                    if (startEpoch != dispatchEpoch) return;
+                    if (outcome == AnalyticsTransport.SendOutcome.ABORTED_BEFORE_WRITE) {
+                        return;
+                    }
+                    if (outcome == AnalyticsTransport.SendOutcome.ABORTED_AFTER_WRITE) {
+                        // Body may have reached the server; preserve bidirectional stagger in both directions.
+                        long nowElapsed = nowElapsedMs();
+                        long gap = nextStaggerIntervalMs();
+                        nextRegularAllowedElapsedMs = Math.max(nextRegularAllowedElapsedMs, nowElapsed + gap);
+                        nextUnlinkedAllowedElapsedMs = Math.max(nextUnlinkedAllowedElapsedMs, nowElapsed + gap);
                         return;
                     }
                     if (outcome == AnalyticsTransport.SendOutcome.SUCCESS
@@ -1124,8 +957,7 @@ final class AnalyticsRuntime {
                         // Bidirectional stagger: space both the next regular batch AND the next single-app signal.
                         nextRegularAllowedElapsedMs = Math.max(nextRegularAllowedElapsedMs, nowElapsed + gap);
                         nextUnlinkedAllowedElapsedMs = Math.max(nextUnlinkedAllowedElapsedMs, nowElapsed + gap);
-                        if (outcome == AnalyticsTransport.SendOutcome.SUCCESS
-                                && "daily_sample".equals(singleUnlinked.properties().get("trigger"))) {
+                        if (outcome == AnalyticsTransport.SendOutcome.SUCCESS && sendingDailySample) {
                             AnalyticsPreferences.markWatchedAppsSampled(
                                     app, System.currentTimeMillis(), nowElapsed);
                         }
@@ -1140,21 +972,24 @@ final class AnalyticsRuntime {
         } finally {
             boolean scheduleFollowUp;
             synchronized (LOCK) {
+                if (sendingDailySample) {
+                    dailySampleInFlight = false;
+                }
                 if (activeCancelHandle == cancelHandle) {
                     activeCancelHandle = null;
+                    flushInFlight = false;
                 }
-                flushInFlight = false;
                 boolean hasMore = !REGULAR_QUEUE.isEmpty() || !UNLINKED_QUEUE.isEmpty();
+                // Even if this handle was cancelled on backgrounding, reschedule if the app has
+                // already returned to the foreground before worker teardown completed.
                 scheduleFollowUp = hasMore
                         && !transientFailure
-                        && !cancelHandle.isCancelled()
-                        && startEpoch == optOutEpoch
+                        && startEpoch == dispatchEpoch
                         && isForegroundLocked()
-                        && isConfigured()
-                        && AnalyticsPreferences.isEnabled(app);
+                        && isConfigured();
             }
             if (scheduleFollowUp) {
-                scheduleFlush(app);
+                scheduleFlush();
             }
         }
     }
@@ -1348,31 +1183,29 @@ final class AnalyticsRuntime {
     static void awaitWorkerIdleForTest() {
         try {
             WORKER.submit(() -> { }).get(5, TimeUnit.SECONDS);
-        } catch (Exception ignored) { }
+        } catch (Exception failure) {
+            throw new AssertionError("Analytics worker failed to become idle", failure);
+        }
     }
 
     static void resetForTest(Context context) {
         removeScheduledFlush();
         AnalyticsTransport.CancelHandle toCancel;
         synchronized (LOCK) {
-            optOutEpoch++;
+            dispatchEpoch++;
             REGULAR_QUEUE.clear();
             UNLINKED_QUEUE.clear();
             cooldownUntilElapsedMs = 0L;
-            noticeVisibleAccumulatedMs = 0L;
-            noticeVisibleSegmentStartElapsedMs = 0L;
-            noticeDeferredViaSettings = false;
             nextRegularAllowedElapsedMs = 0L;
             nextUnlinkedAllowedElapsedMs = 0L;
             flushInFlight = false;
-            debugSimulatedNotice = false;
+            dailySampleInFlight = false;
             lastAppOpenSessionId = -1L;
             lastSnapshotSessionId = -1L;
             lastTabSessionId = -1L;
             lastTabId = null;
             lastShizukuGrantElapsedMs = -1L;
             configuredOverrideForTest = null;
-            noticeEnabledOverrideForTest = null;
             transportOverrideForTest = null;
             flushDelayOverrideMsForTest = null;
             unlinkedDelayOverrideMsForTest = null;

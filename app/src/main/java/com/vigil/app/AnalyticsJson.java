@@ -140,7 +140,7 @@ final class AnalyticsJson {
                                 ? formatIsoUtcDay(System.currentTimeMillis())
                                 : formatIsoUtcSeconds(System.currentTimeMillis())));
                 sb.append(",\"properties\":");
-                appendJsonObject(sb, record.properties(), -1);
+                appendJsonObject(sb, record.properties());
                 sb.append('}');
             }
         }
@@ -170,90 +170,6 @@ final class AnalyticsJson {
         return true;
     }
 
-    /** Exact pretty-printed sample of a real regular `diagnostic_snapshot` payload (no package names). */
-    static String buildPrettyRegularSampleJson(
-            String appVersionName,
-            int appVersionCode,
-            String channel,
-            int sdkInt,
-            String romFamily,
-            boolean grantReady,
-            String watchedBucket) {
-        String safeVersion = (appVersionName == null || appVersionName.isEmpty()) ? "1.4.1" : appVersionName;
-        String safeChannel = (channel == null || channel.isEmpty()) ? "stable" : channel;
-        String safeRom = (romFamily == null || romFamily.isEmpty()) ? "other" : romFamily;
-        String safeWatched = (watchedBucket == null || watchedBucket.isEmpty()) ? "1_3" : watchedBucket;
-        boolean hyperOs = safeRom.startsWith("hyperos_") || "miui".equals(safeRom);
-
-        Map<String, Object> regularProps = new LinkedHashMap<>();
-        regularProps.put("$lib", "vigil-android");
-        regularProps.put("$lib_version", safeVersion);
-        regularProps.put("app_version_code", appVersionCode);
-        regularProps.put("channel", safeChannel);
-        regularProps.put("android_api", sdkInt);
-        regularProps.put("rom_family", safeRom);
-        regularProps.put("grant_ready", grantReady);
-        regularProps.put("fcm_status", grantReady ? "connected" : "ungranted");
-        regularProps.put("network_state", "reachable");
-        regularProps.put("gms_available", "true");
-        regularProps.put("auto_sync", "true");
-        regularProps.put("gms_doze_exempt", "true");
-        regularProps.put("gms_unrestricted_state", hyperOs ? "listed" : "not_applicable");
-        regularProps.put("env_badge", grantReady ? "healthy" : "incomplete");
-        regularProps.put("drops_24h_bucket", grantReady ? "0" : "unavailable");
-        regularProps.put("max_delay_24h_bucket", grantReady ? "1_60s" : "unavailable");
-        regularProps.put("dominant_disconnect_reason", "none");
-        regularProps.put("freezes_24h_bucket", grantReady ? "0" : "unavailable");
-        regularProps.put("freeze_net_suspended", grantReady ? "false" : "unavailable");
-        regularProps.put("deep_doze_state", grantReady ? "normal" : "unavailable");
-        regularProps.put("watched_apps_bucket", safeWatched);
-        regularProps.put("watched_attention_bucket", "0");
-        Map<String, Object> sanitizedRegular = sanitizeProperties(regularProps, false);
-
-        StringBuilder sb = new StringBuilder(640);
-        sb.append("{\n");
-        sb.append("  \"event\": \"diagnostic_snapshot\",\n");
-        sb.append("  \"distinct_id\": \"00000000-0000-4000-8000-000000000000\",\n");
-        sb.append("  \"uuid\": \"22222222-2222-4222-8222-222222222222\",\n");
-        sb.append("  \"timestamp\": \"2026-01-01T12:00:00Z\",\n");
-        sb.append("  \"properties\": ");
-        appendJsonObject(sb, sanitizedRegular, 2);
-        sb.append("\n}");
-        return sb.toString();
-    }
-
-    /** Exact pretty-printed sample of an unlinked `watched_app_signal` payload (day-level UTC timestamp). */
-    static String buildPrettyUnlinkedSampleJson(String romFamily) {
-        String safeRom = (romFamily == null || romFamily.isEmpty()) ? "other" : romFamily;
-
-        Map<String, Object> unlinkedProps = new LinkedHashMap<>();
-        unlinkedProps.put("$lib", "vigil-android");
-        unlinkedProps.put("rom_family", safeRom);
-        unlinkedProps.put("trigger", "daily_sample");
-        unlinkedProps.put(KEY_PACKAGE_NAME, "org.example.messenger");
-        unlinkedProps.put("declares_fcm", Boolean.TRUE);
-        unlinkedProps.put("autostart", "enabled");
-        unlinkedProps.put("notifications", "allowed");
-        unlinkedProps.put("hyperos_unrestricted", "false");
-        unlinkedProps.put("doze_exempt", "false");
-        unlinkedProps.put("recents_locked", "unknown");
-        unlinkedProps.put("force_stopped", "false");
-        unlinkedProps.put("recent_unacked_fcm", "false");
-        unlinkedProps.put("currently_frozen", "false");
-        Map<String, Object> sanitizedUnlinked = sanitizeProperties(unlinkedProps, true);
-
-        StringBuilder sb = new StringBuilder(512);
-        sb.append("{\n");
-        sb.append("  \"event\": \"watched_app_signal\",\n");
-        sb.append("  \"distinct_id\": \"11111111-1111-4111-8111-111111111111\",\n");
-        sb.append("  \"uuid\": \"33333333-3333-4333-8333-333333333333\",\n");
-        sb.append("  \"timestamp\": \"2026-01-01T00:00:00Z\",\n");
-        sb.append("  \"properties\": ");
-        appendJsonObject(sb, sanitizedUnlinked, 2);
-        sb.append("\n}");
-        return sb.toString();
-    }
-
     private static boolean containsControlChars(String value) {
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
@@ -275,24 +191,16 @@ final class AnalyticsJson {
         return true;
     }
 
-    private static void appendJsonObject(StringBuilder sb, Map<String, Object> map, int prettyBaseIndent) {
+    private static void appendJsonObject(StringBuilder sb, Map<String, Object> map) {
         sb.append('{');
         if (map != null && !map.isEmpty()) {
             boolean first = true;
             for (Map.Entry<String, Object> entry : map.entrySet()) {
                 if (!first) sb.append(',');
                 first = false;
-                if (prettyBaseIndent >= 0) {
-                    sb.append('\n');
-                    appendSpaces(sb, prettyBaseIndent + 2);
-                }
                 appendJsonString(sb, entry.getKey());
-                sb.append(prettyBaseIndent >= 0 ? ": " : ":");
+                sb.append(':');
                 appendJsonValue(sb, entry.getValue());
-            }
-            if (prettyBaseIndent >= 0) {
-                sb.append('\n');
-                appendSpaces(sb, prettyBaseIndent);
             }
         }
         sb.append('}');
@@ -308,10 +216,6 @@ final class AnalyticsJson {
         } else {
             appendJsonString(sb, value.toString());
         }
-    }
-
-    private static void appendSpaces(StringBuilder sb, int count) {
-        for (int i = 0; i < count; i++) sb.append(' ');
     }
 
     static void appendJsonString(StringBuilder sb, String value) {

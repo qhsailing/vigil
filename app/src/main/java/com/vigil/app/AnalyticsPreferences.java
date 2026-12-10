@@ -8,15 +8,13 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * Isolated preferences store for anonymous analytics opt-out state, random sandbox installation ID
- * (destroyed immediately on opt-out and rotated on re-enable), first-launch notice acknowledgement,
- * grant-degradation transition tracking, and daily unlinked watched-app sampling cadence.
+ * Isolated preferences store for the random sandbox installation ID (destroyed on uninstall or
+ * data clear), grant-degradation transition tracking, and daily unlinked watched-app sampling
+ * cadence.
  */
 final class AnalyticsPreferences {
     static final String PREFS_NAME = "analytics_state_v1";
-    static final String KEY_ENABLED = "analytics_enabled";
     static final String KEY_DISTINCT_ID = "distinct_id";
-    static final String KEY_NOTICE_SEEN = "notice_seen";
     static final String KEY_LAST_GRANT_READY = "last_grant_ready";
     static final String KEY_LAST_RESTRICTED_WARN = "last_restricted_warn";
     static final String KEY_LAST_WATCHED_SAMPLE_MS = "last_watched_sample_ms";
@@ -44,56 +42,11 @@ final class AnalyticsPreferences {
         return context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
-    static boolean isEnabled(Context context) {
-        if (context == null) return false;
-        synchronized (PREFS_LOCK) {
-            return prefs(context).getBoolean(KEY_ENABLED, true);
-        }
-    }
-
-    static void setEnabled(Context context, boolean enabled) {
-        setEnabled(context, enabled, false, true);
-    }
-
-    /**
-     * Toggles analytics state. Disabling immediately deletes the random sandbox installation UUID
-     * and sampling timestamp; re-enabling generates a fresh random UUIDv4 only when
-     * {@code createUuidIfEnabled} is true (unconfigured builds avoid writing unused UUIDs).
-     */
-    static void setEnabled(
-            Context context,
-            boolean enabled,
-            boolean markNoticeSeen,
-            boolean createUuidIfEnabled) {
-        if (context == null) return;
-        synchronized (PREFS_LOCK) {
-            SharedPreferences sp = prefs(context);
-            SharedPreferences.Editor editor = sp.edit().putBoolean(KEY_ENABLED, enabled);
-            if (markNoticeSeen) {
-                editor.putBoolean(KEY_NOTICE_SEEN, true);
-            }
-            if (!enabled) {
-                editor.remove(KEY_DISTINCT_ID);
-                editor.remove(KEY_LAST_WATCHED_SAMPLE_MS);
-                lastWatchedSampleElapsedMs = -1L;
-            } else if (createUuidIfEnabled) {
-                String existing = sp.getString(KEY_DISTINCT_ID, null);
-                if (!isValidUuidV4(existing)) {
-                    editor.putString(KEY_DISTINCT_ID, generateRandomUuidV4());
-                }
-            }
-            editor.apply();
-        }
-    }
-
-    /** Returns the sandbox random UUIDv4 when analytics is enabled, or null when disabled. */
+    /** Returns or lazily creates the app-sandbox random UUIDv4. */
     static String getOrCreateDistinctId(Context context) {
         if (context == null) return null;
         synchronized (PREFS_LOCK) {
             SharedPreferences sp = prefs(context);
-            if (!sp.getBoolean(KEY_ENABLED, true)) {
-                return null;
-            }
             String existing = sp.getString(KEY_DISTINCT_ID, null);
             if (isValidUuidV4(existing)) {
                 return existing;
@@ -112,42 +65,22 @@ final class AnalyticsPreferences {
         return value != null && UUID_V4.matcher(value).matches();
     }
 
-    static boolean isNoticeSeen(Context context) {
-        if (context == null) return true;
-        synchronized (PREFS_LOCK) {
-            return prefs(context).getBoolean(KEY_NOTICE_SEEN, false);
-        }
-    }
-
-    static void markNoticeSeen(Context context) {
-        if (context == null) return;
-        synchronized (PREFS_LOCK) {
-            SharedPreferences sp = prefs(context);
-            if (!sp.getBoolean(KEY_NOTICE_SEEN, false)) {
-                sp.edit().putBoolean(KEY_NOTICE_SEEN, true).apply();
-            }
-        }
-    }
-
     /**
-     * Checks whether the 24h watched-app sampling window is open, using monotonic elapsed time
-     * within the current boot to resist wall-clock rollback.
+     * Checks whether the 24h watched-app sampling window is open. Within the same boot, the
+     * monotonic clock is authoritative so wall-clock adjustments cannot prematurely trigger or
+     * delay resampling; across reboots, falls back to persisted wall-clock time.
      */
     static boolean shouldSampleWatchedApps(Context context, long nowEpochMs, long nowElapsedMs) {
         if (context == null || nowEpochMs <= 0L) return false;
         synchronized (PREFS_LOCK) {
-            SharedPreferences sp = prefs(context);
-            if (!sp.getBoolean(KEY_ENABLED, true)) return false;
-            if (lastWatchedSampleElapsedMs > 0L
-                    && nowElapsedMs >= lastWatchedSampleElapsedMs
-                    && nowElapsedMs - lastWatchedSampleElapsedMs < WATCHED_SAMPLE_INTERVAL_MS) {
-                return false;
+            if (lastWatchedSampleElapsedMs > 0L && nowElapsedMs >= lastWatchedSampleElapsedMs) {
+                return nowElapsedMs - lastWatchedSampleElapsedMs >= WATCHED_SAMPLE_INTERVAL_MS;
             }
+            SharedPreferences sp = prefs(context);
             long lastEpoch = sp.getLong(KEY_LAST_WATCHED_SAMPLE_MS, 0L);
             if (lastEpoch <= 0L) return true;
             if (nowEpochMs < lastEpoch) {
-                // Wall clock moved backward; only allow resampling if shifted back by more than 24h
-                // and no monotonic in-boot sample was recorded.
+                // Wall clock moved backward across reboot; only allow resampling if shifted by >= 24h.
                 return (lastEpoch - nowEpochMs) >= WATCHED_SAMPLE_INTERVAL_MS;
             }
             return nowEpochMs - lastEpoch >= WATCHED_SAMPLE_INTERVAL_MS;
@@ -158,7 +91,6 @@ final class AnalyticsPreferences {
         if (context == null || nowEpochMs <= 0L) return;
         synchronized (PREFS_LOCK) {
             SharedPreferences sp = prefs(context);
-            if (!sp.getBoolean(KEY_ENABLED, true)) return;
             lastWatchedSampleElapsedMs = nowElapsedMs;
             sp.edit().putLong(KEY_LAST_WATCHED_SAMPLE_MS, nowEpochMs).apply();
         }

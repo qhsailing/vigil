@@ -6,10 +6,9 @@ Vigil 的官方签名发布版内置了零第三方 SDK、严格仅限前台运�
 
 ## 原则与运行边界
 
-- **零第三方 SDK、严格仅限前台**：完全基于原生 Java `HttpURLConnection` 实现，不引入任何商业或闭源分析 SDK，不新增权限、后台服务、定时任务（WorkManager / JobScheduler）或唤醒锁。离开前台立即暂停提示计时、取消待发定时器并中止进行中的请求，绝不在后台启动新的统计请求；所有事件仅在内存队列短时聚合（单事件最多尝试 2 次、存活上限 10 分钟、附带幂等去重 `uuid`），连接超时与读取超时各 4.5 秒，失败静默跳过。
-- **首次提示宽限与随时一键关闭（Opt-out）**：官方签名包默认开启，首次正常打开应用会在底部导航栏上方展示轻量提示，并强制等待提示在前台实际可见累计满 15 秒（退到后台不计入时间，或用户主动关闭提示）后才允许发出首次请求；经桌面快捷方式、磁贴等压制提示的入口打开时，不会在用户尚未见过提示前静默发网。你可随时在 **「设置 → 匿名使用统计」** 中查看示例 JSON 或关闭开关：关闭会**立即清空双队列、中止尚未写出或进行中的连接并销毁本地随机安装 UUID**（若关闭瞬间恰有单条请求已完整送出设备，后续不会再发出新请求）；重新开启将生成全新随机 UUID。
+- **零第三方 SDK、严格仅限前台**：完全基于原生 Java `HttpURLConnection` 实现，不引入任何商业或闭源分析 SDK，不新增权限、后台服务、定时任务（WorkManager / JobScheduler）或唤醒锁。离开前台立即取消待发定时器并中止尚未写出或进行中的请求，绝不在后台启动新的统计请求；所有事件仅在内存队列短时聚合（单事件最多尝试 2 次、存活上限 10 分钟、附带幂等去重 `uuid`），连接超时与读取超时各 4.5 秒，失败静默跳过。
+- **官方发布版默认启用、源码自编译零上报**：官方签名发布版默认启用匿名使用统计且不额外增加设置开关；Debug 构建及未配置环境变量的源码自编译 Release 构建自动降级为 No-op，不会发起任何统计网络请求，也不会生成本地随机安装 UUID 或写入授权观察状态。构建期与运行期均强制校验仅接受 PostHog 公开项目写入令牌（`phc_...`），拒绝私有密钥。
 - **传输层脱敏与诚实边界**：请求显式覆写极简 `User-Agent: Vigil/<version>`（压制 Android 默认 `Dalvik/... <机型> Build/<编译号>`），禁止 HTTP 重定向，并在每条事件载荷中强制写入 `"$process_person_profile": false` 与 `"$ip": "0.0.0.0"`。由于标准 HTTPS 请求在传输层天然可见来源连接 IP 与服务端接收时间，且 PostHog 的 **Discard client IP data** 设置作用于事件存储阶段（处理阶段服务端仍可能可见请求 IP），官方维护的 PostHog 项目应启用该选项并强烈推荐配合下方 Cloudflare Worker 边缘反代在请求到达上游前剥离来源 IP。
-- **源码自编译与 Debug 默认静默**：Debug 构建及未配置环境变量的 Release 构建自动降级为 No-op，不会发起任何统计网络请求，也不会生成本地随机安装 UUID 或写入首次提示/授权观察状态（设置页开关仅保存用户本机偏好）；构建期与运行期均强制校验仅接受 PostHog 公开项目写入令牌（`phc_...`），拒绝私有密钥。
 
 ## 载荷中绝不包含的内容
 
@@ -23,7 +22,7 @@ Vigil 的官方签名发布版内置了零第三方 SDK、严格仅限前台运�
 
 客户端在内存与网络发送层严格维护两条互不交叉的队列，且**单次刷新只发常规批次或单条应用信号中的一种，绝不连续紧贴混发**：
 
-1. **常规匿名事件队列（12 类事件）**：绑定仅存在于本应用沙盒内的随机 UUIDv4（随卸载、清除数据或关闭统计立即销毁），在序列化边界硬性禁止携带任何应用包名字段，单次合并 POST 发送。用于观察版本升级率、留存、授权漏斗与系统环境分布。
+1. **常规匿名事件队列（12 类事件）**：绑定仅存在于本应用沙盒内的随机 UUIDv4（随卸载或清除应用数据销毁），在序列化边界硬性禁止携带任何应用包名字段，单次合并 POST 发送。用于观察版本升级率、留存、授权漏斗与系统环境分布。
 2. **单应用兼容信号队列（`watched_app_signal`）**：当用户新勾选关注某个应用，或每 24 小时低频抽样（基于单调+墙钟防回拨判断，在首次实际发送成功后才记账，随机打乱顺序、单次最多抽样 8 个已关注应用）时，每个关注应用拆分为独立事件：
    - **不附带安装 UUID**：每条使用全新的一次性随机 UUIDv4；
    - **日期级粗化时间**：`timestamp` 截断为 UTC 当日零点（`YYYY-MM-DDT00:00:00Z`），不携带秒级时间；
@@ -115,10 +114,9 @@ Official signed releases of Vigil include zero-SDK, strictly foreground-only ano
 
 ### Principles and Boundaries
 
-- **Zero third-party SDKs, strictly foreground-only**: Implemented purely with standard Java `HttpURLConnection`. Adds no commercial analytics libraries, no new permissions, and no foreground services, WorkManager/JobScheduler jobs, or wake locks. Leaving the foreground pauses the notice timer, cancels pending timers, and aborts active requests without initiating background network traffic. Events stay in bounded in-memory queues (at most 2 send attempts, 10-minute max age, stable deduplication `uuid`), use 4.5s connect and 4.5s read timeouts, and drop silently on failure.
-- **First-launch grace window & opt-out anytime**: Enabled by default in official signed builds with a lightweight first-launch notice above the bottom navigation bar. First dispatch waits until the notice has actually accumulated 15 monotonic seconds of foreground visibility (background time never counts) or is dismissed by the user; launches from shortcuts/tiles that suppress the notice never transmit before the user sees it. Inspect sample payloads or turn stats off anytime in **Settings → Anonymous usage stats**, which clears pending queues, aborts active or not-yet-written requests, and deletes the sandbox random installation UUID immediately (a request already flushed out right as you toggle may still complete; no subsequent requests are sent). Re-enabling rotates to a fresh random UUID.
+- **Zero third-party SDKs, strictly foreground-only**: Implemented purely with standard Java `HttpURLConnection`. Adds no commercial analytics libraries, no new permissions, and no foreground services, WorkManager/JobScheduler jobs, or wake locks. Leaving the foreground cancels pending timers and aborts active or not-yet-written requests without initiating background network traffic. Events stay in bounded in-memory queues (at most 2 send attempts, 10-minute max age, stable deduplication `uuid`), use 4.5s connect and 4.5s read timeouts, and drop silently on failure.
+- **Enabled in official signed releases; no-op in Debug and source builds**: Official signed builds enable anonymous usage stats by default without an extra toggle in Settings. Debug builds and release builds compiled from source without analytics environment variables emit zero network requests and perform zero analytics preference writes (no sandbox UUID or grant-observer state). Both Gradle and runtime validation accept only public `phc_` PostHog project write tokens.
 - **Wire-level scrubbing & transport honesty**: Requests override Android's default `Dalvik/... <Model> Build/...` `User-Agent` with `Vigil/<version>`, disable redirects, and enforce `"$process_person_profile": false` and `"$ip": "0.0.0.0"` in every event payload. Because HTTPS transport still exposes source IP and arrival time at the network layer—and PostHog's **Discard client IP data** controls event storage while processing may still see request IP—the PostHog project should enable that setting and pair with the optional Cloudflare Worker edge proxy shown in the section above to strip client IP headers before upstream ingestion.
-- **No-op in Debug and source builds**: Debug builds and release builds compiled without analytics environment variables emit zero network requests and never create a sandbox UUID or write notice/grant-observer state (toggling the Settings switch only stores the local preference). Both Gradle and runtime validation accept only public `phc_` PostHog project write tokens.
 
 ### Never Included in Payloads
 
@@ -132,7 +130,7 @@ Official signed releases of Vigil include zero-SDK, strictly foreground-only ano
 
 Each foreground flush sends either one regular batch **or** one single-app signal — never both back-to-back:
 
-1. **Regular anonymous events (12 types)**: Tied only to a random sandbox UUIDv4 (reset on uninstall, clear data, or opt-out) and blocked at the serializer boundary from carrying any package-name keys. Batched in one foreground POST.
+1. **Regular anonymous events (12 types)**: Tied only to a random sandbox UUIDv4 (destroyed on uninstall or app data clear) and blocked at the serializer boundary from carrying any package-name keys. Batched in one foreground POST.
 2. **Single-app compatibility signals (`watched_app_signal`)**: Queued when watching an app (`watch_added`) or at most once per 24 hours (recorded only after a sample actually delivers, with monotonic anti-rollback protection) for a shuffled sample of up to 8 watched apps (`daily_sample`). Each app is sent in its **own single-event foreground POST** with a **fresh one-time random UUIDv4**, a **UTC day-level timestamp** (`YYYY-MM-DDT00:00:00Z`), stripped cross-fingerprinting fields (no `install_id`, `$lib_version`, `channel`, `app_version_code`, `android_api`, `locale`, or `theme_mode`), and a **bidirectional 12–35 second randomized foreground stagger** enforced in both directions relative to regular batches and adjacent single-app dispatches.
 
 ### Event Catalog

@@ -310,8 +310,8 @@
     <string name="about_upstream_title">開源來源與致謝</string>
     <string name="about_upstream_summary">基於 ReedGAOOO/FCMGuard-HyperOS 開發</string>
     <string name="about_privacy_title">隱私與執行邊界</string>
-    <string name="about_privacy_summary">預設嚴格唯讀、零背景常駐、可選匿名統計</string>
-    <string name="about_privacy_body">Vigil 預設保持嚴格唯讀，無任何背景服務或常駐通知。\n\ndumpsys 原始輸出僅在本機解析。僅當你在 HyperOS 裝置的「設定」中主動點選「透過 Shizuku 加入防凍結名單」並確認時，Vigil 才會透過已授權的 Shizuku 執行一次寫入，將 com.google.android.gms 附加至 MILLET_NO_RESTRICT_APP，完成後臨時輔助程序立即結束。僅在前景使用且網路切換、或你主動點選「重新整理」「嘗試重新連線」時，應用程式才會檢測 Google 推播伺服器（mtalk.google.com）連線狀態；僅在前景開啟應用程式自動檢查更新、或你主動點選「檢查更新」「下載並安裝」時，才會請求 GitHub Releases。\n\n官方簽章發佈版預設開啟嚴格僅限前景的匿名使用統計（經 HTTPS 傳送至 PostHog 或發佈版設定的轉發端點），用於改進 HyperOS 與熱門應用程式相容性。一般事件僅使用沙盒隨機 UUID，僅回報分桶後的粗粒度結果，不含硬體識別碼、裝置型號、應用程式套件名稱或 dumpsys 原始文字（回報內容中 $ip 覆寫為 0.0.0.0）；關注應用程式的套件名稱與推播相容狀態不附帶安裝 UUID，採用一次性隨機 ID 與 UTC 日級時間戳錯峰單筆傳送，避免在分析平台中直接按使用者關聯。你可隨時在「設定 → 匿名使用統計」查看範例或一鍵關閉（關閉會立即清空待發佇列、嘗試中止進行中的請求並銷毀隨機 UUID）。未設定金鑰的原始碼自建版本不會傳送任何統計請求。</string>
+    <string name="about_privacy_summary">預設嚴格唯讀、零背景常駐、僅限前景匿名統計</string>
+    <string name="about_privacy_body">Vigil 預設保持嚴格唯讀，無任何背景服務或常駐通知。\n\ndumpsys 原始輸出僅在本機解析。僅當你在 HyperOS 裝置的「設定」中主動點選「透過 Shizuku 加入防凍結名單」並確認時，Vigil 才會透過已授權的 Shizuku 執行一次寫入，將 com.google.android.gms 附加至 MILLET_NO_RESTRICT_APP，完成後臨時輔助程序立即結束。僅在首次進入前景、回到前景補做掛起檢測、前景網路切換，或你主動點選「重新整理」「嘗試重新連線」時，應用程式才會檢測 Google 推播伺服器（mtalk.google.com）連線狀態；僅在前景開啟應用程式自動檢查更新、或你主動點選「檢查更新」「下載並安裝」時，才會請求 GitHub Releases。\n\n官方簽章發佈版內建嚴格僅限前景的匿名使用統計（經 HTTPS 傳送至 PostHog 或發佈版設定的轉發端點），用於改進 HyperOS 與熱門應用程式相容性。一般事件僅使用沙盒隨機 UUID，僅回報分桶後的粗粒度結果，不含硬體識別碼、裝置型號、應用程式套件名稱或 dumpsys 原始文字（回報內容中 $ip 覆寫為 0.0.0.0）；關注應用程式的套件名稱與推播相容狀態不附帶安裝 UUID，採用一次性隨機 ID 與 UTC 日級時間戳錯峰單筆傳送，避免在分析平台中直接按使用者關聯。Debug 及未設定金鑰的原始碼自建版本不會傳送任何統計請求。</string>
     <string name="about_close_action">關閉</string>
     <string name="gms_guard_title">Play 服務防凍結（省電無限制名單）</string>
     <string name="gms_guard_gms_unavailable">未偵測到已啟用的 Google Play 服務。</string>
@@ -338,16 +338,4 @@
     <string name="gms_guard_already_listed_cleanup_warning">Play 服務已在名單中，但輔助程序結束逾時；請手動停止 Shizuku。</string>
     <string name="gms_guard_repair_failed">未能寫入防凍結名單，請檢查 Shizuku 狀態後重試</string>
     <string name="gms_guard_repair_failed_cleanup_warning">未能寫入防凍結名單，且輔助程序結束逾時；請先停止並重新啟動 Shizuku 後重試</string>
-    <string name="analytics_title">匿名使用統計</string>
-    <string name="analytics_summary">僅在前景向 PostHog 回報粗粒度診斷與功能計數，以及不與安裝 ID 關聯的關注應用程式套件名稱與推播相容狀態，協助改進 HyperOS 適配；不含裝置識別碼與 dumpsys 原始日誌。</string>
-    <string name="analytics_view_sample">查看回報資料範例</string>
-    <string name="analytics_sample_dialog_title">匿名回報資料範例</string>
-    <string name="analytics_sample_dialog_intro">僅在前景使用期間傳送至發佈版設定的 PostHog 端點。回報內容不含 Android ID、序號/IMEI、裝置型號、韌體指紋或 dumpsys 原始文字（$ip 覆寫為 0.0.0.0）。關注應用程式套件名稱不附帶安裝 UUID，時間戳僅保留至 UTC 日期，以一次性隨機 ID 錯峰單筆傳送。關閉開關會立即清空佇列、中止進行中請求並銷毀隨機 UUID。</string>
-    <string name="analytics_sample_regular_header">1. 一般匿名統計（僅沙盒隨機安裝 UUID，不含應用程式套件名稱）</string>
-    <string name="analytics_sample_unlinked_header">2. 單應用程式相容訊號（獨立錯峰單筆請求，一次性隨機 ID）</string>
-    <string name="analytics_notice_body">預設開啟前景匿名統計（含不關聯安裝 ID 的關注應用程式套件名稱）以最佳化適配，可隨時在設定關閉。</string>
-    <string name="analytics_notice_turn_off">關閉統計</string>
-    <string name="analytics_notice_settings">前往設定</string>
-    <string name="analytics_notice_dismiss">關閉提示</string>
-    <string name="analytics_turned_off_toast">已關閉匿名使用統計</string>
 </resources>
