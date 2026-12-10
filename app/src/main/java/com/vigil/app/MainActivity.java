@@ -29,6 +29,7 @@ import androidx.core.view.*;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.core.widget.NestedScrollView;
 import androidx.recyclerview.widget.*;
+import com.google.android.material.appbar.AppBarLayout;
 import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
@@ -48,6 +49,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String STATE_RECONNECT_ROW_VISIBLE = "reconnect_row_visible";
     private static final String STATE_ENV_EXPANDED = "env_expanded";
     private static final String STATE_GUARD_PERM_REQUEST_ID = "guard_perm_request_id";
+    private static final String STATE_ATTENTION_ONLY = "attention_only";
     private static final String TAB_CONNECTION = "connection";
     private static final String TAB_APPS = "apps";
     private static final String TAB_SETTINGS = "settings";
@@ -64,7 +66,10 @@ public class MainActivity extends AppCompatActivity {
     private List<FcmAppScanner.AppEntry> apps = new ArrayList<>();
     private List<AppDiagnostics> rows = new ArrayList<>();
     private boolean showAll;
+    private boolean attentionOnly;
     private boolean appsLoaded;
+    private int scrollToTopToken;
+    private boolean pendingScrollToTop;
     private int selectedTabId = R.id.nav_connection;
     private boolean syncingBottomNav;
     private Parcelable restoredListState;
@@ -271,6 +276,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void scrollTabToTop(int tabId) {
         if (tabId == R.id.nav_apps) {
+            AppBarLayout controlsBar = ui(R.id.appsControlsBar);
+            if (controlsBar != null) controlsBar.setExpanded(true, true);
             list.scrollToPosition(0);
         } else if (tabId == R.id.nav_settings) {
             ((NestedScrollView) ui(R.id.settingsScroll)).scrollTo(0, 0);
@@ -353,6 +360,7 @@ public class MainActivity extends AppCompatActivity {
                 restoredListState = BundleCompat.getParcelable(state, "list_state", Parcelable.class);
             }
             showAll = state.getBoolean("show_all", false);
+            attentionOnly = state.getBoolean(STATE_ATTENTION_ONLY, false);
             reconnectRowVisible = state.getBoolean(STATE_RECONNECT_ROW_VISIBLE, false);
             envExpanded = state.getBoolean(STATE_ENV_EXPANDED, false);
             long savedGuardRequestId = state.getLong(STATE_GUARD_PERM_REQUEST_ID, 0L);
@@ -446,7 +454,18 @@ public class MainActivity extends AppCompatActivity {
             SystemPushDiagnostics.invalidateCache();
             requestAppRefresh();
         });
-        ui(R.id.showAllBtn).setOnClickListener(v -> { showAll = !showAll; restoredListState = null; renderApps(); });
+        ui(R.id.showAllBtn).setOnClickListener(v -> {
+            showAll = !showAll;
+            restoredListState = null;
+            renderApps();
+            resetAppsListScrollToTop();
+        });
+        ui(R.id.attentionFilterBtn).setOnClickListener(v -> {
+            attentionOnly = !attentionOnly;
+            restoredListState = null;
+            renderApps();
+            resetAppsListScrollToTop();
+        });
         ui(R.id.addTileBtn).setOnClickListener(v -> addTile());
         ui(R.id.shizukuGrantBtn).setOnClickListener(v -> showShizukuGrant());
         ui(R.id.adbGrantBtn).setOnClickListener(v -> showAdbGrantDialog());
@@ -467,6 +486,7 @@ public class MainActivity extends AppCompatActivity {
         shizukuInstalled = ShizukuBridge.isInstalled(this);
         renderConnection();
         renderWatchedSummary();
+        syncAppsControlButtons();
         handleLaunchActions();
         renderUpdateIndicators();
     }
@@ -649,10 +669,15 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString(STATE_SELECTED_TAB, tabKey(selectedTabId));
         state.putBoolean("show_all", showAll);
+        state.putBoolean(STATE_ATTENTION_ONLY, attentionOnly);
         state.putBoolean(STATE_RECONNECT_ROW_VISIBLE, reconnectRowVisible);
         state.putBoolean(STATE_ENV_EXPANDED, envExpanded);
         state.putLong(STATE_GUARD_PERM_REQUEST_ID, ownedGuardPermissionRequestId);
-        state.putParcelable("list_state", restoredListState != null ? restoredListState : list.getLayoutManager().onSaveInstanceState());
+        if (pendingScrollToTop) {
+            state.remove("list_state");
+        } else {
+            state.putParcelable("list_state", restoredListState != null ? restoredListState : list.getLayoutManager().onSaveInstanceState());
+        }
         updateFlow.onSaveInstanceState(state);
         super.onSaveInstanceState(state);
     }
@@ -1900,6 +1925,26 @@ public class MainActivity extends AppCompatActivity {
             default: return rawError;
         }
     }
+    private static int disconnectGuidanceRes(DisconnectGuidancePolicy.Kind kind) {
+        if (kind == null) return 0;
+        switch (kind) {
+            case CONNECTION_CLOSED: return R.string.fcm_guidance_connection_closed;
+            case CONNECTION_RESET: return R.string.fcm_guidance_connection_reset;
+            case CONNECT_FAILED: return R.string.fcm_guidance_connect_failed;
+            case HEARTBEAT_TIMEOUT: return R.string.fcm_guidance_heartbeat_timeout;
+            case CONNECTION_REFUSED: return R.string.fcm_guidance_connection_refused;
+            case NETWORK_TIMEOUT: return R.string.fcm_guidance_network_timeout;
+            case NETWORK_UNAVAILABLE: return R.string.fcm_guidance_network_unavailable;
+            case TLS_FAILED: return R.string.fcm_guidance_tls_failed;
+            case DNS_FAILED: return R.string.fcm_guidance_dns_failed;
+            case AUTH_FAILED: return R.string.fcm_guidance_auth_failed;
+            case IO_INTERRUPTED: return R.string.fcm_guidance_io_interrupted;
+            case UNKNOWN_ERROR: return R.string.fcm_guidance_unknown_error;
+            case HIDDEN:
+            default:
+                return 0;
+        }
+    }
     void renderEnhanced(EnhancedStatus.Snapshot status) {
         long nowElapsed = SystemClock.elapsedRealtime();
         EnhancedStatus.Result current = status.currentResult(nowElapsed);
@@ -1944,6 +1989,7 @@ public class MainActivity extends AppCompatActivity {
         TextView delayValue = ui(R.id.stabilityDelayValue);
         View reasonDivider = ui(R.id.stabilityReasonDivider);
         TextView reasonText = ui(R.id.stabilityReasonText);
+        TextView guidanceText = ui(R.id.stabilityGuidanceText);
         if (stability.totalDrops24h() != null && stability.maxLatencySec24h() != null) {
             adaptStabilityGridLayout();
             stabilityTitle.setText(R.string.fcm_stability_24h_title);
@@ -1951,15 +1997,21 @@ public class MainActivity extends AppCompatActivity {
             String maxLatencyText = formatCompactDuration(
                     Math.max(0L, (long) stability.maxLatencySec24h()) * 1000L);
             delayValue.setText(maxLatencyText);
-            if (stability.totalDrops24h() > 0 && stability.dominantError24h() != null) {
+            DisconnectGuidancePolicy.Kind guidanceKind = DisconnectGuidancePolicy.evaluate(stability);
+            int guidanceRes = disconnectGuidanceRes(guidanceKind);
+            if (guidanceKind != DisconnectGuidancePolicy.Kind.HIDDEN && guidanceRes != 0) {
                 reasonText.setText(getString(R.string.fcm_stability_main_reason,
-                        formatDisconnectReason(stability.dominantError24h())));
+                        formatDisconnectReason(stability.dominantError24h().trim())));
+                guidanceText.setText(guidanceRes);
                 reasonDivider.setVisibility(View.VISIBLE);
                 reasonText.setVisibility(View.VISIBLE);
+                guidanceText.setVisibility(View.VISIBLE);
             } else {
                 reasonText.setText("");
+                guidanceText.setText("");
                 reasonDivider.setVisibility(View.GONE);
                 reasonText.setVisibility(View.GONE);
+                guidanceText.setVisibility(View.GONE);
             }
             setTopMarginDp(stabilityCard, sourceView.getVisibility() == View.VISIBLE ? 12 : 6);
             stabilityCard.setVisibility(View.VISIBLE);
@@ -1968,8 +2020,10 @@ public class MainActivity extends AppCompatActivity {
             dropsValue.setText("");
             delayValue.setText("");
             reasonText.setText("");
+            guidanceText.setText("");
             reasonDivider.setVisibility(View.GONE);
             reasonText.setVisibility(View.GONE);
+            guidanceText.setVisibility(View.GONE);
             stabilityCard.setVisibility(View.GONE);
         }
 
@@ -2449,26 +2503,90 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void resetAppsListScrollToTop() {
+        restoredListState = null;
+        final int token = ++scrollToTopToken;
+        pendingScrollToTop = true;
+        AppBarLayout controlsBar = ui(R.id.appsControlsBar);
+        if (controlsBar != null) controlsBar.setExpanded(true, false);
+        list.scrollToPosition(0);
+        connectionHandler.post(() -> {
+            if (scrollToTopToken == token) {
+                pendingScrollToTop = false;
+            }
+        });
+    }
+
+    private void syncAppsControlButtons() {
+        MaterialButton showAllButton = ui(R.id.showAllBtn);
+        if (showAllButton != null) {
+            showAllButton.setText(showAll ? R.string.watched_apps : R.string.all_apps);
+        }
+        MaterialButton attentionButton = ui(R.id.attentionFilterBtn);
+        if (attentionButton != null) {
+            attentionButton.setChecked(attentionOnly);
+            attentionButton.setIconResource(attentionOnly ? R.drawable.ic_check : 0);
+        }
+    }
+
     void renderApps() {
         Set<String> chosen = DiagnosticPreferences.selected(this);
-        List<AppDiagnostics> visible = new ArrayList<>();
-        int fcm = 0, selected = 0;
-        for (AppDiagnostics row : rows) {
-            if (row.app.declaresFcm) fcm++;
-            if (chosen.contains(row.app.packageName)) selected++;
-            if (showAll || chosen.contains(row.app.packageName)) visible.add(row);
+        AppsTabPolicy.Evaluation eval = AppsTabPolicy.evaluate(rows, chosen, showAll, attentionOnly, appsLoaded);
+        syncAppsControlButtons();
+        if (eval.emptyKind() == AppsTabPolicy.EmptyKind.LOADING) {
+            set(R.id.fcmAppsStatusText, getString(R.string.checking));
+        } else if (attentionOnly) {
+            set(R.id.fcmAppsStatusText, getString(
+                    R.string.apps_counts_attention_filtered,
+                    eval.visibleRows().size(),
+                    eval.scannedCount(),
+                    eval.fcmCount(),
+                    eval.watchedInCatalogCount(),
+                    eval.visibleEnabledCount(),
+                    eval.visibleDisabledCount(),
+                    eval.visiblePartialCount(),
+                    eval.visibleUnknownCount()));
+        } else {
+            set(R.id.fcmAppsStatusText, getString(
+                    R.string.apps_counts,
+                    eval.scannedCount(),
+                    eval.fcmCount(),
+                    eval.watchedInCatalogCount(),
+                    eval.visibleEnabledCount(),
+                    eval.visibleDisabledCount(),
+                    eval.visiblePartialCount(),
+                    eval.visibleUnknownCount()));
         }
-        visible.sort((a, b) -> { int byStatus = Integer.compare(priority(a), priority(b)); return byStatus != 0 ? byStatus : a.app.label.compareToIgnoreCase(b.app.label); });
-        int enabled = 0, disabled = 0, partial = 0, unknown = 0;
-        for (AppDiagnostics row : visible) switch (row.autostart) {
-            case ENABLED: enabled++; break; case DISABLED: disabled++; break; case PARTIAL: partial++; break; default: unknown++;
-        }
-        set(R.id.fcmAppsStatusText, getString(R.string.apps_counts, rows.size(), fcm, selected, enabled, disabled, partial, unknown));
-        ((MaterialButton) ui(R.id.showAllBtn)).setText(showAll ? R.string.watched_apps : R.string.all_apps);
         TextView empty = ui(R.id.noChosenText);
-        empty.setText(showAll ? R.string.apps_empty : R.string.no_chosen);
-        empty.setVisibility(visible.isEmpty() ? View.VISIBLE : View.GONE);
-        appAdapter.submit(visible, chosen);
+        switch (eval.emptyKind()) {
+            case NO_WATCHED_APPS:
+                empty.setText(R.string.no_chosen);
+                empty.setVisibility(View.VISIBLE);
+                break;
+            case NO_APPS_FOUND:
+                empty.setText(R.string.apps_empty);
+                empty.setVisibility(View.VISIBLE);
+                break;
+            case WATCHED_NO_ATTENTION:
+                empty.setText(R.string.watched_apps_no_attention);
+                empty.setVisibility(View.VISIBLE);
+                break;
+            case ALL_NO_ATTENTION:
+                empty.setText(R.string.all_apps_no_attention);
+                empty.setVisibility(View.VISIBLE);
+                break;
+            case NONE:
+            case LOADING:
+            default:
+                empty.setText("");
+                empty.setVisibility(View.GONE);
+                break;
+        }
+        if (eval.visibleRows().isEmpty()) {
+            AppBarLayout controlsBar = ui(R.id.appsControlsBar);
+            if (controlsBar != null) controlsBar.setExpanded(true, false);
+        }
+        appAdapter.submit(eval.visibleRows(), chosen);
         maybeRestoreListState();
         renderWatchedSummary(chosen);
         refreshActiveAppSheetFromRows(chosen);
@@ -2625,10 +2743,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     static int priority(AppDiagnostics a) {
-        if (a.autostart == AutostartStatusReader.Status.DISABLED) return 0;
-        if (a.autostart == AutostartStatusReader.Status.PARTIAL) return 1;
-        if (a.needsAttention()) return 2;
-        return a.autostart == AutostartStatusReader.Status.UNKNOWN ? 3 : 4;
+        return AppsTabPolicy.severityPriority(a);
     }
     int autoLabel(AutostartStatusReader.Status state) { return state == AutostartStatusReader.Status.ENABLED ? R.string.enabled_state : state == AutostartStatusReader.Status.DISABLED ? R.string.disabled_state : state == AutostartStatusReader.Status.PARTIAL ? R.string.partial_state : R.string.unknown_state; }
     int notificationLabel(AppDiagnostics row) { return row.notificationPermission == null ? R.string.permission_unknown : row.notificationPermission ? R.string.permission_granted : R.string.permission_denied; }

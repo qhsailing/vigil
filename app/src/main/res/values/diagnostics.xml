@@ -94,9 +94,13 @@
     <string name="all_apps">Show all apps</string>
     <string name="watched_apps">Show watched</string>
     <string name="scan_apps">Refresh checks</string>
+    <string name="apps_filter_attention">Needs review only</string>
     <string name="apps_counts">Scanned %1$d · FCM/GCM %2$d · Watched %3$d\nAutostart · On %4$d · Off %5$d · Partial %6$d · Unknown %7$d</string>
+    <string name="apps_counts_attention_filtered" tools:ignore="PluralsCandidate">Showing %1$d to review · Scanned %2$d · FCM/GCM %3$d · Watched %4$d\nAutostart · On %5$d · Off %6$d · Partial %7$d · Unknown %8$d</string>
     <string name="no_chosen">No watched apps yet — choose apps to monitor</string>
     <string name="apps_empty">No apps found</string>
+    <string name="watched_apps_no_attention">No watched apps need review</string>
+    <string name="all_apps_no_attention">No scanned apps need review</string>
     <string name="fcm_detected">FCM/GCM push components found</string>
     <string name="fcm_not_detected">No FCM/GCM push components found</string>
     <string name="auto_label">Autostart: %1$s</string>
@@ -175,6 +179,18 @@
     <string name="fcm_error_dns_failed">DNS lookup failed</string>
     <string name="fcm_error_auth_failed">Push authentication failed</string>
     <string name="fcm_error_io">Network connection interrupted</string>
+    <string name="fcm_guidance_connection_closed">Tip: Often caused by network or VPN/proxy switches, idle timeouts, or background freezes; check Environment below.</string>
+    <string name="fcm_guidance_connection_reset">Tip: Ensure mtalk.google.com (TCP 5228–5230, 443) uses a stable network or VPN/proxy route.</string>
+    <string name="fcm_guidance_connect_failed">Tip: Check whether firewall or VPN/proxy rules block mtalk.google.com (TCP 5228–5230, 443).</string>
+    <string name="fcm_guidance_heartbeat_timeout">Tip: Check router or VPN/proxy idle timeouts, and keep your VPN/proxy app exempt from background freezing.</string>
+    <string name="fcm_guidance_connection_refused">Tip: Server or local VPN/proxy refused the connection; verify it is running and allows TCP 5228.</string>
+    <string name="fcm_guidance_network_timeout">Tip: Push connection timed out; check signal quality or mtalk.google.com routing in your VPN/proxy.</string>
+    <string name="fcm_guidance_network_unavailable">Tip: Occurred during network loss or Wi-Fi/mobile switches; check sleep-mode network limits if frequent.</string>
+    <string name="fcm_guidance_tls_failed">Tip: Check for captive-portal Wi-Fi login, VPN/proxy TLS interception, or inaccurate system time.</string>
+    <string name="fcm_guidance_dns_failed">Tip: Check Private DNS or VPN/proxy DNS rules for mtalk.google.com, or switch networks and try again.</string>
+    <string name="fcm_guidance_auth_failed">Tip: Verify system time and Google network access, then tap Open FCM diagnostics to inspect events.</string>
+    <string name="fcm_guidance_io_interrupted">Tip: Interrupted during a network switch, VPN/proxy reload, or background freeze; check Environment below.</string>
+    <string name="fcm_guidance_unknown_error">Tip: Compare with Environment checks below, or tap Open FCM diagnostics to inspect connection events.</string>
     <string name="gms_connected">FCM connection: Connected</string>
     <string name="gms_disconnected">FCM connection: Disconnected</string>
     <string name="gms_service_unavailable">Google push service unreadable</string>

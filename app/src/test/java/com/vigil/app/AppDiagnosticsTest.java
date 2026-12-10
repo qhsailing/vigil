@@ -72,18 +72,24 @@ public class AppDiagnosticsTest {
     public void prioritySortsAttentionBucketsBeforeNeutralUnknownAndEnabledRegardlessOfSystemList() {
         FcmAppScanner.AppEntry app = new FcmAppScanner.AppEntry("com.example.app", "App", true);
 
+        AppDiagnostics tripleDisabled = new AppDiagnostics(
+                app, AutostartStatusReader.Status.DISABLED, Boolean.TRUE,
+                Boolean.FALSE, Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, false);
+        AppDiagnostics dualStoppedNoNotif = new AppDiagnostics(
+                app, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+                Boolean.FALSE, Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, false);
+        AppDiagnostics stopped = new AppDiagnostics(
+                app, AutostartStatusReader.Status.UNKNOWN, Boolean.TRUE,
+                Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, false);
+        AppDiagnostics noNotifications = new AppDiagnostics(
+                app, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+                Boolean.FALSE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
         AppDiagnostics disabled = new AppDiagnostics(
                 app, AutostartStatusReader.Status.DISABLED, Boolean.TRUE,
                 Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
         AppDiagnostics partial = new AppDiagnostics(
                 app, AutostartStatusReader.Status.PARTIAL, Boolean.TRUE,
                 Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
-        AppDiagnostics noNotifications = new AppDiagnostics(
-                app, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
-                Boolean.FALSE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false);
-        AppDiagnostics stopped = new AppDiagnostics(
-                app, AutostartStatusReader.Status.UNKNOWN, Boolean.TRUE,
-                Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, false);
         AppDiagnostics unknownUnlisted = new AppDiagnostics(
                 app, AutostartStatusReader.Status.UNKNOWN, Boolean.FALSE,
                 Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
@@ -94,13 +100,15 @@ public class AppDiagnosticsTest {
                 app, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
                 Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, false);
 
-        assertEquals(0, MainActivity.priority(disabled));
-        assertEquals(1, MainActivity.priority(partial));
-        assertEquals(2, MainActivity.priority(noNotifications));
-        assertEquals(2, MainActivity.priority(stopped));
-        assertEquals(3, MainActivity.priority(unknownUnlisted));
-        assertEquals(4, MainActivity.priority(enabledUnlisted));
-        assertEquals(4, MainActivity.priority(enabledListed));
+        assertEquals(0, MainActivity.priority(tripleDisabled));
+        assertEquals(2, MainActivity.priority(dualStoppedNoNotif));
+        assertEquals(7, MainActivity.priority(stopped));
+        assertEquals(8, MainActivity.priority(noNotifications));
+        assertEquals(9, MainActivity.priority(disabled));
+        assertEquals(10, MainActivity.priority(partial));
+        assertEquals(11, MainActivity.priority(unknownUnlisted));
+        assertEquals(12, MainActivity.priority(enabledUnlisted));
+        assertEquals(12, MainActivity.priority(enabledListed));
     }
 
     @Test
