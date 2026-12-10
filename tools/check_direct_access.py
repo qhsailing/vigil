@@ -80,7 +80,8 @@ def ensure_connection_tab(current=None):
 
 def main():
     adb('shell', 'cmd', 'statusbar', 'collapse')
-    adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+    adb('shell', 'am', 'start', '-W', '--activity-single-top', '--activity-clear-top',
+        '-n', PACKAGE + '/.MainActivity', '--ez', 'suppress_auto_update_prompt', 'true')
     ensure_connection_tab()
 
 

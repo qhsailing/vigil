@@ -7,17 +7,20 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.LocaleList;
 import android.provider.Settings;
+import android.text.Layout;
 import android.text.Spanned;
 import android.text.style.ClickableSpan;
 import android.text.style.LeadingMarginSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -25,9 +28,12 @@ import android.widget.Button;
 import android.widget.ListView;
 import android.widget.TextView;
 import androidx.core.content.IntentCompat;
+import androidx.core.view.ViewCompat;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.material.appbar.MaterialToolbar;
+import com.google.android.material.badge.BadgeDrawable;
+import com.google.android.material.bottomnavigation.BottomNavigationView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -52,6 +58,10 @@ public class AboutActivityTest {
     @After
     public void tearDown() {
         AboutActivity.canRequestInstallsOverrideForTest = null;
+        GmsFreezeGuard.hyperOsOverrideForTest = null;
+        GmsFreezeGuard.gmsAvailableOverrideForTest = null;
+        GmsFreezeGuard.gmsListedOverrideForTest = null;
+        UpdateRuntime.resetForTest(context);
         if (aboutActivity != null) {
             AboutActivity target = aboutActivity;
             aboutActivity = null;
@@ -753,6 +763,636 @@ public class AboutActivityTest {
         } finally {
             instrumentation.removeMonitor(monitor);
             UpdateInstaller.releaseAndDeleteFile(stagedApk);
+        }
+    }
+
+    @Test
+    public void launchAutoCheckPromptsOncePerSessionLightsThreeRedDotsAndClearsOnUpToDate() throws Exception {
+        DiagnosticPreferences.prefs(context).edit().clear().commit();
+        UpdateRuntime.resetForTest(context);
+        String sampleSha = "77906bda51cfa42ed60936ce964bf8933b13bf6b93f6ad4fb57639de08911e68";
+        UpdateChecker.ReleaseInfo newerRelease = new UpdateChecker.ReleaseInfo(
+                "v9.8.0",
+                "Vigil v9.8.0",
+                "## 更新内容\n\n- 启动自动检查更新并展示更新日志。",
+                "https://github.com/qhsailing/vigil/releases/tag/v9.8.0",
+                "https://github.com/qhsailing/vigil/releases/download/v9.8.0/Vigil.apk",
+                1_887_436L,
+                sampleSha);
+        AtomicReference<UpdateChecker.Result> nextResult = new AtomicReference<>(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, newerRelease));
+        UpdateRuntime.checkRunnerForTest = (app, currentVersion) -> nextResult.get();
+
+        MainActivity main = null;
+        Instrumentation.ActivityMonitor aboutMonitor = instrumentation.addMonitor(
+                AboutActivity.class.getName(), null, false);
+        try {
+            instrumentation.runOnMainSync(() -> PushRuntime.setMonitoringEnabledForTest(context, false));
+            main = (MainActivity) instrumentation.startActivitySync(
+                    new Intent(context, MainActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            PushDashboardTest.awaitApps(main);
+            final MainActivity liveMain = main;
+
+            // 1. Launch auto-check displays the update dialog with rendered Markdown and "Not now" button.
+            awaitDialogLaidOut(() -> liveMain.activeUpdateDialog,
+                    DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL, DialogInterface.BUTTON_NEGATIVE);
+            instrumentation.runOnMainSync(() -> {
+                assertEquals(context.getString(R.string.update_later_action),
+                        liveMain.activeUpdateDialog.getButton(DialogInterface.BUTTON_NEGATIVE).getText().toString());
+                assertEquals(context.getString(R.string.about_update_download_apk),
+                        liveMain.activeUpdateDialog.getButton(DialogInterface.BUTTON_POSITIVE).getText().toString());
+                TextView body = liveMain.activeUpdateDialog.findViewById(R.id.dialogScrollText);
+                assertNotNull(body);
+                assertTrue(body.getText().toString().contains("启动自动检查更新并展示更新日志"));
+                assertDialogButtonsUnclipped(liveMain.activeUpdateDialog);
+                liveMain.activeUpdateDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+            });
+            instrumentation.waitForIdleSync();
+
+            // 2. Dismissing keeps bottom-nav Settings red dot and Settings -> About card red dot lit.
+            instrumentation.runOnMainSync(() -> {
+                assertNull(liveMain.activeUpdateDialog);
+                BottomNavigationView nav = liveMain.ui(R.id.bottomNav);
+                BadgeDrawable settingsBadge = nav.getBadge(R.id.nav_settings);
+                assertNotNull("Settings tab red dot must stay visible after dismissing update prompt", settingsBadge);
+                assertTrue(settingsBadge.isVisible());
+                assertFalse(settingsBadge.hasNumber());
+                assertEquals(context.getString(R.string.nav_settings_update_badge_a11y, "v9.8.0"),
+                        String.valueOf(settingsBadge.getContentDescription()));
+
+                liveMain.selectTab(R.id.nav_settings);
+                assertEquals(View.VISIBLE, liveMain.ui(R.id.aboutUpdateDot).getVisibility());
+                assertEquals(context.getString(R.string.nav_settings_update_badge_a11y, "v9.8.0"),
+                        String.valueOf(ViewCompat.getStateDescription(liveMain.ui(R.id.aboutCard))));
+                assertEquals(
+                        context.getString(R.string.about_entry_summary,
+                                context.getString(R.string.app_name),
+                                BuildConfig.VERSION_NAME,
+                                BuildConfig.VERSION_CODE),
+                        ((TextView) liveMain.ui(R.id.aboutVersionSummary)).getText().toString());
+            });
+
+            // 3. Combining with HyperOS unlisted GMS uses combined a11y copy while keeping dot visible.
+            GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
+            GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+            GmsFreezeGuard.gmsListedOverrideForTest = Boolean.FALSE;
+            instrumentation.runOnMainSync(() -> {
+                liveMain.renderConnection();
+                BadgeDrawable combinedBadge = ((BottomNavigationView) liveMain.ui(R.id.bottomNav))
+                        .getBadge(R.id.nav_settings);
+                assertNotNull(combinedBadge);
+                assertEquals(context.getString(R.string.nav_settings_combined_badge_a11y, "v9.8.0"),
+                        String.valueOf(combinedBadge.getContentDescription()));
+            });
+
+            // 4. Opening About immediately displays the cached update, logo red dot, and details button.
+            instrumentation.runOnMainSync(() -> liveMain.ui(R.id.aboutCard).performClick());
+            Activity launched = instrumentation.waitForMonitorWithTimeout(aboutMonitor, 10000);
+            assertTrue("Expected AboutActivity to launch", launched instanceof AboutActivity);
+            aboutActivity = (AboutActivity) launched;
+            instrumentation.waitForIdleSync();
+
+            final AboutActivity liveAbout = aboutActivity;
+            instrumentation.runOnMainSync(() -> {
+                assertEquals(View.VISIBLE, liveAbout.ui(R.id.aboutLogoUpdateDot).getVisibility());
+                assertEquals(View.VISIBLE, liveAbout.ui(R.id.viewUpdateDetailsBtn).getVisibility());
+                assertEquals(context.getString(R.string.about_update_available, "v9.8.0"),
+                        ((TextView) liveAbout.ui(R.id.updateStatusText)).getText().toString());
+            });
+
+            // 5. Manual check returning UP_TO_DATE clears logo dot, About card dot, and shifts Settings tab back to GMS-only a11y.
+            UpdateChecker.ReleaseInfo currentRelease = new UpdateChecker.ReleaseInfo(
+                    "v" + BuildConfig.VERSION_NAME,
+                    "Vigil v" + BuildConfig.VERSION_NAME,
+                    "",
+                    UpdateChecker.RELEASES_URL,
+                    null,
+                    -1L);
+            nextResult.set(new UpdateChecker.Result(UpdateChecker.Status.UP_TO_DATE, currentRelease));
+            instrumentation.runOnMainSync(() -> liveAbout.ui(R.id.checkUpdateBtn).performClick());
+            awaitCondition(() -> liveAbout.ui(R.id.aboutLogoUpdateDot).getVisibility() == View.GONE
+                    && liveAbout.ui(R.id.viewUpdateDetailsBtn).getVisibility() == View.GONE);
+            instrumentation.runOnMainSync(() -> {
+                assertEquals(context.getString(R.string.about_update_up_to_date, BuildConfig.VERSION_NAME),
+                        ((TextView) liveAbout.ui(R.id.updateStatusText)).getText().toString());
+                liveAbout.finish();
+            });
+            instrumentation.waitForIdleSync();
+            aboutActivity = null;
+
+            awaitCondition(() -> liveMain.ui(R.id.aboutUpdateDot).getVisibility() == View.GONE);
+            instrumentation.runOnMainSync(() -> {
+                assertNull("Auto-update dialog must not re-open in the same session", liveMain.activeUpdateDialog);
+                assertNull(ViewCompat.getStateDescription(liveMain.ui(R.id.aboutCard)));
+                BadgeDrawable gmsOnlyBadge = ((BottomNavigationView) liveMain.ui(R.id.bottomNav))
+                        .getBadge(R.id.nav_settings);
+                assertNotNull("GMS unlisted badge must remain after update clears", gmsOnlyBadge);
+                assertEquals(context.getString(R.string.nav_settings_badge_a11y),
+                        String.valueOf(gmsOnlyBadge.getContentDescription()));
+
+                GmsFreezeGuard.hyperOsOverrideForTest = Boolean.FALSE;
+                liveMain.renderConnection();
+                assertNull("Settings badge must disappear once both update and GMS warning clear",
+                        ((BottomNavigationView) liveMain.ui(R.id.bottomNav)).getBadge(R.id.nav_settings));
+            });
+        } finally {
+            instrumentation.removeMonitor(aboutMonitor);
+            GmsFreezeGuard.hyperOsOverrideForTest = null;
+            GmsFreezeGuard.gmsAvailableOverrideForTest = null;
+            GmsFreezeGuard.gmsListedOverrideForTest = null;
+            if (main != null) {
+                MainActivity toFinish = main;
+                instrumentation.runOnMainSync(() -> {
+                    if (!toFinish.isFinishing() && !toFinish.isDestroyed()) toFinish.finish();
+                    PushRuntime.resetMonitoringForTest(context);
+                });
+            } else {
+                instrumentation.runOnMainSync(() -> PushRuntime.resetMonitoringForTest(context));
+            }
+            UpdateRuntime.resetForTest(context);
+            DiagnosticPreferences.prefs(context).edit().clear().commit();
+        }
+    }
+
+    @Test
+    public void mainActivityUpdateDialogSupportsInPlaceDownloadPermissionContinuationAndInstallerHandoff()
+            throws Exception {
+        DiagnosticPreferences.prefs(context).edit().clear().commit();
+        UpdateRuntime.resetForTest(context);
+        File updatesDir = UpdateInstaller.updatesDir(context);
+        assertTrue(updatesDir.exists() || updatesDir.mkdirs());
+        File stagedApk = new File(updatesDir, "Vigil-v9.9.0-main-test.apk");
+        byte[] fakePayload = "fake-main-apk-bytes".getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream out = new FileOutputStream(stagedApk)) {
+            out.write(fakePayload);
+        }
+        String stagedSha = "a5d936c33c20b9f681b47e2ff3219f1f58a542f0d92097319d4be3c233f4a130";
+        UpdateChecker.ReleaseInfo release = new UpdateChecker.ReleaseInfo(
+                "v9.9.0",
+                "Vigil v9.9.0",
+                "In-place MainActivity update test.",
+                "https://github.com/qhsailing/vigil/releases/tag/v9.9.0",
+                "https://github.com/qhsailing/vigil/releases/download/v9.9.0/Vigil.apk",
+                1_800_000L,
+                stagedSha);
+        UpdateRuntime.checkRunnerForTest = (app, currentVersion) ->
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, release);
+
+        List<Intent> intercepted = new ArrayList<>();
+        Instrumentation.ActivityMonitor monitor = new Instrumentation.ActivityMonitor() {
+            @Override
+            public Instrumentation.ActivityResult onStartActivity(Intent intent) {
+                String action = intent.getAction();
+                if (Intent.ACTION_VIEW.equals(action)
+                        || Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES.equals(action)) {
+                    intercepted.add(new Intent(intent));
+                    return new Instrumentation.ActivityResult(0, null);
+                }
+                return null;
+            }
+        };
+        instrumentation.addMonitor(monitor);
+        MainActivity main = null;
+        try {
+            instrumentation.runOnMainSync(() -> PushRuntime.setMonitoringEnabledForTest(context, false));
+            main = (MainActivity) instrumentation.startActivitySync(
+                    new Intent(context, MainActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            PushDashboardTest.awaitApps(main);
+            final MainActivity initialMain = main;
+
+            awaitDialogLaidOut(() -> initialMain.activeUpdateDialog,
+                    DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL, DialogInterface.BUTTON_NEGATIVE);
+            instrumentation.runOnMainSync(() -> {
+                AboutActivity.canRequestInstallsOverrideForTest = Boolean.FALSE;
+                initialMain.updateDownloaderForTest = (app, info, listener, cancel) -> {
+                    listener.onProgress(900_000L, 1_800_000L);
+                    listener.onVerifying();
+                    UpdateInstaller.protectFile(stagedApk);
+                    return UpdateInstaller.DownloadResult.success(stagedApk, stagedSha, fakePayload.length);
+                };
+                initialMain.activeUpdateDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+
+            awaitDialogLaidOut(() -> initialMain.activeInstallPermissionDialog,
+                    DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL, DialogInterface.BUTTON_NEGATIVE);
+            instrumentation.runOnMainSync(() ->
+                    initialMain.activeInstallPermissionDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick());
+            instrumentation.waitForIdleSync();
+            assertEquals(1, intercepted.size());
+            assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, intercepted.get(0).getAction());
+
+            // Recreate MainActivity while install permission is pending; continuation must survive and launch installer.
+            Instrumentation.ActivityMonitor recreateMonitor = instrumentation.addMonitor(
+                    MainActivity.class.getName(), null, false);
+            try {
+                instrumentation.runOnMainSync(initialMain::recreate);
+                Activity recreated = instrumentation.waitForMonitorWithTimeout(recreateMonitor, 10000);
+                assertTrue("Recreated MainActivity did not resume", recreated instanceof MainActivity);
+                main = (MainActivity) recreated;
+            } finally {
+                instrumentation.removeMonitor(recreateMonitor);
+            }
+            final MainActivity liveMain = main;
+            awaitDialogLaidOut(() -> liveMain.activeInstallPermissionDialog,
+                    DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL, DialogInterface.BUTTON_NEGATIVE);
+            instrumentation.runOnMainSync(() -> {
+                AboutActivity.canRequestInstallsOverrideForTest = Boolean.TRUE;
+                liveMain.updateVerifierForTest = (app, file, expectedSha) ->
+                        stagedApk.getName().equals(file.getName()) && stagedSha.equals(expectedSha);
+                instrumentation.callActivityOnPause(liveMain);
+                instrumentation.callActivityOnResume(liveMain);
+            });
+            awaitCondition(() -> intercepted.size() >= 2);
+            Intent installIntent = intercepted.get(1);
+            assertEquals(Intent.ACTION_VIEW, installIntent.getAction());
+            assertEquals(UpdateInstaller.APK_MIME_TYPE, installIntent.getType());
+            assertNotNull(installIntent.getComponent());
+            assertNull("Launch auto-prompt must not reappear during install continuation",
+                    liveMain.activeUpdateDialog);
+        } finally {
+            instrumentation.removeMonitor(monitor);
+            AboutActivity.canRequestInstallsOverrideForTest = null;
+            UpdateInstaller.releaseAndDeleteFile(stagedApk);
+            if (main != null) {
+                MainActivity toFinish = main;
+                instrumentation.runOnMainSync(() -> {
+                    if (!toFinish.isFinishing() && !toFinish.isDestroyed()) toFinish.finish();
+                    PushRuntime.resetMonitoringForTest(context);
+                });
+            } else {
+                instrumentation.runOnMainSync(() -> PushRuntime.resetMonitoringForTest(context));
+            }
+            UpdateRuntime.resetForTest(context);
+            DiagnosticPreferences.prefs(context).edit().clear().commit();
+        }
+    }
+
+    @Test
+    public void aboutUpdateDotsDoNotClipOrEllipsizeOnCompactLargeFontAndRtl() {
+        Locale[] locales = { Locale.US, new Locale("ar") };
+        for (Locale locale : locales) {
+            Configuration compactConfig = new Configuration(context.getResources().getConfiguration());
+            compactConfig.screenWidthDp = 320;
+            compactConfig.smallestScreenWidthDp = 320;
+            compactConfig.fontScale = 1.3f;
+            compactConfig.setLocale(locale);
+            compactConfig.setLayoutDirection(locale);
+            Context compactContext = context.createConfigurationContext(compactConfig);
+            compactContext.setTheme(R.style.AppTheme);
+            int widthPx = Math.round(320 * compactContext.getResources().getDisplayMetrics().density);
+            boolean rtl = compactConfig.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+
+            // 1. Settings -> About card with update red dot visible.
+            View settingsRoot = LayoutInflater.from(compactContext).inflate(R.layout.tab_settings, null);
+            settingsRoot.setVisibility(View.VISIBLE);
+            settingsRoot.setLayoutDirection(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+            View aboutCard = settingsRoot.findViewById(R.id.aboutCard);
+            TextView aboutTitle = settingsRoot.findViewById(R.id.aboutCardTitle);
+            TextView aboutSummary = settingsRoot.findViewById(R.id.aboutVersionSummary);
+            View aboutDot = settingsRoot.findViewById(R.id.aboutUpdateDot);
+            View aboutChevron = settingsRoot.findViewById(R.id.aboutChevron);
+            aboutSummary.setText(compactContext.getString(R.string.about_entry_summary,
+                    compactContext.getString(R.string.app_name),
+                    BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
+            aboutDot.setVisibility(View.VISIBLE);
+            measureLayoutForCompactCheck(settingsRoot, widthPx);
+            assertTrue(aboutCard.getMeasuredWidth() <= widthPx);
+            assertTrue(aboutDot.getWidth() > 0 && aboutDot.getHeight() > 0);
+            assertTrue(aboutChevron.getWidth() > 0 && aboutChevron.getHeight() > 0);
+            assertFalse("About card dot must not overlap chevron",
+                    Rect.intersects(boundsIn(settingsRoot, aboutDot), boundsIn(settingsRoot, aboutChevron)));
+            assertFalse("About card dot must not overlap summary text",
+                    Rect.intersects(boundsIn(settingsRoot, aboutDot), boundsIn(settingsRoot, aboutSummary)));
+            assertNoEllipsis(aboutTitle);
+            assertNoEllipsis(aboutSummary);
+
+            // 2. AboutActivity hero card with logo update red dot, update status, and details button visible.
+            View aboutRoot = LayoutInflater.from(compactContext).inflate(R.layout.activity_about, null);
+            aboutRoot.setLayoutDirection(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+            View logoContainer = aboutRoot.findViewById(R.id.aboutLogoContainer);
+            View logoImage = aboutRoot.findViewById(R.id.aboutLogoImage);
+            View logoDot = aboutRoot.findViewById(R.id.aboutLogoUpdateDot);
+            TextView versionText = aboutRoot.findViewById(R.id.aboutVersionText);
+            TextView statusText = aboutRoot.findViewById(R.id.updateStatusText);
+            Button checkBtn = aboutRoot.findViewById(R.id.checkUpdateBtn);
+            Button detailsBtn = aboutRoot.findViewById(R.id.viewUpdateDetailsBtn);
+            versionText.setText(compactContext.getString(R.string.about_version_format,
+                    BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
+            statusText.setText(compactContext.getString(R.string.about_update_available, "v9.9.0"));
+            detailsBtn.setVisibility(View.VISIBLE);
+            logoDot.setVisibility(View.VISIBLE);
+            measureLayoutForCompactCheck(aboutRoot, widthPx);
+
+            Rect containerRect = boundsIn(aboutRoot, logoContainer);
+            Rect dotRect = boundsIn(aboutRoot, logoDot);
+            Rect imageRect = boundsIn(aboutRoot, logoImage);
+            assertTrue("Logo dot must have positive dimensions", dotRect.width() > 0 && dotRect.height() > 0);
+            assertTrue("Logo dot must stay unclipped inside logo container", containerRect.contains(dotRect));
+            if (rtl) {
+                assertTrue("Logo dot must mirror to top-left in RTL", dotRect.left <= imageRect.left);
+            } else {
+                assertTrue("Logo dot must sit at top-right in LTR", dotRect.right >= imageRect.right);
+            }
+            assertNoEllipsis(versionText);
+            assertNoEllipsis(statusText);
+            assertNoEllipsis(checkBtn);
+            assertNoEllipsis(detailsBtn);
+        }
+    }
+
+    @Test
+    public void recreateDuringInFlightAutoCheckAndAboutTopResumeDeliverPromptOnce() throws Exception {
+        DiagnosticPreferences.prefs(context).edit().clear().commit();
+        UpdateRuntime.resetForTest(context);
+        String sampleSha = "77906bda51cfa42ed60936ce964bf8933b13bf6b93f6ad4fb57639de08911e68";
+        UpdateChecker.ReleaseInfo newerRelease = new UpdateChecker.ReleaseInfo(
+                "v9.8.5",
+                "Vigil v9.8.5",
+                "## 更新内容\n\n- 重建与栈顶恢复均不漏弹。",
+                "https://github.com/qhsailing/vigil/releases/tag/v9.8.5",
+                "https://github.com/qhsailing/vigil/releases/download/v9.8.5/Vigil.apk",
+                1_887_436L,
+                sampleSha);
+        CountDownLatch checkStarted = new CountDownLatch(1);
+        CountDownLatch allowFinish = new CountDownLatch(1);
+        AtomicReference<UpdateChecker.Result> runnerResult = new AtomicReference<>(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, newerRelease));
+        UpdateRuntime.checkRunnerForTest = (app, currentVersion) -> {
+            checkStarted.countDown();
+            try {
+                allowFinish.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) { }
+            return runnerResult.get();
+        };
+
+        MainActivity main = null;
+        try {
+            instrumentation.runOnMainSync(() -> PushRuntime.setMonitoringEnabledForTest(context, false));
+            main = (MainActivity) instrumentation.startActivitySync(
+                    new Intent(context, MainActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            assertTrue("Launch auto-check should begin on worker", checkStarted.await(5, TimeUnit.SECONDS));
+
+            // 1. Complete the auto-check so its main-thread callback is queued BEFORE oldMain.recreate()'s
+            //    onPause() runs; oldMain must not consume the prompt and recreated MainActivity must show it.
+            Instrumentation.ActivityMonitor recreateMonitor = instrumentation.addMonitor(
+                    MainActivity.class.getName(), null, false);
+            try {
+                final MainActivity oldMain = main;
+                instrumentation.runOnMainSync(() -> {
+                    allowFinish.countDown();
+                    UpdateRuntime.awaitWorkerIdleForTest();
+                    oldMain.recreate();
+                });
+                Activity recreated = instrumentation.waitForMonitorWithTimeout(recreateMonitor, 10000);
+                assertTrue("Recreated MainActivity must resume", recreated instanceof MainActivity);
+                main = (MainActivity) recreated;
+            } finally {
+                instrumentation.removeMonitor(recreateMonitor);
+            }
+            final MainActivity liveMain = main;
+            awaitDialogLaidOut(() -> liveMain.activeUpdateDialog,
+                    DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL, DialogInterface.BUTTON_NEGATIVE);
+            instrumentation.runOnMainSync(() ->
+                    liveMain.activeUpdateDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick());
+            instrumentation.waitForIdleSync();
+
+            // 2. Open About with pending update cached, then trigger a manual OFFLINE check:
+            //    logo dot & "View update details" must stay available alongside the offline notice.
+            Instrumentation.ActivityMonitor aboutMonitor = instrumentation.addMonitor(
+                    AboutActivity.class.getName(), null, false);
+            try {
+                instrumentation.runOnMainSync(() -> {
+                    liveMain.selectTab(R.id.nav_settings);
+                    liveMain.ui(R.id.aboutCard).performClick();
+                });
+                Activity launched = instrumentation.waitForMonitorWithTimeout(aboutMonitor, 10000);
+                assertTrue("Expected AboutActivity to open", launched instanceof AboutActivity);
+                aboutActivity = (AboutActivity) launched;
+            } finally {
+                instrumentation.removeMonitor(aboutMonitor);
+            }
+            final AboutActivity liveAbout = aboutActivity;
+            UpdateRuntime.checkRunnerForTest = (app, currentVersion) -> UpdateChecker.Result.offline();
+            instrumentation.runOnMainSync(() -> liveAbout.ui(R.id.checkUpdateBtn).performClick());
+            awaitCondition(() -> {
+                String text = ((TextView) liveAbout.ui(R.id.updateStatusText)).getText().toString();
+                return text.contains(context.getString(R.string.about_update_offline));
+            });
+            instrumentation.runOnMainSync(() -> {
+                String text = ((TextView) liveAbout.ui(R.id.updateStatusText)).getText().toString();
+                assertEquals(
+                        context.getString(R.string.about_update_available_refresh_failed,
+                                "v9.8.5", context.getString(R.string.about_update_offline)),
+                        text);
+                assertEquals("Logo red dot must stay visible on transient offline check",
+                        View.VISIBLE, liveAbout.ui(R.id.aboutLogoUpdateDot).getVisibility());
+                assertEquals("Details button must stay available when cached update remains valid",
+                        View.VISIBLE, liveAbout.ui(R.id.viewUpdateDetailsBtn).getVisibility());
+                liveAbout.ui(R.id.viewUpdateDetailsBtn).performClick();
+                assertNotNull(liveAbout.activeUpdateDialog);
+                assertTrue(liveAbout.activeUpdateDialog.isShowing());
+                liveAbout.activeUpdateDialog.dismiss();
+            });
+            instrumentation.waitForIdleSync();
+
+            // 3. New foreground session (past the 15s recent-check reuse window) resuming directly onto About
+            //    on top of the task stack runs auto-check and updates About immediately when UP_TO_DATE is confirmed.
+            UpdateChecker.ReleaseInfo currentRelease = new UpdateChecker.ReleaseInfo(
+                    "v" + BuildConfig.VERSION_NAME,
+                    "Vigil v" + BuildConfig.VERSION_NAME,
+                    "",
+                    UpdateChecker.RELEASES_URL,
+                    null,
+                    -1L);
+            UpdateRuntime.checkRunnerForTest = (app, currentVersion) ->
+                    new UpdateChecker.Result(UpdateChecker.Status.UP_TO_DATE, currentRelease);
+            instrumentation.runOnMainSync(() -> {
+                UpdateRuntime.clearRecentCheckCacheForTest();
+                UpdateRuntime.startExplicitSessionForTest();
+                instrumentation.callActivityOnPause(liveAbout);
+                instrumentation.callActivityOnResume(liveAbout);
+            });
+            awaitCondition(() -> liveAbout.ui(R.id.aboutLogoUpdateDot).getVisibility() == View.GONE
+                    && liveAbout.ui(R.id.viewUpdateDetailsBtn).getVisibility() == View.GONE);
+            instrumentation.runOnMainSync(() ->
+                    assertEquals(context.getString(R.string.about_update_up_to_date, BuildConfig.VERSION_NAME),
+                            ((TextView) liveAbout.ui(R.id.updateStatusText)).getText().toString()));
+
+            // 4. While About is stopped showing UP_TO_DATE, a newer release arrives in runtime;
+            //    returning to onStart() must sync About to UPDATE_AVAILABLE with logo dot & details button.
+            instrumentation.runOnMainSync(() -> {
+                instrumentation.callActivityOnPause(liveAbout);
+                instrumentation.callActivityOnStop(liveAbout);
+            });
+            UpdateRuntime.checkRunnerForTest = (app, currentVersion) ->
+                    new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, newerRelease);
+            UpdateRuntime.checkManually(context, (res, sid) -> { });
+            UpdateRuntime.awaitWorkerIdleForTest();
+            instrumentation.runOnMainSync(() -> {
+                instrumentation.callActivityOnRestart(liveAbout);
+                instrumentation.callActivityOnStart(liveAbout);
+                instrumentation.callActivityOnResume(liveAbout);
+                assertEquals(View.VISIBLE, liveAbout.ui(R.id.aboutLogoUpdateDot).getVisibility());
+                assertEquals(View.VISIBLE, liveAbout.ui(R.id.viewUpdateDetailsBtn).getVisibility());
+                assertEquals(context.getString(R.string.about_update_available, "v9.8.5"),
+                        ((TextView) liveAbout.ui(R.id.updateStatusText)).getText().toString());
+            });
+        } finally {
+            allowFinish.countDown();
+            if (aboutActivity != null) {
+                AboutActivity toFinishAbout = aboutActivity;
+                aboutActivity = null;
+                instrumentation.runOnMainSync(() -> {
+                    if (!toFinishAbout.isFinishing() && !toFinishAbout.isDestroyed()) toFinishAbout.finish();
+                });
+            }
+            if (main != null) {
+                MainActivity toFinishMain = main;
+                instrumentation.runOnMainSync(() -> {
+                    if (!toFinishMain.isFinishing() && !toFinishMain.isDestroyed()) toFinishMain.finish();
+                    PushRuntime.resetMonitoringForTest(context);
+                });
+            } else {
+                instrumentation.runOnMainSync(() -> PushRuntime.resetMonitoringForTest(context));
+            }
+            UpdateRuntime.resetForTest(context);
+            DiagnosticPreferences.prefs(context).edit().clear().commit();
+        }
+    }
+
+    @Test
+    public void dismissedPromptStaysQuietAcrossShortSwitchAndInFlightManualCheckWinsOverRecentCache()
+            throws Exception {
+        DiagnosticPreferences.prefs(context).edit().clear().commit();
+        UpdateRuntime.resetForTest(context);
+        String sampleSha = "77906bda51cfa42ed60936ce964bf8933b13bf6b93f6ad4fb57639de08911e68";
+        UpdateChecker.ReleaseInfo newerRelease = new UpdateChecker.ReleaseInfo(
+                "v9.8.6",
+                "Vigil v9.8.6",
+                "Short switch & in-flight precedence test.",
+                "https://github.com/qhsailing/vigil/releases/tag/v9.8.6",
+                "https://github.com/qhsailing/vigil/releases/download/v9.8.6/Vigil.apk",
+                1_887_436L,
+                sampleSha);
+        UpdateRuntime.checkRunnerForTest = (app, currentVersion) ->
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, newerRelease);
+
+        MainActivity main = null;
+        CountDownLatch manualStarted = new CountDownLatch(1);
+        CountDownLatch allowManualFinish = new CountDownLatch(1);
+        try {
+            instrumentation.runOnMainSync(() -> PushRuntime.setMonitoringEnabledForTest(context, false));
+            main = (MainActivity) instrumentation.startActivitySync(
+                    new Intent(context, MainActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            PushDashboardTest.awaitApps(main);
+            final MainActivity liveMain = main;
+
+            // 1. Hot suppress_auto_update_prompt intent dismisses an already-showing auto update dialog.
+            awaitDialogLaidOut(() -> liveMain.activeUpdateDialog,
+                    DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL, DialogInterface.BUTTON_NEGATIVE);
+            instrumentation.runOnMainSync(() -> instrumentation.callActivityOnNewIntent(
+                    liveMain,
+                    new Intent(context, MainActivity.class)
+                            .putExtra(UpdateRuntime.EXTRA_SUPPRESS_AUTO_UPDATE_PROMPT, true)));
+            instrumentation.waitForIdleSync();
+            instrumentation.runOnMainSync(() ->
+                    assertNull("Hot suppress extra must dismiss active auto-update dialog",
+                            liveMain.activeUpdateDialog));
+
+            // 2. Simulate leaving the app briefly (< 30m) and returning: dialog must not reopen, dots stay lit.
+            instrumentation.runOnMainSync(() -> {
+                instrumentation.callActivityOnPause(liveMain);
+                instrumentation.callActivityOnStop(liveMain);
+            });
+            android.os.SystemClock.sleep(150L);
+            instrumentation.runOnMainSync(() -> {
+                instrumentation.callActivityOnRestart(liveMain);
+                instrumentation.callActivityOnStart(liveMain);
+                instrumentation.callActivityOnResume(liveMain);
+            });
+            instrumentation.waitForIdleSync();
+            instrumentation.runOnMainSync(() -> {
+                assertNull("Short app switch must not re-open dismissed update dialog", liveMain.activeUpdateDialog);
+                BottomNavigationView nav = liveMain.ui(R.id.bottomNav);
+                assertNotNull("Settings red dot must stay visible after short switch",
+                        nav.getBadge(R.id.nav_settings));
+                liveMain.selectTab(R.id.nav_settings);
+                assertEquals(View.VISIBLE, liveMain.ui(R.id.aboutUpdateDot).getVisibility());
+            });
+
+            // 3. Within the 15s recent-check window, start a fresh manual check returning UP_TO_DATE and
+            //    open a new session while it is still in flight. Coalescing must win over the stale cache.
+            UpdateChecker.ReleaseInfo currentRelease = new UpdateChecker.ReleaseInfo(
+                    "v" + BuildConfig.VERSION_NAME,
+                    "Vigil v" + BuildConfig.VERSION_NAME,
+                    "",
+                    UpdateChecker.RELEASES_URL,
+                    null,
+                    -1L);
+            UpdateRuntime.checkRunnerForTest = (app, currentVersion) -> {
+                manualStarted.countDown();
+                try {
+                    allowManualFinish.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) { }
+                return new UpdateChecker.Result(UpdateChecker.Status.UP_TO_DATE, currentRelease);
+            };
+            UpdateRuntime.checkManually(context, (result, sessionId) -> { });
+            assertTrue("Manual check should start on worker", manualStarted.await(5, TimeUnit.SECONDS));
+
+            instrumentation.runOnMainSync(() -> {
+                UpdateRuntime.startExplicitSessionForTest();
+                instrumentation.callActivityOnPause(liveMain);
+                instrumentation.callActivityOnResume(liveMain);
+                assertNull("Auto-check must wait for in-flight fresh check instead of reusing stale cache",
+                        liveMain.activeUpdateDialog);
+            });
+
+            allowManualFinish.countDown();
+            awaitCondition(() -> liveMain.ui(R.id.aboutUpdateDot).getVisibility() == View.GONE);
+            instrumentation.runOnMainSync(() -> {
+                assertNull("No dialog should appear once in-flight check confirms UP_TO_DATE",
+                        liveMain.activeUpdateDialog);
+                assertNull(((BottomNavigationView) liveMain.ui(R.id.bottomNav)).getBadge(R.id.nav_settings));
+            });
+        } finally {
+            allowManualFinish.countDown();
+            if (main != null) {
+                MainActivity toFinishMain = main;
+                instrumentation.runOnMainSync(() -> {
+                    if (!toFinishMain.isFinishing() && !toFinishMain.isDestroyed()) toFinishMain.finish();
+                    PushRuntime.resetMonitoringForTest(context);
+                });
+            } else {
+                instrumentation.runOnMainSync(() -> PushRuntime.resetMonitoringForTest(context));
+            }
+            UpdateRuntime.resetForTest(context);
+            DiagnosticPreferences.prefs(context).edit().clear().commit();
+        }
+    }
+
+    private static void measureLayoutForCompactCheck(View root, int widthPx) {
+        root.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        root.layout(0, 0, root.getMeasuredWidth(), root.getMeasuredHeight());
+    }
+
+    private static Rect boundsIn(View ancestor, View child) {
+        Rect rect = new Rect(0, 0, child.getWidth(), child.getHeight());
+        ((android.view.ViewGroup) ancestor).offsetDescendantRectToMyCoords(child, rect);
+        return rect;
+    }
+
+    private static void assertNoEllipsis(TextView tv) {
+        assertTrue("Expected positive width for " + tv.getText(), tv.getMeasuredWidth() > 0);
+        Layout layout = tv.getLayout();
+        assertNotNull("Expected layout for " + tv.getText(), layout);
+        for (int line = 0; line < layout.getLineCount(); line++) {
+            assertEquals("Text must not ellipsize: " + tv.getText(), 0, layout.getEllipsisCount(line));
         }
     }
 

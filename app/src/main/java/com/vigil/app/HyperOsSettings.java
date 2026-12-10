@@ -197,6 +197,7 @@ public final class HyperOsSettings {
             // Package visibility can hide a resolvable settings activity. Attempt
             // the launch directly and handle missing/non-exported OEM pages.
             context.startActivity(intent);
+            UpdateRuntime.notifyOutboundNavigation();
             return true;
         } catch (RuntimeException ignored) {
             return false;

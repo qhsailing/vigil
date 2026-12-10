@@ -17,6 +17,7 @@ public final class GuardApplication extends Application {
                     });
         } catch (RuntimeException ignored) { /* Resuming or expanding the tile still rechecks access. */ }
         GmsFreezeGuard.cleanupLegacyState(this);
+        UpdateRuntime.initialize(this);
     }
 
     static void onUsageAccessModeChanged(android.content.Context context) {

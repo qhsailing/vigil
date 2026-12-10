@@ -59,16 +59,34 @@
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
 
-                        <ImageView
-                            android:layout_width="56dp"
-                            android:layout_height="56dp"
-                            android:importantForAccessibility="no"
-                            android:src="@drawable/app_icon" />
+                        <FrameLayout
+                            android:id="@+id/aboutLogoContainer"
+                            android:layout_width="62dp"
+                            android:layout_height="62dp"
+                            android:importantForAccessibility="no">
+
+                            <ImageView
+                                android:id="@+id/aboutLogoImage"
+                                android:layout_width="56dp"
+                                android:layout_height="56dp"
+                                android:layout_gravity="start|bottom"
+                                android:importantForAccessibility="no"
+                                android:src="@drawable/app_icon" />
+
+                            <View
+                                android:id="@+id/aboutLogoUpdateDot"
+                                android:layout_width="12dp"
+                                android:layout_height="12dp"
+                                android:layout_gravity="top|end"
+                                android:background="@drawable/bg_logo_update_badge"
+                                android:importantForAccessibility="no"
+                                android:visibility="gone" />
+                        </FrameLayout>
 
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="16dp"
+                            android:layout_marginStart="10dp"
                             android:layout_weight="1"
                             android:orientation="vertical">
 

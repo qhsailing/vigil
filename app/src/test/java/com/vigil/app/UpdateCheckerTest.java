@@ -73,6 +73,82 @@ public class UpdateCheckerTest {
         assertEquals(UpdateChecker.Status.ERROR, releaseClient(api).checkLatest("1.0.3").status);
     }
 
+    @Test public void seededEtagCacheRevalidatesAcrossVersionUpgradesAndNotifiesObserver() throws Exception {
+        String persistedEtag = "W/\"v140\"";
+        UpdateChecker.ReleaseInfo persistedRelease = new UpdateChecker.ReleaseInfo(
+                "v1.4.0", "Vigil v1.4.0", "Cached notes",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0", null, -1L);
+        FakeConnection notModifiedOld = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 304);
+        FakeConnection notModifiedUpgraded = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 304);
+        FakeConnection updated = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 200,
+                Collections.singletonMap("ETag", "W/\"v150\""),
+                "{\"tag_name\":\"v1.5.0\",\"body\":\"Fresh notes\"}");
+        FakeConnection errorResp = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 500);
+        FakeConnection afterError = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 304);
+
+        UpdateChecker.ReleaseClient client = releaseClient(
+                notModifiedOld, notModifiedUpgraded, updated, errorResp, afterError);
+        final String[] observed = new String[3];
+        client.setCacheObserver((url, etag, release) -> {
+            observed[0] = url;
+            observed[1] = etag;
+            observed[2] = release == null ? null : release.tagName;
+        });
+        client.seedCache(UpdateChecker.LATEST_RELEASE_API, persistedEtag, persistedRelease);
+
+        UpdateChecker.Result beforeUpgrade = client.checkLatest("1.3.0");
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, beforeUpgrade.status);
+        assertEquals(persistedEtag, notModifiedOld.getRequestProperty("If-None-Match"));
+        assertEquals("Cached notes", beforeUpgrade.release.notes);
+
+        // After upgrading to 1.4.0, a 304 with the same ETag evaluates to UP_TO_DATE.
+        UpdateChecker.Result afterUpgrade = client.checkLatest("1.4.0");
+        assertEquals(UpdateChecker.Status.UP_TO_DATE, afterUpgrade.status);
+        assertEquals(persistedEtag, notModifiedUpgraded.getRequestProperty("If-None-Match"));
+
+        // A 200 OK updates cache and notifies the persistence observer.
+        UpdateChecker.Result newer = client.checkLatest("1.4.0");
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, newer.status);
+        assertEquals("v1.5.0", newer.release.tagName);
+        assertEquals(UpdateChecker.LATEST_RELEASE_API, observed[0]);
+        assertEquals("W/\"v150\"", observed[1]);
+        assertEquals("v1.5.0", observed[2]);
+
+        // Server error does not wipe the previously cached ETag/release.
+        assertEquals(UpdateChecker.Status.ERROR, client.checkLatest("1.4.0").status);
+        UpdateChecker.Result stillCached = client.checkLatest("1.5.0");
+        assertEquals(UpdateChecker.Status.UP_TO_DATE, stillCached.status);
+        assertEquals("W/\"v150\"", afterError.getRequestProperty("If-None-Match"));
+    }
+
+    @Test public void malformed200ResponsePreservesPreviouslyCachedEtagAndRelease() throws Exception {
+        String validEtag = "W/\"v160\"";
+        FakeConnection valid = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 200,
+                Collections.singletonMap("ETag", validEtag),
+                "{\"tag_name\":\"v1.6.0\",\"body\":\"Good notes\"}");
+        FakeConnection malformed200 = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 200,
+                Collections.singletonMap("ETag", "W/\"corrupt\""),
+                "{not-valid-json");
+        FakeConnection notModifiedAfterMalformed = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 304);
+
+        UpdateChecker.ReleaseClient client = releaseClient(valid, malformed200, notModifiedAfterMalformed);
+        final int[] observerCalls = {0};
+        client.setCacheObserver((url, etag, release) -> observerCalls[0]++);
+
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, client.checkLatest("1.3.0").status);
+        assertEquals(1, observerCalls[0]);
+
+        // Unparseable 200 OK must return ERROR without overwriting the valid ETag cache or notifying observer.
+        assertEquals(UpdateChecker.Status.ERROR, client.checkLatest("1.3.0").status);
+        assertEquals(1, observerCalls[0]);
+
+        UpdateChecker.Result revalidated = client.checkLatest("1.3.0");
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, revalidated.status);
+        assertEquals("v1.6.0", revalidated.release.tagName);
+        assertEquals("Good notes", revalidated.release.notes);
+        assertEquals(validEtag, notModifiedAfterMalformed.getRequestProperty("If-None-Match"));
+    }
+
     @Test public void versionComparisonFollowsSemVerAndIgnoresVPrefixAndBuildMetadata() {
         assertEquals(Integer.valueOf(0), UpdateChecker.compareVersions("3.8.1", "v3.8.1"));
         assertEquals(Integer.valueOf(0), UpdateChecker.compareVersions("V3.8.1+20261127", "3.8.1"));

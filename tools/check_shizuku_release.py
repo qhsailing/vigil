@@ -100,7 +100,8 @@ try:
     adb('install', '-r', 'artifacts/FCMGuard-release-testing-only.apk')
     installed = True
     before = adb('shell', 'settings', 'get', 'system', 'MILLET_NO_RESTRICT_APP')
-    adb('shell', 'am', 'start', '-W', '-n', PACKAGE+'/.MainActivity')
+    adb('shell', 'am', 'start', '-W', '--activity-single-top', '--activity-clear-top',
+        '-n', PACKAGE+'/.MainActivity', '--ez', 'suppress_auto_update_prompt', 'true')
     width, height = map(int, re.findall(r'(\d+)x(\d+)', adb('shell', 'wm', 'size'))[-1])
     # Navigate directly to the Settings tab where the one-time grant entry lives.
     current = switch_tab('nav_settings')
