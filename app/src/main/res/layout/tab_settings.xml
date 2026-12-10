@@ -227,6 +227,76 @@
         </com.google.android.material.card.MaterialCardView>
 
         <com.google.android.material.card.MaterialCardView
+            android:id="@+id/analyticsCard"
+            style="@style/VigilSectionCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <LinearLayout
+                    android:id="@+id/analyticsToggleRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/analyticsTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="12dp"
+                        android:layout_weight="1"
+                        android:accessibilityHeading="true"
+                        android:labelFor="@id/analyticsSwitch"
+                        android:singleLine="false"
+                        android:text="@string/analytics_title"
+                        android:textAppearance="@style/SectionTitle" />
+
+                    <com.vigil.app.NoRestoreMaterialSwitch
+                        android:id="@+id/analyticsSwitch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:saveEnabled="false" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/analyticsSummaryText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:singleLine="false"
+                    android:text="@string/analytics_summary"
+                    android:textAppearance="@style/BodyText" />
+
+                <com.google.android.material.divider.MaterialDivider
+                    android:id="@+id/analyticsDivider"
+                    style="@style/VigilDivider"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginBottom="10dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/analyticsSampleBtn"
+                    style="@style/VigilSecondaryButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/analytics_view_sample" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
             android:id="@+id/aboutCard"
             style="@style/VigilSectionCard"
             android:layout_width="match_parent"

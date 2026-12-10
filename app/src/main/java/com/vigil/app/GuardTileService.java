@@ -11,16 +11,26 @@ import android.service.quicksettings.TileService;
 
 /** Fresh GMS verdict while visible; an unknown state remains an accessible diagnostics entry. */
 public final class GuardTileService extends TileService {
+    private static volatile long lastOnClickTileElapsedMs = -1L;
+
+    static boolean wasTileClickRecordedRecently() {
+        long last = lastOnClickTileElapsedMs;
+        long now = SystemClock.elapsedRealtime();
+        return last > 0L && now >= last && now - last < 3_000L;
+    }
+
     private boolean listening;
     private final Object connectionSurface = new Object();
     private final Runnable listener = this::render;
     @Override public void onTileAdded() {
         super.onTileAdded();
         DiagnosticPreferences.setQuickSettingsTileAdded(this, true);
+        AnalyticsRuntime.recordTileAction(this, "system_tile_added", "na", null);
     }
     @Override public void onTileRemoved() {
         super.onTileRemoved();
         DiagnosticPreferences.setQuickSettingsTileAdded(this, false);
+        AnalyticsRuntime.recordTileAction(this, "system_tile_removed", "na", null);
     }
     @Override public void onStartListening() {
         super.onStartListening(); listening = true;
@@ -58,17 +68,29 @@ public final class GuardTileService extends TileService {
     }
     @Override public void onClick() {
         super.onClick();
-        if (isLocked()) unlockAndRun(this::recover); else recover();
+        boolean locked = isLocked();
+        String tileState = currentTileFcmState();
+        lastOnClickTileElapsedMs = SystemClock.elapsedRealtime();
+        AnalyticsRuntime.recordTileAction(this, "tile_click", tileState, locked);
+        if (locked) unlockAndRun(this::recover); else recover();
+    }
+    private String currentTileFcmState() {
+        EnhancedStatus.Result current = EnhancedRuntime.snapshot(this).currentResult(SystemClock.elapsedRealtime());
+        return current == EnhancedStatus.Result.CONNECTED ? "connected"
+                : current == EnhancedStatus.Result.DISCONNECTED ? "disconnected"
+                : "unknown";
     }
     private void recover() {
-        Intent intent = recoveryIntent();
+        Intent intent = recoveryIntent(currentTileFcmState());
         if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 428, intent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         else openLegacy(intent);
     }
-    private Intent recoveryIntent() {
+    private Intent recoveryIntent(String tileState) {
         return new Intent(this, MainActivity.class).putExtra("open_diagnostics", true)
                 .putExtra("request_recovery", true)
+                .putExtra("from_qs_tile", true)
+                .putExtra("tile_fcm_state", tileState)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
     }
     @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
@@ -78,7 +100,7 @@ public final class GuardTileService extends TileService {
         Tile tile = getQsTile();
         applyState(this, tile, EnhancedRuntime.snapshot(this), SystemClock.elapsedRealtime());
         if (Build.VERSION.SDK_INT >= 34) {
-            tile.setActivityLaunchForClick(PendingIntent.getActivity(this, 428, recoveryIntent(),
+            tile.setActivityLaunchForClick(PendingIntent.getActivity(this, 428, recoveryIntent(currentTileFcmState()),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         }
         tile.updateTile();

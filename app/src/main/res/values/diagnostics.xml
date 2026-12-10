@@ -310,8 +310,8 @@
     <string name="about_upstream_title">Upstream &amp; acknowledgements</string>
     <string name="about_upstream_summary">Based on ReedGAOOO/FCMGuard-HyperOS</string>
     <string name="about_privacy_title">Privacy &amp; operating boundaries</string>
-    <string name="about_privacy_summary">Read-only by default, zero background services, no telemetry</string>
-    <string name="about_privacy_body">Vigil is strictly read-only by default, runs zero background services or persistent notifications, and collects no telemetry or analytics.\n\nDiagnostic observations stay local on your device. Only when you explicitly tap Add to unrestricted list via Shizuku in Settings on HyperOS and confirm will Vigil run a one-time Shizuku helper call to append com.google.android.gms into MILLET_NO_RESTRICT_APP and exit the helper immediately. Vigil checks mtalk.google.com only on foreground network changes or when you tap Refresh / Try reconnect, and contacts GitHub Releases only for a foreground update check when you open the app, or when you tap Check for updates or Install update.</string>
+    <string name="about_privacy_summary">Read-only by default, zero background services, optional anonymous stats</string>
+    <string name="about_privacy_body">Vigil is strictly read-only by default and runs zero background services or persistent notifications.\n\nRaw dumpsys output is parsed locally on your device. Only when you explicitly tap Add to unrestricted list via Shizuku in Settings on HyperOS and confirm will Vigil run a one-time Shizuku helper call to append com.google.android.gms into MILLET_NO_RESTRICT_APP and exit the helper immediately. Vigil checks mtalk.google.com only on foreground network changes or when you tap Refresh / Try reconnect, and contacts GitHub Releases only for a foreground update check when you open the app, or when you tap Check for updates or Install update.\n\nOfficial signed releases also enable strictly foreground-only anonymous usage stats (sent via HTTPS to PostHog or the release’s configured proxy) by default to improve HyperOS and popular-app compatibility. Regular events use only a random sandbox UUID and omit hardware IDs, device models, app names, and raw dumpsys text (with $ip overwritten to 0.0.0.0). Watched app package names and push compatibility states are sent without the installation UUID, using one-time random IDs, UTC day-level timestamps, and staggered single-event requests so they are not tied to your install ID in analytics. You can inspect sample payloads or turn this off anytime in Settings → Anonymous usage stats (which clears pending queues, aborts active requests, and deletes the random UUID immediately). Source builds without analytics credentials send nothing.</string>
     <string name="about_close_action">Close</string>
     <string name="gms_guard_title">Play services unrestricted list</string>
     <string name="gms_guard_gms_unavailable">Google Play services is not installed or is disabled.</string>
@@ -338,4 +338,16 @@
     <string name="gms_guard_already_listed_cleanup_warning">Play services is already listed, but helper cleanup timed out. Stop Shizuku to ensure it exits.</string>
     <string name="gms_guard_repair_failed">Could not update unrestricted list. Check Shizuku and retry.</string>
     <string name="gms_guard_repair_failed_cleanup_warning">Could not update unrestricted list and helper cleanup timed out. Stop and restart Shizuku before retrying.</string>
+    <string name="analytics_title">Anonymous usage stats</string>
+    <string name="analytics_summary">Send coarse foreground usage counts and watched-app package names with push compatibility states (not tied to your install ID) to PostHog to improve HyperOS support. Omits device IDs and raw dumpsys logs.</string>
+    <string name="analytics_view_sample">View sample payload</string>
+    <string name="analytics_sample_dialog_title">Sample anonymous payload</string>
+    <string name="analytics_sample_dialog_intro">Sent only while Vigil is in the foreground to the release’s PostHog endpoint. Never included in payloads: Android ID, serial/IMEI, device model or build fingerprint, or raw dumpsys text ($ip is overwritten to 0.0.0.0). Watched-app package names omit your installation UUID, use UTC day-level timestamps, and send individually with one-time random IDs. Turning stats off clears pending queues, aborts active requests, and deletes the random UUID.</string>
+    <string name="analytics_sample_regular_header">1. Regular anonymous event (random sandbox UUID, no app names)</string>
+    <string name="analytics_sample_unlinked_header">2. Single-app signal (separate staggered request, one-time random ID)</string>
+    <string name="analytics_notice_body">Anonymous stats (including watched-app package names, not tied to your install ID) are on by default. Turn off anytime in Settings.</string>
+    <string name="analytics_notice_turn_off">Turn off</string>
+    <string name="analytics_notice_settings">Settings</string>
+    <string name="analytics_notice_dismiss">Dismiss notice</string>
+    <string name="analytics_turned_off_toast">Anonymous usage stats turned off</string>
 </resources>

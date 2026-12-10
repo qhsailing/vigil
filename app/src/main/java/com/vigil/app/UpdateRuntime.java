@@ -990,6 +990,18 @@ final class UpdateRuntime {
             clearPendingUpdateOnDisk(app);
         }
 
+        if (!debugSimulatedUpdate) {
+            boolean hasManual = false;
+            for (PendingCallback pending : callbacksToRun) {
+                if (!pending.autoSessionCheck) {
+                    hasManual = true;
+                    break;
+                }
+            }
+            AnalyticsRuntime.recordUpdateCheckResult(
+                    app, hasManual ? "manual" : "auto_launch", finalResult);
+        }
+
         postToMain(() -> {
             if (shouldNotifyListeners) {
                 for (Listener listener : LISTENERS) {

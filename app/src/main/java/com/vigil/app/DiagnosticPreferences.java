@@ -89,11 +89,16 @@ final class DiagnosticPreferences {
         Set<String> stored = prefs(c).getStringSet(KEY_SELECTED, Collections.emptySet());
         return stored == null ? new HashSet<>() : new HashSet<>(stored);
     }
-    static boolean requestAllowed(Context c) {
+    /** Pure read-only check for whether the shared 60s reconnect rate limit is currently open. */
+    static boolean canRequestNow(Context c) {
         long now = SystemClock.elapsedRealtime();
         long previous = prefs(c).getLong("request_elapsed", -60000);
-        if (previous <= now && now - previous < 60000) return false;
-        prefs(c).edit().putLong("request_elapsed", now).apply();
+        return previous > now || now - previous >= 60000;
+    }
+
+    static boolean requestAllowed(Context c) {
+        if (!canRequestNow(c)) return false;
+        prefs(c).edit().putLong("request_elapsed", SystemClock.elapsedRealtime()).apply();
         return true;
     }
 }
