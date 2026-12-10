@@ -126,6 +126,11 @@ public class AboutActivity extends AppCompatActivity {
             public void onDialogsChanged(UpdateFlowController controller) {
                 syncFlowDialogs(controller);
             }
+
+            @Override
+            public boolean isInternalRecreateInProgress() {
+                return awaitingRecreate;
+            }
         });
         updateFlow.onCreate(state);
 
@@ -157,11 +162,14 @@ public class AboutActivity extends AppCompatActivity {
         TextView versionText = ui(R.id.aboutVersionText);
         versionText.setText(getString(R.string.about_version_format, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
 
-        ui(R.id.aboutVersionRow).setOnClickListener(v -> copyToClipboard(
-                getString(R.string.app_name),
-                getString(R.string.about_version_copy_value, getString(R.string.app_name),
-                        BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
-                R.string.about_version_copied));
+        ui(R.id.aboutVersionRow).setOnClickListener(v -> {
+            boolean copied = copyToClipboard(
+                    getString(R.string.app_name),
+                    getString(R.string.about_version_copy_value, getString(R.string.app_name),
+                            BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+                    R.string.about_version_copied);
+            AnalyticsRuntime.recordAboutAction(this, "copy_version", copied);
+        });
 
         ui(R.id.checkUpdateBtn).setOnClickListener(v -> startUpdateCheck());
         ui(R.id.viewUpdateDetailsBtn).setOnClickListener(v -> {
@@ -171,26 +179,30 @@ public class AboutActivity extends AppCompatActivity {
             }
         });
 
-        ui(R.id.aboutRepoRow).setOnClickListener(v -> openUrl(UpdateChecker.REPO_URL));
-        ui(R.id.aboutReleasesRow).setOnClickListener(v -> openUrl(UpdateChecker.RELEASES_URL));
-        ui(R.id.aboutIssuesRow).setOnClickListener(v -> openUrl(UpdateChecker.ISSUES_URL));
-        ui(R.id.aboutDocsRow).setOnClickListener(v -> openUrl(UpdateChecker.docsUrlForLanguage(primaryLanguageTag())));
+        ui(R.id.aboutRepoRow).setOnClickListener(v -> openUrl(UpdateChecker.REPO_URL, "open_repo"));
+        ui(R.id.aboutReleasesRow).setOnClickListener(v -> openUrl(UpdateChecker.RELEASES_URL, "open_releases"));
+        ui(R.id.aboutIssuesRow).setOnClickListener(v -> openUrl(UpdateChecker.ISSUES_URL, "open_issues"));
+        ui(R.id.aboutDocsRow).setOnClickListener(
+                v -> openUrl(UpdateChecker.docsUrlForLanguage(primaryLanguageTag()), "open_docs"));
 
-        ui(R.id.aboutCopyEnvRow).setOnClickListener(v -> copyToClipboard(
-                getString(R.string.about_copy_env_title),
-                UpdateChecker.buildEnvironmentSummary(
-                        BuildConfig.VERSION_NAME,
-                        BuildConfig.VERSION_CODE,
-                        getPackageName(),
-                        Build.VERSION.RELEASE,
-                        Build.VERSION.SDK_INT,
-                        HyperOsVersion.readCurrent(),
-                        Build.MANUFACTURER,
-                        Build.MODEL,
-                        android.os.Process.is64Bit(),
-                        DirectGmsAccess.isReady(this),
-                        GmsFreezeGuard.formatEnvironmentSummary(this)),
-                R.string.about_env_copied));
+        ui(R.id.aboutCopyEnvRow).setOnClickListener(v -> {
+            boolean copied = copyToClipboard(
+                    getString(R.string.about_copy_env_title),
+                    UpdateChecker.buildEnvironmentSummary(
+                            BuildConfig.VERSION_NAME,
+                            BuildConfig.VERSION_CODE,
+                            getPackageName(),
+                            Build.VERSION.RELEASE,
+                            Build.VERSION.SDK_INT,
+                            HyperOsVersion.readCurrent(),
+                            Build.MANUFACTURER,
+                            Build.MODEL,
+                            android.os.Process.is64Bit(),
+                            DirectGmsAccess.isReady(this),
+                            GmsFreezeGuard.formatEnvironmentSummary(this)),
+                    R.string.about_env_copied);
+            AnalyticsRuntime.recordAboutAction(this, "copy_env", copied);
+        });
         ui(R.id.aboutShareRow).setOnClickListener(v -> shareApp());
         ui(R.id.aboutAppInfoRow).setOnClickListener(v -> {
             AnalyticsRuntime.recordSettingsShortcutClick(this, "own_app_info", "about", null, null);
@@ -200,9 +212,9 @@ public class AboutActivity extends AppCompatActivity {
         });
 
         ui(R.id.aboutLicenseRow).setOnClickListener(v ->
-                showAssetLicenseDialog(R.string.about_license_title, "licenses/FCMGuard-MIT.txt"));
+                showAssetLicenseDialog(R.string.about_license_title, "licenses/FCMGuard-MIT.txt", true));
         ui(R.id.aboutThirdPartyRow).setOnClickListener(v -> showThirdPartyNoticesPicker());
-        ui(R.id.aboutUpstreamRow).setOnClickListener(v -> openUrl(UpdateChecker.UPSTREAM_URL));
+        ui(R.id.aboutUpstreamRow).setOnClickListener(v -> openUrl(UpdateChecker.UPSTREAM_URL, "open_upstream"));
         ui(R.id.aboutPrivacyRow).setOnClickListener(v -> showPrivacyDialog());
 
         UpdateChecker.Result restored = restoreUpdateResult(state);
@@ -489,6 +501,10 @@ public class AboutActivity extends AppCompatActivity {
         updateFlow.showUpdateDialog(release, false);
     }
 
+    void showUpdateDialog(UpdateChecker.ReleaseInfo release, boolean autoPrompt) {
+        updateFlow.showUpdateDialog(release, autoPrompt);
+    }
+
     void startApkDownload(UpdateChecker.ReleaseInfo release) {
         updateFlow.startApkDownload(release);
     }
@@ -518,7 +534,7 @@ public class AboutActivity extends AppCompatActivity {
                 .setTitle(R.string.about_third_party_title)
                 .setItems(items, (d, which) -> {
                     if (which >= 0 && which < assetPaths.length) {
-                        showAssetLicenseDialog(itemTitles[which], assetPaths[which]);
+                        showAssetLicenseDialog(itemTitles[which], assetPaths[which], false);
                     }
                 })
                 .setNegativeButton(R.string.about_close_action, null)
@@ -528,13 +544,15 @@ public class AboutActivity extends AppCompatActivity {
         });
         activeLicensePickerDialog = dialog;
         dialog.show();
+        AnalyticsRuntime.recordAboutAction(this, "open_licenses", true);
     }
 
-    private void showAssetLicenseDialog(int titleResId, String assetPath) {
+    private void showAssetLicenseDialog(int titleResId, String assetPath, boolean recordAnalytics) {
         if (isFinishing() || isDestroyed()) return;
         dismissDialog(activeLicenseDialog);
         String contentText = readAssetText(assetPath);
-        if (contentText == null || contentText.isEmpty()) {
+        boolean loaded = contentText != null && !contentText.isEmpty();
+        if (!loaded) {
             contentText = getString(R.string.about_license_load_failed);
         }
         View content = UpdateFlowController.inflateScrollableDialogText(getLayoutInflater(), contentText);
@@ -548,6 +566,9 @@ public class AboutActivity extends AppCompatActivity {
         });
         activeLicenseDialog = dialog;
         dialog.show();
+        if (recordAnalytics) {
+            AnalyticsRuntime.recordAboutAction(this, "open_licenses", loaded);
+        }
     }
 
     private void showPrivacyDialog() {
@@ -565,6 +586,7 @@ public class AboutActivity extends AppCompatActivity {
         });
         activePrivacyDialog = dialog;
         dialog.show();
+        AnalyticsRuntime.recordAboutAction(this, "open_privacy", true);
     }
 
     private String readAssetText(String assetPath) {
@@ -627,12 +649,18 @@ public class AboutActivity extends AppCompatActivity {
         return primary == null ? "" : primary.toLanguageTag();
     }
 
-    private void copyToClipboard(String label, String text, int feedbackResId) {
-        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-        if (clipboard != null) {
+    private boolean copyToClipboard(String label, String text, int feedbackResId) {
+        try {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard == null) {
+                return false;
+            }
             clipboard.setPrimaryClip(ClipData.newPlainText(label, text));
-            showMessage(getString(feedbackResId));
+        } catch (RuntimeException ignored) {
+            return false;
         }
+        showMessage(getString(feedbackResId));
+        return true;
     }
 
     private void shareApp() {
@@ -643,13 +671,22 @@ public class AboutActivity extends AppCompatActivity {
         try {
             startActivity(Intent.createChooser(send, getString(R.string.about_share_title)));
             UpdateRuntime.notifyOutboundNavigation();
+            AnalyticsRuntime.recordAboutAction(this, "share_app", true);
         } catch (RuntimeException ignored) {
+            AnalyticsRuntime.recordAboutAction(this, "share_app", false);
             showMessage(getString(R.string.page_missing));
         }
     }
 
     private void openUrl(String url) {
+        openUrl(url, null);
+    }
+
+    private void openUrl(String url, String aboutAction) {
         if (!UpdateChecker.isSafeExternalHttpsUrl(url)) {
+            if (aboutAction != null) {
+                AnalyticsRuntime.recordAboutAction(this, aboutAction, false);
+            }
             showMessage(getString(R.string.page_missing));
             return;
         }
@@ -658,7 +695,13 @@ public class AboutActivity extends AppCompatActivity {
         try {
             startActivity(intent);
             UpdateRuntime.notifyOutboundNavigation();
+            if (aboutAction != null) {
+                AnalyticsRuntime.recordAboutAction(this, aboutAction, true);
+            }
         } catch (RuntimeException ignored) {
+            if (aboutAction != null) {
+                AnalyticsRuntime.recordAboutAction(this, aboutAction, false);
+            }
             showMessage(getString(R.string.page_missing));
         }
     }

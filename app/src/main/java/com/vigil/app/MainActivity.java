@@ -110,6 +110,9 @@ public class MainActivity extends AppCompatActivity {
     private String activeSheetPackage;
     private AppDiagnostics activeSheetRow;
     private boolean activeSheetFromScannedRows;
+    private boolean activeSheetInitiallyWatched;
+    private EnhancedStatus.Snapshot lastRenderedEnhancedStatus;
+    private boolean guidancePreDrawScheduled;
     private PushRuntime.AppPolicy rowsAppPolicy;
     private PushRuntime.AppPolicy activeSheetBaselineAppPolicy;
     private boolean shizukuInstalled;
@@ -264,6 +267,9 @@ public class MainActivity extends AppCompatActivity {
         updateConnectionRefresh();
         if (tabId == R.id.nav_apps) maybeRestoreListState();
         else if (tabId == R.id.nav_settings && resumed) refreshDiagnosticGrantState();
+        else if (onConnection && resumed) {
+            scheduleDisconnectGuidanceVisibilityCheck();
+        }
     }
 
     private void updateConnectionRefresh() {
@@ -345,6 +351,11 @@ public class MainActivity extends AppCompatActivity {
             public String analyticsSurface() {
                 return "main";
             }
+
+            @Override
+            public boolean isInternalRecreateInProgress() {
+                return awaitingRecreate;
+            }
         });
         updateFlow.onCreate(state);
         list = ui(R.id.scroll);
@@ -403,6 +414,13 @@ public class MainActivity extends AppCompatActivity {
             return insets;
         });
         ui(R.id.diagBtn).setOnClickListener(v -> openDiagnostics("connection_hero"));
+        NestedScrollView connectionScroll = ui(R.id.connectionScroll);
+        if (connectionScroll != null) {
+            connectionScroll.setOnScrollChangeListener(
+                    (NestedScrollView.OnScrollChangeListener) (v, scrollX, scrollY, oldScrollX, oldScrollY) ->
+                            maybeRecordDisconnectGuidanceView(lastRenderedEnhancedStatus != null
+                                    ? lastRenderedEnhancedStatus : EnhancedRuntime.snapshot(this)));
+        }
         ui(R.id.appsSummaryCard).setOnClickListener(v -> {
             if (DiagnosticPreferences.selected(this).isEmpty()) chooseApps();
             else selectTab(R.id.nav_apps, "watched_summary");
@@ -459,12 +477,34 @@ public class MainActivity extends AppCompatActivity {
             restoredListState = null;
             renderApps();
             resetAppsListScrollToTop();
+            AnalyticsRuntime.recordAppFilterAction(
+                    this,
+                    "apps_tab",
+                    "toggle_scope",
+                    showAll ? "all" : "watched",
+                    attentionOnly,
+                    null,
+                    null,
+                    null,
+                    null,
+                    appsLoaded ? AnalyticsConfig.bucketSearchResultCount(appAdapter.getItemCount()) : null);
         });
         ui(R.id.attentionFilterBtn).setOnClickListener(v -> {
             attentionOnly = !attentionOnly;
             restoredListState = null;
             renderApps();
             resetAppsListScrollToTop();
+            AnalyticsRuntime.recordAppFilterAction(
+                    this,
+                    "apps_tab",
+                    "toggle_attention_only",
+                    showAll ? "all" : "watched",
+                    attentionOnly,
+                    null,
+                    null,
+                    null,
+                    null,
+                    appsLoaded ? AnalyticsConfig.bucketSearchResultCount(appAdapter.getItemCount()) : null);
         });
         ui(R.id.addTileBtn).setOnClickListener(v -> addTile());
         ui(R.id.shizukuGrantBtn).setOnClickListener(v -> showShizukuGrant());
@@ -1946,6 +1986,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
     void renderEnhanced(EnhancedStatus.Snapshot status) {
+        lastRenderedEnhancedStatus = status;
         long nowElapsed = SystemClock.elapsedRealtime();
         EnhancedStatus.Result current = status.currentResult(nowElapsed);
         GmsConnectionState.Stability stability = status.currentStability(nowElapsed);
@@ -2015,6 +2056,9 @@ public class MainActivity extends AppCompatActivity {
             }
             setTopMarginDp(stabilityCard, sourceView.getVisibility() == View.VISIBLE ? 12 : 6);
             stabilityCard.setVisibility(View.VISIBLE);
+            if (guidanceKind != DisconnectGuidancePolicy.Kind.HIDDEN && guidanceRes != 0) {
+                scheduleDisconnectGuidanceVisibilityCheck();
+            }
         } else {
             stabilityTitle.setText("");
             dropsValue.setText("");
@@ -2770,11 +2814,13 @@ public class MainActivity extends AppCompatActivity {
         activeSheetPackage = targetRow.app.packageName;
         activeSheetRow = targetRow;
         activeSheetFromScannedRows = existingRow != null;
+        Set<String> initialSelected = DiagnosticPreferences.selected(this);
+        activeSheetInitiallyWatched = initialSelected.contains(targetRow.app.packageName);
         activeSheetBaselineAppPolicy = activeSheetFromScannedRows && rowsAppPolicy != null
                 ? rowsAppPolicy
                 : PushRuntime.policySnapshot.appPolicy();
 
-        bindAppSheetDetails(sheet, targetRow, DiagnosticPreferences.selected(this), PushRuntime.policySnapshot);
+        bindAppSheetDetails(sheet, targetRow, initialSelected, PushRuntime.policySnapshot);
 
         sheet.findViewById(R.id.detailOpenSettingsBtn).setOnClickListener(v -> {
             recordAppDetailShortcutClick("app_settings", targetRow);
@@ -2814,6 +2860,7 @@ public class MainActivity extends AppCompatActivity {
                 activeSheetPackage = null;
                 activeSheetRow = null;
                 activeSheetFromScannedRows = false;
+                activeSheetInitiallyWatched = false;
                 activeSheetBaselineAppPolicy = null;
             }
         });
@@ -2851,16 +2898,27 @@ public class MainActivity extends AppCompatActivity {
             final Boolean unackedForSignal = (ownAccess && hyperOs) ? fcmUnacked : null;
             watchBtn.setText(currentlyWatched ? R.string.unwatch_this_app : R.string.watch_this_app);
             watchBtn.setOnClickListener(v -> {
-                DiagnosticPreferences.setSelected(this, row.app.packageName, !currentlyWatched);
-                if (!currentlyWatched) {
-                    AnalyticsRuntime.recordWatchedAppAdded(
-                            this,
-                            row.app.packageName,
-                            row.app.declaresFcm,
-                            row,
-                            effectiveInSystemList,
-                            frozenForSignal,
-                            unackedForSignal);
+                DiagnosticPreferences.SelectionChange change =
+                        DiagnosticPreferences.setSelectedWithChange(this, row.app.packageName, !currentlyWatched);
+                if (change.changed()) {
+                    if (!currentlyWatched) {
+                        AnalyticsRuntime.recordWatchedAppAdded(
+                                this,
+                                row.app.packageName,
+                                row.app.declaresFcm,
+                                row,
+                                effectiveInSystemList,
+                                frozenForSignal,
+                                unackedForSignal);
+                    } else {
+                        AnalyticsRuntime.recordAppUnwatch(
+                                this,
+                                "app_detail",
+                                row.app.declaresFcm,
+                                row.needsAttention(),
+                                activeSheetInitiallyWatched,
+                                change.selected().size());
+                    }
                 }
                 renderApps();
             });
@@ -3644,6 +3702,59 @@ public class MainActivity extends AppCompatActivity {
                 current,
                 NetworkProbe.online(this),
                 rateLimited);
+    }
+
+    private void scheduleDisconnectGuidanceVisibilityCheck() {
+        if (!resumed || selectedTabId != R.id.nav_connection || guidancePreDrawScheduled) return;
+        View guidanceText = ui(R.id.stabilityGuidanceText);
+        if (guidanceText == null || guidanceText.getVisibility() != View.VISIBLE) return;
+        guidancePreDrawScheduled = true;
+        androidx.core.view.OneShotPreDrawListener.add(guidanceText, () -> {
+            guidancePreDrawScheduled = false;
+            if (!isDestroyed()) {
+                maybeRecordDisconnectGuidanceView(lastRenderedEnhancedStatus != null
+                        ? lastRenderedEnhancedStatus : EnhancedRuntime.snapshot(this));
+            }
+        });
+    }
+
+    private void maybeRecordDisconnectGuidanceView(EnhancedStatus.Snapshot status) {
+        if (!resumed || selectedTabId != R.id.nav_connection || status == null) return;
+        View stabilityCard = ui(R.id.stabilityCard);
+        View guidanceText = ui(R.id.stabilityGuidanceText);
+        if (stabilityCard == null || stabilityCard.getVisibility() != View.VISIBLE
+                || guidanceText == null || guidanceText.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        long nowElapsed = SystemClock.elapsedRealtime();
+        GmsConnectionState.Stability stability = status.currentStability(nowElapsed);
+        DisconnectGuidancePolicy.Kind guidanceKind = DisconnectGuidancePolicy.evaluate(stability);
+        if (guidanceKind == DisconnectGuidancePolicy.Kind.HIDDEN
+                || disconnectGuidanceRes(guidanceKind) == 0
+                || AnalyticsRuntime.hasRecordedDisconnectGuidanceInCurrentSession(guidanceKind)) {
+            return;
+        }
+        View connectionScroll = ui(R.id.connectionScroll);
+        if (!isViewVisibleInViewport(connectionScroll, guidanceText)) {
+            return;
+        }
+        AnalyticsRuntime.recordDisconnectGuidanceView(
+                this,
+                guidanceKind,
+                stability,
+                status.access == EnhancedStatus.Access.READY,
+                status.currentResult(nowElapsed));
+    }
+
+    private static boolean isViewVisibleInViewport(View viewport, View target) {
+        if (viewport == null || target == null || !target.isShown()) return false;
+        if (target.getWidth() <= 0 || target.getHeight() <= 0) return false;
+        android.graphics.Rect targetRect = new android.graphics.Rect();
+        android.graphics.Rect viewportRect = new android.graphics.Rect();
+        if (!target.getGlobalVisibleRect(targetRect) || !viewport.getGlobalVisibleRect(viewportRect)) {
+            return false;
+        }
+        return android.graphics.Rect.intersects(targetRect, viewportRect);
     }
 
     private void recordAppDetailShortcutClick(String target, AppDiagnostics row) {

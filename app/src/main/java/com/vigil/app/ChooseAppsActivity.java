@@ -2,6 +2,8 @@ package com.vigil.app;
 
 import android.content.Context;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcelable;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -30,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,7 +46,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class ChooseAppsActivity extends AppCompatActivity {
     private static final String STATE_FILTER_MODE = "picker_filter_mode";
     private static final String STATE_PINNED_SELECTED = "picker_pinned_selected";
+    private static final String STATE_INITIAL_SELECTED = "picker_initial_selected";
     private static final String STATE_LIST_STATE = "picker_list_state";
+    private static final long SEARCH_DEBOUNCE_MS = 800L;
+
+    static volatile Long searchDebounceOverrideMsForTest;
+
+    private final Handler searchHandler = new Handler(Looper.getMainLooper());
+    private final Runnable pendingSearchAnalyticsRunnable = this::flushPendingSearchAnalytics;
+    private String pendingSearchQuery = "";
+    private String lastRecordedNormalizedQuery = "";
+    private boolean suppressSearchAnalytics;
+    private int lastFilteredCount;
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "vigil-app-picker");
@@ -60,6 +74,7 @@ public class ChooseAppsActivity extends AppCompatActivity {
     private boolean refreshOnResume;
     private Set<String> workingSelected = new HashSet<>();
     private Set<String> pinnedSelected = new HashSet<>();
+    private Set<String> initialSelected = new HashSet<>();
     private AppPickerFilter.Mode filterMode = AppPickerFilter.Mode.ALL;
     private Parcelable restoredListState;
     private boolean syncingFilterChips;
@@ -113,26 +128,35 @@ public class ChooseAppsActivity extends AppCompatActivity {
             filterMode = parseMode(state.getString(STATE_FILTER_MODE));
             ArrayList<String> savedPinned = state.getStringArrayList(STATE_PINNED_SELECTED);
             pinnedSelected = savedPinned != null ? new HashSet<>(savedPinned) : new HashSet<>(workingSelected);
+            ArrayList<String> savedInitial = state.getStringArrayList(STATE_INITIAL_SELECTED);
+            initialSelected = savedInitial != null ? new HashSet<>(savedInitial) : new HashSet<>(workingSelected);
             restoredListState = BundleCompat.getParcelable(state, STATE_LIST_STATE, Parcelable.class);
         } else {
             pinnedSelected = new HashSet<>(workingSelected);
+            initialSelected = new HashSet<>(workingSelected);
         }
 
         recycler.setLayoutManager(new LinearLayoutManager(this));
         recycler.setSaveEnabled(false);
         recycler.setItemAnimator(null);
         adapter = new AppPickerAdapter(this, (packageName, checked) -> {
-            boolean wasSelected = workingSelected.contains(packageName);
-            workingSelected = DiagnosticPreferences.setSelected(this, packageName, checked);
-            if (checked && !wasSelected) {
-                boolean declaresFcm = false;
-                for (FcmAppScanner.AppEntry entry : catalog) {
-                    if (packageName.equals(entry.packageName)) {
-                        declaresFcm = entry.declaresFcm;
-                        break;
-                    }
+            flushPendingSearchAnalytics();
+            DiagnosticPreferences.SelectionChange change =
+                    DiagnosticPreferences.setSelectedWithChange(this, packageName, checked);
+            workingSelected = change.selected();
+            if (change.changed()) {
+                if (checked) {
+                    AnalyticsRuntime.recordWatchedAppAdded(
+                            this, packageName, findDeclaresFcm(packageName), null, null, null, null);
+                } else {
+                    AnalyticsRuntime.recordAppUnwatch(
+                            this,
+                            "app_picker",
+                            findDeclaresFcm(packageName),
+                            null,
+                            initialSelected.contains(packageName),
+                            workingSelected.size());
                 }
-                AnalyticsRuntime.recordWatchedAppAdded(this, packageName, declaresFcm, null, null, null, null);
             }
             renderPicker();
         });
@@ -141,14 +165,35 @@ public class ChooseAppsActivity extends AppCompatActivity {
             @Override
             public void onScrollStateChanged(RecyclerView view, int newState) {
                 if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    flushPendingSearchAnalytics();
                     hideKeyboard();
                 }
             }
         });
 
-        clearBtn.setOnClickListener(v -> searchInput.setText(""));
+        clearBtn.setOnClickListener(v -> {
+            boolean hadNonBlank = !normalizeSearchQuery(searchInput.getText()).isEmpty();
+            searchHandler.removeCallbacks(pendingSearchAnalyticsRunnable);
+            pendingSearchQuery = "";
+            lastRecordedNormalizedQuery = "";
+            searchInput.setText("");
+            if (hadNonBlank) {
+                AnalyticsRuntime.recordAppFilterAction(
+                        this,
+                        "app_picker",
+                        "picker_search_clear",
+                        null,
+                        null,
+                        pickerModeKey(filterMode),
+                        Boolean.FALSE,
+                        null,
+                        null,
+                        null);
+            }
+        });
         searchInput.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                flushPendingSearchAnalytics();
                 hideKeyboard();
                 return true;
             }
@@ -157,19 +202,44 @@ public class ChooseAppsActivity extends AppCompatActivity {
         searchInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable s) { renderPicker(); }
+            @Override public void afterTextChanged(Editable s) {
+                renderPicker();
+                if (!suppressSearchAnalytics) {
+                    scheduleOrCancelSearchAnalytics(s);
+                }
+            }
         });
 
         syncFilterChipSelection();
         filterGroup.setOnCheckedStateChangeListener((group, checkedIds) -> {
             if (syncingFilterChips) return;
             int id = checkedIds.isEmpty() ? R.id.filterAllChip : checkedIds.get(0);
-            filterMode = id == R.id.filterFcmChip ? AppPickerFilter.Mode.FCM_ONLY :
+            AppPickerFilter.Mode nextMode = id == R.id.filterFcmChip ? AppPickerFilter.Mode.FCM_ONLY :
                     id == R.id.filterSelectedChip ? AppPickerFilter.Mode.SELECTED_ONLY : AppPickerFilter.Mode.ALL;
+            boolean changed = nextMode != filterMode;
+            if (changed) {
+                flushPendingSearchAnalytics();
+            }
+            filterMode = nextMode;
             pinnedSelected = new HashSet<>(workingSelected);
             restoredListState = null;
             renderPicker();
             recycler.scrollToPosition(0);
+            if (changed) {
+                boolean hasQuery = !normalizeSearchQuery(searchInput.getText()).isEmpty();
+                AnalyticsRuntime.recordAppFilterAction(
+                        this,
+                        "app_picker",
+                        "picker_chip",
+                        null,
+                        null,
+                        pickerModeKey(filterMode),
+                        hasQuery,
+                        null,
+                        null,
+                        (catalogLoaded && !loadFailed)
+                                ? AnalyticsConfig.bucketSearchResultCount(lastFilteredCount) : null);
+            }
         });
 
         renderPicker();
@@ -200,6 +270,26 @@ public class ChooseAppsActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onRestoreInstanceState(Bundle savedInstanceState) {
+        suppressSearchAnalytics = true;
+        try {
+            super.onRestoreInstanceState(savedInstanceState);
+        } finally {
+            suppressSearchAnalytics = false;
+        }
+        searchHandler.removeCallbacks(pendingSearchAnalyticsRunnable);
+        pendingSearchQuery = "";
+        lastRecordedNormalizedQuery = searchInput != null
+                ? normalizeSearchQuery(searchInput.getText()) : "";
+    }
+
+    @Override
+    protected void onPause() {
+        flushPendingSearchAnalytics();
+        super.onPause();
+    }
+
+    @Override
     protected void onStop() {
         if (!usingTestCatalog) {
             refreshOnResume = true;
@@ -211,6 +301,7 @@ public class ChooseAppsActivity extends AppCompatActivity {
     protected void onSaveInstanceState(Bundle outState) {
         outState.putString(STATE_FILTER_MODE, filterMode.name());
         outState.putStringArrayList(STATE_PINNED_SELECTED, new ArrayList<>(pinnedSelected));
+        outState.putStringArrayList(STATE_INITIAL_SELECTED, new ArrayList<>(initialSelected));
         Parcelable listState = restoredListState != null
                 ? restoredListState
                 : (recycler != null && recycler.getLayoutManager() != null
@@ -224,6 +315,7 @@ public class ChooseAppsActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        searchHandler.removeCallbacks(pendingSearchAnalyticsRunnable);
         loadGeneration.incrementAndGet();
         if (activeLoad != null) {
             activeLoad.cancel(true);
@@ -250,6 +342,7 @@ public class ChooseAppsActivity extends AppCompatActivity {
         refreshOnResume = false;
         workingSelected = DiagnosticPreferences.selected(this);
         pinnedSelected = new HashSet<>(workingSelected);
+        initialSelected = new HashSet<>(workingSelected);
         renderPicker();
     }
 
@@ -285,6 +378,7 @@ public class ChooseAppsActivity extends AppCompatActivity {
                     workingSelected = DiagnosticPreferences.selected(this);
                     if (!removedSelected.isEmpty()) {
                         pinnedSelected.removeAll(removedSelected);
+                        initialSelected.removeAll(removedSelected);
                     }
                     if (!pinnedSelected.isEmpty()) {
                         Set<String> installedInCatalog = new HashSet<>(result.size());
@@ -319,6 +413,7 @@ public class ChooseAppsActivity extends AppCompatActivity {
         int chosenInCatalog = AppPickerFilter.countSelectedInCatalog(catalog, workingSelected);
         List<FcmAppScanner.AppEntry> filtered = AppPickerFilter.filter(
                 catalog, workingSelected, pinnedSelected, filterMode, query);
+        lastFilteredCount = filtered.size();
 
         allChip.setText(getString(R.string.filter_all, catalog.size()));
         fcmChip.setText(getString(R.string.filter_fcm, fcmCount));
@@ -426,6 +521,70 @@ public class ChooseAppsActivity extends AppCompatActivity {
         if (imm != null && searchInput != null) {
             imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
         }
+    }
+
+    private boolean findDeclaresFcm(String packageName) {
+        if (packageName == null) return false;
+        for (FcmAppScanner.AppEntry entry : catalog) {
+            if (packageName.equals(entry.packageName)) {
+                return entry.declaresFcm;
+            }
+        }
+        return false;
+    }
+
+    private void scheduleOrCancelSearchAnalytics(CharSequence rawQuery) {
+        searchHandler.removeCallbacks(pendingSearchAnalyticsRunnable);
+        String normalized = normalizeSearchQuery(rawQuery);
+        if (normalized.isEmpty()) {
+            pendingSearchQuery = "";
+            lastRecordedNormalizedQuery = "";
+            return;
+        }
+        if (normalized.equals(lastRecordedNormalizedQuery)) {
+            pendingSearchQuery = "";
+            return;
+        }
+        pendingSearchQuery = normalized;
+        Long override = searchDebounceOverrideMsForTest;
+        long delayMs = override != null ? Math.max(0L, override) : SEARCH_DEBOUNCE_MS;
+        searchHandler.postDelayed(pendingSearchAnalyticsRunnable, delayMs);
+    }
+
+    private void flushPendingSearchAnalytics() {
+        searchHandler.removeCallbacks(pendingSearchAnalyticsRunnable);
+        String query = pendingSearchQuery;
+        if (query.isEmpty() || query.equals(lastRecordedNormalizedQuery)) {
+            pendingSearchQuery = "";
+            return;
+        }
+        pendingSearchQuery = "";
+        lastRecordedNormalizedQuery = query;
+        int codePoints = query.codePointCount(0, query.length());
+        boolean hasDot = query.indexOf('.') >= 0;
+        String resultBucket = (catalogLoaded && !loadFailed)
+                ? AnalyticsConfig.bucketSearchResultCount(lastFilteredCount) : null;
+        AnalyticsRuntime.recordAppFilterAction(
+                this,
+                "app_picker",
+                "picker_search",
+                null,
+                null,
+                pickerModeKey(filterMode),
+                Boolean.TRUE,
+                AnalyticsConfig.bucketSearchQueryLength(codePoints),
+                hasDot,
+                resultBucket);
+    }
+
+    private static String normalizeSearchQuery(CharSequence raw) {
+        return raw == null ? "" : raw.toString().trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String pickerModeKey(AppPickerFilter.Mode mode) {
+        if (mode == AppPickerFilter.Mode.FCM_ONLY) return "fcm_only";
+        if (mode == AppPickerFilter.Mode.SELECTED_ONLY) return "watched_only";
+        return "all";
     }
 
     private static AppPickerFilter.Mode parseMode(String name) {

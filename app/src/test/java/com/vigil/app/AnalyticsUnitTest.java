@@ -73,7 +73,7 @@ public class AnalyticsUnitTest {
     }
 
     @Test
-    public void romLocaleAndPackageSanitizersStripDeviceIdentifiers() {
+    public void romLocaleAndPackageSanitizersNormalizeValues() {
         assertEquals("hyperos_2",
                 AnalyticsConfig.classifyRomFamily(new HyperOsVersion.Info("HyperOS", "2.0.105.0.VNACNXM")));
         assertEquals("hyperos_4",
@@ -98,6 +98,323 @@ public class AnalyticsUnitTest {
         assertNull(AnalyticsConfig.sanitizePackageName("notapackage"));
         assertNull(AnalyticsConfig.sanitizePackageName("com.bad/pkg"));
         assertNull(AnalyticsConfig.sanitizePackageName("com.bad pkg"));
+    }
+
+    @Test
+    public void deviceModelRomVersionAndRegionResolutionCoversAllXiaomiAndAospCases() {
+        // Device model sanitization, C0/C1 control-char collapsing, and surrogate-safe 64-char truncation.
+        assertEquals("24031PN0DC", AnalyticsConfig.sanitizeDeviceModel("  24031PN0DC\n "));
+        assertEquals("Pixel 8 Pro", AnalyticsConfig.sanitizeDeviceModel("Pixel\t8\r\n\u0085\u009B  Pro"));
+        assertEquals("unknown", AnalyticsConfig.sanitizeDeviceModel(null));
+        assertEquals("unknown", AnalyticsConfig.sanitizeDeviceModel("   "));
+        assertEquals("unknown", AnalyticsConfig.sanitizeDeviceModel("UNKNOWN"));
+        String longModel = "M".repeat(90);
+        assertEquals(AnalyticsConfig.MAX_DEVICE_MODEL_LENGTH,
+                AnalyticsConfig.sanitizeDeviceModel(longModel).length());
+        String surrogateBoundary = "A".repeat(AnalyticsConfig.MAX_DEVICE_MODEL_LENGTH - 1) + "\uD83D\uDE00";
+        String truncatedModel = AnalyticsConfig.sanitizeDeviceModel(surrogateBoundary);
+        assertEquals(AnalyticsConfig.MAX_DEVICE_MODEL_LENGTH - 1, truncatedModel.length());
+        assertFalse(Character.isHighSurrogate(truncatedModel.charAt(truncatedModel.length() - 1)));
+
+        // ROM version resolution priorities and eng.* redaction (including Build.DISPLAY fallbacks).
+        HyperOsVersion.Info hyper4 = new HyperOsVersion.Info("HyperOS", "4.0.5.0.XOCCNXM.D02");
+        assertEquals("4.0.5.0.XOCCNXM.D02",
+                AnalyticsConfig.resolveRomVersion(hyper4, "OS4.0.5.0.XOCCNXM.D02", "disp"));
+        HyperOsVersion.Info coarseHyper = new HyperOsVersion.Info("HyperOS", "2.0");
+        assertEquals("2.0.105.0.VNACNXM",
+                AnalyticsConfig.resolveRomVersion(coarseHyper, "OS2.0.105.0.VNACNXM", "disp"));
+        assertEquals("2.0",
+                AnalyticsConfig.resolveRomVersion(coarseHyper, "", "disp"));
+        assertEquals("AP3A.241005.015",
+                AnalyticsConfig.resolveRomVersion(null, "AP3A.241005.015", "fallback"));
+        assertEquals("BP2A.250605.031",
+                AnalyticsConfig.resolveRomVersion(null, "", "BP2A.250605.031"));
+        assertEquals("eng",
+                AnalyticsConfig.resolveRomVersion(null, "eng.alice.20261125.120000", "disp"));
+        assertEquals("eng",
+                AnalyticsConfig.resolveRomVersion(new HyperOsVersion.Info("HyperOS", "ENG.dev.2026"), "", ""));
+        assertEquals("eng",
+                AnalyticsConfig.resolveRomVersion(
+                        null, "unknown", "aosp-userdebug 16 BP2A eng.alice.20261125.120000 test-keys"));
+        assertEquals("eng",
+                AnalyticsConfig.resolveRomVersion(
+                        null, "unknown", "Build:eng.example.20261211.090000"));
+        assertEquals("eng",
+                AnalyticsConfig.resolveRomVersion(
+                        null, "unknown", "aosp\u00A0eng.example.20261211.090000"));
+        assertEquals("eng",
+                AnalyticsConfig.resolveRomVersion(
+                        null, "unknown", "16.eng.bob.2026"));
+        assertEquals("eng",
+                AnalyticsConfig.resolveRomVersion(
+                        new HyperOsVersion.Info("HyperOS", "unknown"),
+                        "",
+                        "hyperos-userdebug " + "x".repeat(70) + " eng.bob.20261211.090000 test-keys"));
+        assertEquals(AnalyticsConfig.MAX_ROM_VERSION_LENGTH,
+                AnalyticsConfig.resolveRomVersion(null, "1.2.3." + "A".repeat(80), "").length());
+
+        // 7-letter HyperOS/MIUI firmware region extraction (strict firmware sources only).
+        assertEquals("cn", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.105.0.VNACNXM"),
+                "2.0.105.0.VNACNXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("cn", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VOACNXM"),
+                "2.0.10.0.VOACNXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("cn", AnalyticsConfig.resolveRomRegion(
+                hyper4, "4.0.5.0.XOCCNXM.D02", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("cn", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.200.5.VNACNXM.BETA"),
+                "2.0.200.5.VNACNXM.BETA", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("mi", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.105.0.VNAMIXM"),
+                "2.0.105.0.VNAMIXM", null, null, "sg", "Xiaomi", "Xiaomi"));
+        assertEquals("eu", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.105.0.VNAEUXM"),
+                "2.0.105.0.VNAEUXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("eu", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VNAEUVF"),
+                "2.0.10.0.VNAEUVF", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("in", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VNAINXM"),
+                "2.0.10.0.VNAINXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("tw", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VNATWXM"),
+                "2.0.10.0.VNATWXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("ru", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VNARUXM"),
+                "2.0.10.0.VNARUXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("id", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VNAIDXM"),
+                "2.0.10.0.VNAIDXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("tr", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VNATRXM"),
+                "2.0.10.0.VNATRXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("jp", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VNAJPXM"),
+                "2.0.10.0.VNAJPXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("jp", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VNAJPKS"),
+                "2.0.10.0.VNAJPKS", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("kr", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.10.0.VNAKRXM"),
+                "2.0.10.0.VNAKRXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("mi", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "V816.0.5.0.UMNMIXM"),
+                "V816.0.5.0.UMNMIXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("cn", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("MIUI", "V14.0.8.0.TMCCNXM"),
+                "V14.0.8.0.TMCCNXM", null, null, null, "Xiaomi", "Redmi"));
+
+        // DEV and unprefixed BETA builds fall back to ro.miui.build.region / "dev".
+        HyperOsVersion.Info devBuild = new HyperOsVersion.Info("HyperOS", "1.0.23.11.19.DEV");
+        assertEquals("cn", AnalyticsConfig.resolveRomRegion(
+                devBuild, "1.0.23.11.19.DEV", null, null, "cn", "Xiaomi", "Xiaomi"));
+        assertEquals("eu", AnalyticsConfig.resolveRomRegion(
+                devBuild, "1.0.23.11.19.DEV", null, null, "eea", "Xiaomi", "Xiaomi"));
+        assertEquals("mi", AnalyticsConfig.resolveRomRegion(
+                devBuild, "1.0.23.11.19.DEV", null, null, "global", "Xiaomi", "Xiaomi"));
+        assertEquals("dev", AnalyticsConfig.resolveRomRegion(
+                devBuild, "1.0.23.11.19.DEV", null, null, null, "Xiaomi", "Xiaomi"));
+
+        HyperOsVersion.Info unprefixedBeta = HyperOsVersion.resolve(
+                null, null, null, null, "1.0.23.11.19.BETA", "Xiaomi", "Xiaomi");
+        assertNotNull("Unprefixed Xiaomi BETA incremental must resolve as HyperOS", unprefixedBeta);
+        assertEquals("HyperOS", unprefixedBeta.label);
+        assertEquals("dev", AnalyticsConfig.resolveRomRegion(
+                unprefixedBeta, unprefixedBeta.version, null, "1.0.23.11.19.BETA", null, "Xiaomi", "Xiaomi"));
+
+        // English 7-letter words must never be misclassified as Xiaomi region codes.
+        assertEquals("unknown", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "1.0.0.RELEASE"),
+                "1.0.0.RELEASE", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("unknown", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "1.0.0.UNKNOWN"),
+                "1.0.0.UNKNOWN", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("unknown", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "1.0.0.NIGHTLY"),
+                "1.0.0.NIGHTLY", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("cn", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.0.ROAMING"),
+                "2.0.0.ROAMING", null, null, "cn", "Xiaomi", "Xiaomi"));
+        assertEquals("eu", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.0.TESTROM"),
+                "2.0.0.TESTROM", null, null, "eea", "Xiaomi", "Xiaomi"));
+        assertEquals("unknown", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.OS0.V0.VNACNXM"),
+                "2.OS0.V0.VNACNXM", null, null, null, "Xiaomi", "Xiaomi"));
+        assertEquals("unknown", AnalyticsConfig.resolveRomRegion(
+                new HyperOsVersion.Info("HyperOS", "2.0.0.VNAZZXM"),
+                "2.0.0.VNAZZXM", null, null, null, "Xiaomi", "Xiaomi"));
+
+        // Non-Xiaomi / AOSP devices return "na".
+        assertEquals("na", AnalyticsConfig.resolveRomRegion(
+                null, "AP3A.241005.015", null, "AP3A.241005.015", "cn", "Google", "google"));
+        assertEquals("na", AnalyticsConfig.resolveRomRegion(
+                null, "S928BXXU1AXB5", null, "S928BXXU1AXB5", null, "samsung", "samsung"));
+    }
+
+    @Test
+    public void searchAndDisconnectGuidanceBucketersNeverLeakRawText() {
+        assertEquals("0", AnalyticsConfig.bucketSearchQueryLength(0));
+        assertEquals("1", AnalyticsConfig.bucketSearchQueryLength(1));
+        assertEquals("2_3", AnalyticsConfig.bucketSearchQueryLength(2));
+        assertEquals("2_3", AnalyticsConfig.bucketSearchQueryLength(3));
+        assertEquals("4_8", AnalyticsConfig.bucketSearchQueryLength(4));
+        assertEquals("4_8", AnalyticsConfig.bucketSearchQueryLength(8));
+        assertEquals("9_plus", AnalyticsConfig.bucketSearchQueryLength(9));
+
+        assertEquals("0", AnalyticsConfig.bucketSearchResultCount(-1));
+        assertEquals("0", AnalyticsConfig.bucketSearchResultCount(0));
+        assertEquals("1_5", AnalyticsConfig.bucketSearchResultCount(1));
+        assertEquals("1_5", AnalyticsConfig.bucketSearchResultCount(5));
+        assertEquals("6_20", AnalyticsConfig.bucketSearchResultCount(6));
+        assertEquals("6_20", AnalyticsConfig.bucketSearchResultCount(20));
+        assertEquals("21_plus", AnalyticsConfig.bucketSearchResultCount(21));
+
+        assertEquals("hidden", AnalyticsConfig.classifyDisconnectGuidance(null));
+        assertEquals("hidden", AnalyticsConfig.classifyDisconnectGuidance(DisconnectGuidancePolicy.Kind.HIDDEN));
+        assertEquals("heartbeat_timeout",
+                AnalyticsConfig.classifyDisconnectGuidance(DisconnectGuidancePolicy.Kind.HEARTBEAT_TIMEOUT));
+        assertEquals("unknown_error",
+                AnalyticsConfig.classifyDisconnectGuidance(DisconnectGuidancePolicy.Kind.UNKNOWN_ERROR));
+    }
+
+    @Test
+    public void unlinkedSerializerStructurallyStripsAndRejectsDeviceModelRomVersionAndRegion() {
+        Map<String, Object> tainted = new LinkedHashMap<>();
+        tainted.put("package_name", "org.telegram.messenger");
+        tainted.put("rom_family", "hyperos_2");
+        tainted.put("device_model", "24031PN0DC");
+        tainted.put("rom_version", "2.0.105.0.VNACNXM");
+        tainted.put("rom_region", "cn");
+        tainted.put("android_api", 35);
+        tainted.put("locale", "zh-CN");
+        tainted.put("theme_mode", "dark");
+        tainted.put("app_version_code", 18);
+        tainted.put("channel", "stable");
+        tainted.put("$lib_version", "1.4.2");
+        tainted.put("install_id", "should-never-appear");
+        tainted.put("$device_model", "alias-model");
+        tainted.put("distinct_id", "alias-distinct-id");
+
+        Map<String, Object> sanitized = AnalyticsJson.sanitizeProperties(tainted, true);
+        assertEquals("org.telegram.messenger", sanitized.get("package_name"));
+        assertEquals("hyperos_2", sanitized.get("rom_family"));
+        for (String forbidden : AnalyticsJson.UNLINKED_FORBIDDEN_KEYS) {
+            assertFalse("Unlinked sanitizer must strip " + forbidden, sanitized.containsKey(forbidden));
+        }
+        assertFalse("Unlinked allowlist must strip aliases like $device_model",
+                sanitized.containsKey("$device_model"));
+        assertFalse("Unlinked allowlist must strip aliases like distinct_id",
+                sanitized.containsKey("distinct_id"));
+
+        // Regular sanitizer must enforce strict allowlist, blocking package aliases (appId, $bundle_id, etc.).
+        Map<String, Object> regularAlias = new LinkedHashMap<>();
+        regularAlias.put("app_id", "org.telegram.messenger");
+        regularAlias.put("appId", "org.telegram.messenger");
+        regularAlias.put("$bundle_id", "org.telegram.messenger");
+        regularAlias.put("application_id", "org.telegram.messenger");
+        regularAlias.put("bundle_id", "org.telegram.messenger");
+        regularAlias.put("pkg_name", "org.telegram.messenger");
+        regularAlias.put("tab", "apps");
+        Map<String, Object> regularClean = AnalyticsJson.sanitizeProperties(regularAlias, false);
+        assertEquals("apps", regularClean.get("tab"));
+        assertFalse(regularClean.containsKey("app_id"));
+        assertFalse(regularClean.containsKey("appId"));
+        assertFalse(regularClean.containsKey("$bundle_id"));
+        assertFalse(regularClean.containsKey("application_id"));
+        assertFalse(regularClean.containsKey("bundle_id"));
+        assertFalse(regularClean.containsKey("pkg_name"));
+
+        // Direct construction bypassing sanitizeProperties with appId / $bundle_id must also be rejected.
+        Map<String, Object> bypassedRegular = new LinkedHashMap<>(regularClean);
+        bypassedRegular.put("appId", "org.telegram.messenger");
+        assertTrue(AnalyticsJson.encodeBatchPayload("phc_key_1234", Collections.singletonList(
+                new AnalyticsJson.EventRecord(
+                        "tab_view", "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222",
+                        "2026-12-11T12:34:56Z", bypassedRegular, false, 1L, 0)))
+                .endsWith("\"batch\":[]}"));
+        Map<String, Object> bypassedBundle = new LinkedHashMap<>(regularClean);
+        bypassedBundle.put("$bundle_id", "org.telegram.messenger");
+        assertTrue(AnalyticsJson.encodeBatchPayload("phc_key_1234", Collections.singletonList(
+                new AnalyticsJson.EventRecord(
+                        "tab_view", "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222",
+                        "2026-12-11T12:34:56Z", bypassedBundle, false, 1L, 0)))
+                .endsWith("\"batch\":[]}"));
+
+        // Even if someone bypasses sanitizeProperties and forces alias keys, non-UUIDv4 distinct_id,
+        // arbitrary rom_family, invalid UTC day timestamps, or control-char keys into an EventRecord,
+        // encodeBatchPayload must refuse to serialize those records.
+        Map<String, Object> unlinkedAliasBypass = new LinkedHashMap<>(sanitized);
+        unlinkedAliasBypass.put("$device_model", "24031PN0DC");
+        AnalyticsJson.EventRecord aliasRecord = new AnalyticsJson.EventRecord(
+                AnalyticsJson.EVENT_WATCHED_APP_SIGNAL,
+                "11111111-1111-4111-8111-111111111111",
+                "22222222-2222-4222-8222-222222222222",
+                "2026-12-11T00:00:00Z",
+                unlinkedAliasBypass,
+                true,
+                1L,
+                0);
+        assertTrue(AnalyticsJson.encodeBatchPayload("phc_key_1234", Collections.singletonList(aliasRecord))
+                .endsWith("\"batch\":[]}"));
+
+        AnalyticsJson.EventRecord nonUuidUnlinked = new AnalyticsJson.EventRecord(
+                AnalyticsJson.EVENT_WATCHED_APP_SIGNAL,
+                "not-a-uuidv4",
+                "22222222-2222-4222-8222-222222222222",
+                "2026-12-11T00:00:00Z",
+                sanitized,
+                true,
+                1L,
+                0);
+        assertTrue(AnalyticsJson.encodeBatchPayload("phc_key_1234", Collections.singletonList(nonUuidUnlinked))
+                .endsWith("\"batch\":[]}"));
+
+        Map<String, Object> badRomFamilyProps = new LinkedHashMap<>(sanitized);
+        badRomFamilyProps.put("rom_family", "2.0.105.0.VNACNXM");
+        assertFalse("Arbitrary rom_family must be stripped from unlinked signals",
+                AnalyticsJson.sanitizeProperties(badRomFamilyProps, true).containsKey("rom_family"));
+        AnalyticsJson.EventRecord badRomFamilyRecord = new AnalyticsJson.EventRecord(
+                AnalyticsJson.EVENT_WATCHED_APP_SIGNAL,
+                "11111111-1111-4111-8111-111111111111",
+                "22222222-2222-4222-8222-222222222222",
+                "2026-12-11T00:00:00Z",
+                badRomFamilyProps,
+                true,
+                1L,
+                0);
+        assertTrue(AnalyticsJson.encodeBatchPayload("phc_key_1234", Collections.singletonList(badRomFamilyRecord))
+                .endsWith("\"batch\":[]}"));
+
+        for (String badTs : new String[]{"2026-12-11T12:34:56Z", "2026-99-99T00:00:00Z", "fooT00:00:00Z"}) {
+            AnalyticsJson.EventRecord badTimestampRecord = new AnalyticsJson.EventRecord(
+                    AnalyticsJson.EVENT_WATCHED_APP_SIGNAL,
+                    "11111111-1111-4111-8111-111111111111",
+                    "22222222-2222-4222-8222-222222222222",
+                    badTs,
+                    sanitized,
+                    true,
+                    1L,
+                    0);
+            assertTrue("Invalid UTC day timestamp must be rejected: " + badTs,
+                    AnalyticsJson.encodeBatchPayload("phc_key_1234", Collections.singletonList(badTimestampRecord))
+                            .endsWith("\"batch\":[]}"));
+        }
+
+        Map<String, Object> badKeyProps = new LinkedHashMap<>(regularClean);
+        badKeyProps.put("bad\nkey", "v");
+        AnalyticsJson.EventRecord badKeyRecord = new AnalyticsJson.EventRecord(
+                "tab_view",
+                "11111111-1111-4111-8111-111111111111",
+                "22222222-2222-4222-8222-222222222222",
+                "2026-12-11T12:34:56Z",
+                badKeyProps,
+                false,
+                1L,
+                0);
+        assertTrue(AnalyticsJson.encodeBatchPayload("phc_key_1234", Collections.singletonList(badKeyRecord))
+                .endsWith("\"batch\":[]}"));
     }
 
     @Test
@@ -152,7 +469,7 @@ public class AnalyticsUnitTest {
         raw.put("long_dump", "x".repeat(AnalyticsJson.MAX_STRING_VALUE_LENGTH + 1));
         raw.put("control_chars", "bad\nvalue");
         raw.put("tab", "connection");
-        raw.put("quoted", "a\"b\\c");
+        raw.put("device_model", "a\"b\\c");
 
         Map<String, Object> regular = AnalyticsJson.sanitizeProperties(raw, false);
         assertEquals(Boolean.FALSE, regular.get("$process_person_profile"));
@@ -168,9 +485,9 @@ public class AnalyticsUnitTest {
         assertEquals("0.0.0.0", unlinked.get("$ip"));
 
         AnalyticsJson.EventRecord regRec = new AnalyticsJson.EventRecord(
-                "tab_view", "uuid-1", "evt-uuid-1", "2026-01-01T00:00:00Z", regular, false, 1L, 0);
+                "tab_view", "11111111-1111-4111-8111-111111111111", "evt-uuid-1", "2026-01-01T00:00:00Z", regular, false, 1L, 0);
         AnalyticsJson.EventRecord unlinkedRec = new AnalyticsJson.EventRecord(
-                "watched_app_signal", "uuid-2", "evt-uuid-2", "2026-01-01T00:00:00Z", unlinked, true, 1L, 0);
+                "watched_app_signal", "22222222-2222-4222-8222-222222222222", "evt-uuid-2", "2026-01-01T00:00:00Z", unlinked, true, 1L, 0);
 
         // Serializer must refuse to mix unlinked signals into a multi-event batch.
         String mixedBatch = AnalyticsJson.encodeBatchPayload("phc_key_1234", Arrays.asList(regRec, unlinkedRec));

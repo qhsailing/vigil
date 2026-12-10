@@ -16,9 +16,10 @@ import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Dependency-free HTTP POST transport for PostHog /batch/ payloads.
- * Explicitly overrides Android's default Dalvik User-Agent so device models and build IDs
- * are never leaked on the wire, disables redirects, supports pre-registration, socket-level,
- * and in-flight cancellation on backgrounding, and bounds connect/read timeouts at 4.5s each.
+ * Explicitly overrides Android's default Dalvik User-Agent so HTTP headers never expose device
+ * models or build IDs on the wire (preserving cross-queue isolation for unlinked signals), disables
+ * redirects, supports pre-registration, socket-level, and in-flight cancellation on backgrounding,
+ * and bounds connect/read timeouts at 4.5s each.
  */
 final class AnalyticsTransport {
     static final int CONNECT_TIMEOUT_MS = 4_500;

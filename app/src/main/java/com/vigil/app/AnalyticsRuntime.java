@@ -12,6 +12,7 @@ import android.os.SystemClock;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -26,18 +27,22 @@ import java.util.concurrent.TimeUnit;
  * Process-scoped, strictly foreground-only, zero-background anonymous analytics dispatcher.
  *
  * Maintains two physically separated in-memory queues:
- * - REGULAR_QUEUE: coarse product & diagnostic counts tied only to the sandbox random UUIDv4
- *   (structurally prohibited from carrying app package names), sent in one foreground /batch/ POST.
+ * - REGULAR_QUEUE: product, diagnostic, and interaction events tied only to the sandbox random
+ *   UUIDv4 (with device model, ROM build/region, and structural prohibition on app package names),
+ *   sent in one foreground /batch/ POST.
  * - UNLINKED_QUEUE: single-app compatibility signals (`watched_app_signal`), each assigned a
  *   fresh one-time random UUIDv4 and UTC day-level timestamp, stripped of cross-fingerprinting
- *   fields (`install_id`, `android_api`, `locale`, `theme_mode`, `app_version_code`, `channel`,
- *   `$lib_version`), and dispatched in isolated single-event foreground POSTs with bidirectional
- *   5–12s randomized stagger relative to regular batches and adjacent single-app requests.
+ *   fields (`install_id`, `device_model`, `rom_version`, `rom_region`, `android_api`, `locale`,
+ *   `theme_mode`, `app_version_code`, `channel`, `$lib_version`), and dispatched in isolated
+ *   single-event foreground POSTs with bidirectional 5–12s randomized stagger relative to regular
+ *   batches and adjacent single-app requests.
  *
  * Never runs background services, jobs, wake locks, or post-background network flushes.
  */
 final class AnalyticsRuntime {
-    static final int MAX_REGULAR_QUEUE_SIZE = 20;
+    record DeviceProfile(String romFamily, String deviceModel, String romVersion, String romRegion) { }
+
+    static final int MAX_REGULAR_QUEUE_SIZE = 32;
     static final int MAX_UNLINKED_QUEUE_SIZE = 20;
     static final int MAX_DAILY_WATCHED_SAMPLE = 8;
     static final int MAX_SEND_ATTEMPTS = 2;
@@ -80,8 +85,10 @@ final class AnalyticsRuntime {
     private static long lastSnapshotSessionId = -1L;
     private static long lastTabSessionId = -1L;
     private static String lastTabId;
+    private static long lastGuidanceSessionId = -1L;
+    private static final Set<String> SEEN_GUIDANCE_KINDS_IN_SESSION = new HashSet<>();
     private static long lastShizukuGrantElapsedMs = -1L;
-    private static String cachedRomFamily;
+    private static DeviceProfile cachedDeviceProfile;
 
     // Test hooks; always null in production.
     static volatile Boolean configuredOverrideForTest;
@@ -91,8 +98,10 @@ final class AnalyticsRuntime {
     static volatile Boolean onlineOverrideForTest;
     static volatile Boolean foregroundOverrideForTest;
     static volatile Long elapsedRealtimeOverrideMsForTest;
+    static volatile DeviceProfile deviceProfileOverrideForTest;
 
     private static final Runnable FLUSH_RUNNABLE = AnalyticsRuntime::triggerFlushIfEligible;
+    private static final Runnable RESCHEDULE_FLUSH_RUNNABLE = AnalyticsRuntime::rescheduleFlushOnMain;
 
     private AnalyticsRuntime() { }
 
@@ -154,15 +163,36 @@ final class AnalyticsRuntime {
         }
     }
 
-    static String resolveRomFamily() {
+    static DeviceProfile resolveDeviceProfile() {
+        DeviceProfile override = deviceProfileOverrideForTest;
+        if (override != null) return override;
         synchronized (LOCK) {
-            if (cachedRomFamily != null) return cachedRomFamily;
+            if (cachedDeviceProfile != null) return cachedDeviceProfile;
         }
-        String resolved = AnalyticsConfig.classifyRomFamily(HyperOsVersion.readCurrent());
+        HyperOsVersion.Info info = HyperOsVersion.readCurrent();
+        String romFamily = AnalyticsConfig.classifyRomFamily(info);
+        String deviceModel = AnalyticsConfig.sanitizeDeviceModel(Build.MODEL);
+        String romVersion = AnalyticsConfig.resolveRomVersion(
+                info, Build.VERSION.INCREMENTAL, Build.DISPLAY);
+        String miOsIncremental = HyperOsVersion.readSystemProperty(HyperOsVersion.PROP_MI_OS_INCREMENTAL);
+        String miuiBuildRegion = HyperOsVersion.readSystemProperty(HyperOsVersion.PROP_MIUI_BUILD_REGION);
+        String romRegion = AnalyticsConfig.resolveRomRegion(
+                info,
+                romVersion,
+                miOsIncremental,
+                Build.VERSION.INCREMENTAL,
+                miuiBuildRegion,
+                Build.MANUFACTURER,
+                Build.BRAND);
+        DeviceProfile resolved = new DeviceProfile(romFamily, deviceModel, romVersion, romRegion);
         synchronized (LOCK) {
-            cachedRomFamily = resolved;
+            cachedDeviceProfile = resolved;
         }
         return resolved;
+    }
+
+    static String resolveRomFamily() {
+        return resolveDeviceProfile().romFamily();
     }
 
     static String resolveChannel() {
@@ -170,7 +200,7 @@ final class AnalyticsRuntime {
                 BuildConfig.ANALYTICS_CHANNEL, BuildConfig.VERSION_NAME, BuildConfig.DEBUG);
     }
 
-    // --- 13 typed event recorders ---
+    // --- 18 typed event recorders (17 regular + 1 unlinked single-app signal) ---
 
     static void recordAppOpen(
             Context context,
@@ -352,6 +382,8 @@ final class AnalyticsRuntime {
         props.put("max_delay_24h_bucket", AnalyticsConfig.bucketLatencySec24h(stability.maxLatencySec24h()));
         props.put("dominant_disconnect_reason",
                 AnalyticsConfig.classifyDisconnectReason(stability.totalDrops24h(), stability.dominantError24h()));
+        props.put("disconnect_guidance",
+                AnalyticsConfig.classifyDisconnectGuidance(DisconnectGuidancePolicy.evaluate(stability)));
         props.put("freezes_24h_bucket",
                 AnalyticsConfig.bucketCount24h(freezer != null ? freezer.freezeCount() : null));
         props.put("freeze_net_suspended",
@@ -497,6 +529,153 @@ final class AnalyticsRuntime {
         enqueueRegular(context, "update_install_start", props);
     }
 
+    static void recordUpdateInstallResult(
+            Context context,
+            String stage,
+            String outcome,
+            String rawTargetVersion,
+            boolean fromFallback,
+            String surface,
+            boolean autoPrompt,
+            boolean isRetry,
+            boolean permissionPrompted) {
+        if (!canRecord(context)) return;
+        String safeStage = safeEnum(stage, "download");
+        String safeOutcome = safeEnum(outcome, "download_failed");
+        Map<String, Object> props = baseRegularProps();
+        props.put("stage", safeStage);
+        props.put("outcome", safeOutcome);
+        String cleanTag = AnalyticsConfig.sanitizeVersionTag(rawTargetVersion);
+        if (cleanTag != null) {
+            props.put("target_version", cleanTag);
+        }
+        props.put("from_fallback", fromFallback);
+        props.put("surface", safeEnum(surface, "main"));
+        props.put("auto_prompt", autoPrompt);
+        props.put("is_retry", isRetry);
+        props.put("permission_prompted", permissionPrompted);
+        boolean urgent = "installer".equals(safeStage) && "installer_handoff".equals(safeOutcome);
+        enqueueRegular(context, "update_install_result", props, urgent);
+    }
+
+    static boolean hasRecordedDisconnectGuidanceInCurrentSession(DisconnectGuidancePolicy.Kind guidanceKind) {
+        if (guidanceKind == null || guidanceKind == DisconnectGuidancePolicy.Kind.HIDDEN) {
+            return true;
+        }
+        String kindKey = AnalyticsConfig.classifyDisconnectGuidance(guidanceKind);
+        long sessionId = UpdateRuntime.currentSessionId();
+        synchronized (LOCK) {
+            return sessionId == lastGuidanceSessionId && SEEN_GUIDANCE_KINDS_IN_SESSION.contains(kindKey);
+        }
+    }
+
+    static void recordDisconnectGuidanceView(
+            Context context,
+            DisconnectGuidancePolicy.Kind guidanceKind,
+            GmsConnectionState.Stability stability,
+            boolean grantReady,
+            EnhancedStatus.Result currentResult) {
+        if (!canRecord(context) || guidanceKind == null
+                || guidanceKind == DisconnectGuidancePolicy.Kind.HIDDEN) {
+            return;
+        }
+        String kindKey = AnalyticsConfig.classifyDisconnectGuidance(guidanceKind);
+        long sessionId = UpdateRuntime.currentSessionId();
+        synchronized (LOCK) {
+            if (sessionId != lastGuidanceSessionId) {
+                lastGuidanceSessionId = sessionId;
+                SEEN_GUIDANCE_KINDS_IN_SESSION.clear();
+            }
+            if (!SEEN_GUIDANCE_KINDS_IN_SESSION.add(kindKey)) {
+                return;
+            }
+        }
+        String fcmStatus;
+        if (!grantReady) {
+            fcmStatus = "unknown";
+        } else if (currentResult == EnhancedStatus.Result.CONNECTED) {
+            fcmStatus = "connected";
+        } else if (currentResult == EnhancedStatus.Result.DISCONNECTED) {
+            fcmStatus = "disconnected";
+        } else {
+            fcmStatus = "unknown";
+        }
+        Map<String, Object> props = baseRegularProps();
+        props.put("guidance_kind", kindKey);
+        props.put("drops_24h_bucket",
+                AnalyticsConfig.bucketCount24h(stability != null ? stability.totalDrops24h() : null));
+        props.put("max_delay_24h_bucket",
+                AnalyticsConfig.bucketLatencySec24h(stability != null ? stability.maxLatencySec24h() : null));
+        props.put("fcm_status", fcmStatus);
+        enqueueRegular(context, "disconnect_guidance_view", props);
+    }
+
+    static void recordAppFilterAction(
+            Context context,
+            String surface,
+            String action,
+            String scope,
+            Boolean attentionOnly,
+            String pickerMode,
+            Boolean hasQuery,
+            String queryLenBucket,
+            Boolean queryHasDot,
+            String resultBucket) {
+        if (!canRecord(context)) return;
+        Map<String, Object> props = baseRegularProps();
+        props.put("surface", safeEnum(surface, "apps_tab"));
+        props.put("action", safeEnum(action, "toggle_attention_only"));
+        if (scope != null) {
+            props.put("scope", safeEnum(scope, "watched"));
+        }
+        if (attentionOnly != null) {
+            props.put("attention_only", attentionOnly);
+        }
+        if (pickerMode != null) {
+            props.put("picker_mode", safeEnum(pickerMode, "all"));
+        }
+        if (hasQuery != null) {
+            props.put("has_query", hasQuery);
+        }
+        if (queryLenBucket != null) {
+            props.put("query_len_bucket", safeEnum(queryLenBucket, "1"));
+        }
+        if (queryHasDot != null) {
+            props.put("query_has_dot", queryHasDot);
+        }
+        if (resultBucket != null) {
+            props.put("result_bucket", safeEnum(resultBucket, "0"));
+        }
+        enqueueRegular(context, "app_filter_action", props);
+    }
+
+    static void recordAppUnwatch(
+            Context context,
+            String surface,
+            boolean declaresFcm,
+            Boolean needsAttention,
+            boolean wasPreexistingWatch,
+            int remainingWatchedCount) {
+        if (!canRecord(context)) return;
+        Map<String, Object> props = baseRegularProps();
+        props.put("surface", safeEnum(surface, "app_detail"));
+        props.put("declares_fcm", declaresFcm);
+        if (needsAttention != null) {
+            props.put("needs_attention", needsAttention);
+        }
+        props.put("was_preexisting_watch", wasPreexistingWatch);
+        props.put("remaining_watched_bucket", AnalyticsConfig.bucketWatchedCount(remainingWatchedCount));
+        enqueueRegular(context, "app_unwatch", props);
+    }
+
+    static void recordAboutAction(Context context, String action, boolean succeeded) {
+        if (!canRecord(context)) return;
+        Map<String, Object> props = baseRegularProps();
+        props.put("action", safeEnum(action, "copy_env"));
+        props.put("succeeded", succeeded);
+        enqueueRegular(context, "about_action", props);
+    }
+
     /**
      * Records a single unlinked watched-app compatibility signal when the user watches an app.
      * Uses a one-time random distinct_id, UTC day-level timestamp, and an isolated staggered POST.
@@ -617,19 +796,27 @@ final class AnalyticsRuntime {
     }
 
     private static Map<String, Object> baseRegularProps() {
+        DeviceProfile profile = resolveDeviceProfile();
         Map<String, Object> props = new LinkedHashMap<>();
         props.put("$lib", "vigil-android");
         props.put("$lib_version", BuildConfig.VERSION_NAME);
         props.put("app_version_code", BuildConfig.VERSION_CODE);
         props.put("channel", resolveChannel());
         props.put("android_api", Build.VERSION.SDK_INT);
-        props.put("rom_family", resolveRomFamily());
+        props.put("rom_family", profile.romFamily());
+        props.put("device_model", profile.deviceModel());
+        props.put("rom_version", profile.romVersion());
+        props.put("rom_region", profile.romRegion());
         return props;
     }
 
     private static void enqueueRegular(Context context, String eventName, Map<String, Object> rawProps) {
+        enqueueRegular(context, eventName, rawProps, false);
+    }
+
+    private static void enqueueRegular(
+            Context context, String eventName, Map<String, Object> rawProps, boolean urgent) {
         Context app = context.getApplicationContext();
-        Map<String, Object> sanitized = AnalyticsJson.sanitizeProperties(rawProps, false);
         long nowEpochMs = System.currentTimeMillis();
         long nowElapsed = nowElapsedMs();
         boolean shouldSchedule;
@@ -638,15 +825,8 @@ final class AnalyticsRuntime {
             String distinctId = AnalyticsPreferences.getOrCreateDistinctId(app);
             if (distinctId == null) return;
             if (appContext == null) appContext = app;
-            AnalyticsJson.EventRecord record = new AnalyticsJson.EventRecord(
-                    eventName,
-                    distinctId,
-                    AnalyticsPreferences.generateRandomUuidV4(),
-                    AnalyticsJson.formatIsoUtcSeconds(nowEpochMs),
-                    sanitized,
-                    false,
-                    nowElapsed,
-                    0);
+            AnalyticsJson.EventRecord record = AnalyticsJson.EventRecord.createRegular(
+                    eventName, distinctId, rawProps, nowEpochMs, nowElapsed, urgent);
             while (REGULAR_QUEUE.size() >= MAX_REGULAR_QUEUE_SIZE) {
                 REGULAR_QUEUE.pollFirst();
             }
@@ -692,22 +872,14 @@ final class AnalyticsRuntime {
         rawProps.put("recent_unacked_fcm", AnalyticsConfig.triState(recentUnackedFcm));
         rawProps.put("currently_frozen", AnalyticsConfig.triState(currentlyFrozen));
 
-        Map<String, Object> sanitized = AnalyticsJson.sanitizeProperties(rawProps, true);
         long nowEpochMs = System.currentTimeMillis();
         long nowElapsed = nowElapsedMs();
+        AnalyticsJson.EventRecord record =
+                AnalyticsJson.EventRecord.createUnlinkedWatchedSignal(rawProps, nowEpochMs, nowElapsed);
         boolean shouldSchedule;
         synchronized (LOCK) {
             if (!isConfigured()) return false;
             if (appContext == null) appContext = app;
-            AnalyticsJson.EventRecord record = new AnalyticsJson.EventRecord(
-                    AnalyticsJson.EVENT_WATCHED_APP_SIGNAL,
-                    AnalyticsPreferences.generateRandomUuidV4(),
-                    AnalyticsPreferences.generateRandomUuidV4(),
-                    AnalyticsJson.formatIsoUtcDay(nowEpochMs),
-                    sanitized,
-                    true,
-                    nowElapsed,
-                    0);
             while (UNLINKED_QUEUE.size() >= MAX_UNLINKED_QUEUE_SIZE) {
                 UNLINKED_QUEUE.pollFirst();
             }
@@ -726,6 +898,15 @@ final class AnalyticsRuntime {
         return startedActivityCount > 0;
     }
 
+    private static boolean hasUrgentRegularLocked() {
+        for (AnalyticsJson.EventRecord rec : REGULAR_QUEUE) {
+            if (rec.urgent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static long nextEligibleDelayMsLocked(long nowElapsed) {
         long cooldownRemaining = cooldownUntilElapsedMs > nowElapsed
                 ? (cooldownUntilElapsedMs - nowElapsed) : 0L;
@@ -733,7 +914,8 @@ final class AnalyticsRuntime {
         long regularDelay = Long.MAX_VALUE;
         if (!REGULAR_QUEUE.isEmpty()) {
             long minRegular = flushDelayOverrideMsForTest != null
-                    ? Math.max(0L, flushDelayOverrideMsForTest) : NORMAL_FLUSH_DELAY_MS;
+                    ? Math.max(0L, flushDelayOverrideMsForTest)
+                    : (hasUrgentRegularLocked() ? 0L : NORMAL_FLUSH_DELAY_MS);
             long staggerWait = nextRegularAllowedElapsedMs > nowElapsed
                     ? (nextRegularAllowedElapsedMs - nowElapsed) : 0L;
             regularDelay = Math.max(minRegular, staggerWait);
@@ -752,12 +934,25 @@ final class AnalyticsRuntime {
     }
 
     private static void scheduleFlush() {
+        Handler handler = getMainHandler();
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            handler.removeCallbacks(RESCHEDULE_FLUSH_RUNNABLE);
+            rescheduleFlushOnMain();
+        } else {
+            handler.removeCallbacks(RESCHEDULE_FLUSH_RUNNABLE);
+            handler.post(RESCHEDULE_FLUSH_RUNNABLE);
+        }
+    }
+
+    private static void rescheduleFlushOnMain() {
         long delayMs;
         synchronized (LOCK) {
+            long nowElapsed = nowElapsedMs();
+            pruneExpiredLocked(nowElapsed);
             if (!isForegroundLocked() || (REGULAR_QUEUE.isEmpty() && UNLINKED_QUEUE.isEmpty())) {
                 return;
             }
-            delayMs = nextEligibleDelayMsLocked(nowElapsedMs());
+            delayMs = nextEligibleDelayMsLocked(nowElapsed);
             if (delayMs < 0L) {
                 return;
             }
@@ -780,6 +975,7 @@ final class AnalyticsRuntime {
     private static void removeScheduledFlush() {
         Handler handler = mainHandler;
         if (handler != null) {
+            handler.removeCallbacks(RESCHEDULE_FLUSH_RUNNABLE);
             handler.removeCallbacks(FLUSH_RUNNABLE);
         }
     }
@@ -1171,6 +1367,14 @@ final class AnalyticsRuntime {
         }
     }
 
+    static long peekNextEligibleDelayMsForTest() {
+        synchronized (LOCK) {
+            long nowElapsed = nowElapsedMs();
+            pruneExpiredLocked(nowElapsed);
+            return nextEligibleDelayMsLocked(nowElapsed);
+        }
+    }
+
     static int queuedUnlinkedCountForTest() {
         synchronized (LOCK) {
             return UNLINKED_QUEUE.size();
@@ -1212,7 +1416,10 @@ final class AnalyticsRuntime {
             lastSnapshotSessionId = -1L;
             lastTabSessionId = -1L;
             lastTabId = null;
+            lastGuidanceSessionId = -1L;
+            SEEN_GUIDANCE_KINDS_IN_SESSION.clear();
             lastShizukuGrantElapsedMs = -1L;
+            cachedDeviceProfile = null;
             configuredOverrideForTest = null;
             transportOverrideForTest = null;
             flushDelayOverrideMsForTest = null;
@@ -1220,6 +1427,7 @@ final class AnalyticsRuntime {
             onlineOverrideForTest = null;
             foregroundOverrideForTest = null;
             elapsedRealtimeOverrideMsForTest = null;
+            deviceProfileOverrideForTest = null;
             toCancel = activeCancelHandle;
             activeCancelHandle = null;
             if (context != null) {
