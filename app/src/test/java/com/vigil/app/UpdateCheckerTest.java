@@ -7,8 +7,10 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -33,24 +35,331 @@ public class UpdateCheckerTest {
         assertTrue(unchanged.disconnected);
     }
 
-    @Test public void rateLimitedApiFallsBackToReleaseTagWithoutReadingHtml() throws Exception {
+    @Test public void rateLimitedApiEnrichesUpdateFromExpandedAssetsAndAtomFeed() throws Exception {
+        String digest = "5ff1bc29f2643d4f5223d6e414714e6b625ddd4a1500e471c2d49b208683fbd3";
+        String assetsHtml = "<ul>"
+                + "<li class=\"Box-row\">"
+                + "<a href=\"/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\">Vigil.apk</a>"
+                + "<span class=\"Truncate-text\">sha256:" + digest + "</span>"
+                + "<clipboard-copy value=\"sha256:" + digest + "\"></clipboard-copy>"
+                + "</li>"
+                + "<li class=\"Box-row\">"
+                + "<a href=\"/qhsailing/vigil/archive/refs/tags/v1.4.0.zip\">Source code</a>"
+                + "</li>"
+                + "</ul>";
+        String atomXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                + "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+                + "<entry>"
+                + "<id>tag:github.com,2008:Repository/1453695403/v1.4.0</id>"
+                + "<link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/qhsailing/vigil/releases/tag/v1.4.0\"/>"
+                + "<title>Vigil v1.4.0</title>"
+                + "<content type=\"html\">&lt;h2&gt;更新内容&lt;/h2&gt;\n"
+                + "&lt;ul&gt;\n"
+                + "&lt;li&gt;新增启动自动检查更新与更新红点提醒。&lt;/li&gt;\n"
+                + "&lt;li&gt;支持 &lt;a href=&quot;https://github.com/qhsailing/vigil/releases&quot;&gt;GitHub Releases&lt;/a&gt;。&lt;/li&gt;\n"
+                + "&lt;/ul&gt;\n"
+                + "&lt;h2&gt;APK SHA-256&lt;/h2&gt;\n"
+                + "&lt;div&gt;&lt;pre&gt;&lt;code&gt;" + digest + "  Vigil.apk\n&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;</content>"
+                + "</entry>"
+                + "</feed>";
+
         for (int code : new int[]{403, 429}) {
             FakeConnection api = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, code);
             FakeConnection page = new FakeConnection(UpdateChecker.LATEST_RELEASE_PAGE, 302,
-                    Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.0.4"),
+                    Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.4.0"),
                     null);
+            FakeConnection assets = new FakeConnection(
+                    UpdateChecker.RELEASE_EXPANDED_ASSETS_PREFIX + "v1.4.0", 200,
+                    Collections.emptyMap(), assetsHtml);
+            FakeConnection atom = new FakeConnection(
+                    UpdateChecker.RELEASES_ATOM_URL, 200,
+                    Collections.emptyMap(), atomXml);
 
-            UpdateChecker.Result result = releaseClient(api, page).checkLatest("1.0.3");
+            UpdateChecker.Result result = releaseClient(api, page, assets, atom).checkLatest("1.3.0");
 
             assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, result.status);
-            assertEquals("v1.0.4", result.release.tagName);
-            assertEquals(UpdateChecker.RELEASES_URL + "/tag/v1.0.4", result.release.releaseUrl);
-            assertNull(result.release.apkDownloadUrl);
+            assertNotNull(result.release);
+            assertEquals("v1.4.0", result.release.tagName);
+            assertEquals("Vigil v1.4.0", result.release.title);
+            assertEquals(UpdateChecker.RELEASES_URL + "/tag/v1.4.0", result.release.releaseUrl);
+            assertEquals("https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk",
+                    result.release.apkDownloadUrl);
+            assertEquals(-1L, result.release.apkSizeBytes);
+            assertEquals(digest, result.release.apkSha256);
+            assertTrue(result.release.fromFallbackPage);
+            assertTrue("Rate-limited fallback must remain downloadable in-app",
+                    UpdateInstaller.canDownloadInApp(result.release));
+            assertTrue(result.release.notes.contains("## 更新内容"));
+            assertTrue(result.release.notes.contains("- 新增启动自动检查更新与更新红点提醒。"));
+            assertTrue(result.release.notes.contains("[GitHub Releases](https://github.com/qhsailing/vigil/releases)"));
             assertFalse(page.getInstanceFollowRedirects());
             assertNull(page.getRequestProperty("If-None-Match"));
             assertTrue(api.disconnected);
             assertTrue(page.disconnected);
+            assertTrue(assets.disconnected);
+            assertTrue(atom.disconnected);
         }
+    }
+
+    @Test public void rateLimitedFallbackSkipsEnrichmentWhenUpToDateAndHandlesDegradedEndpoints() throws Exception {
+        // Already up to date -> only /releases/latest redirect is fetched; zero extra requests attempted.
+        List<String> upToDateUrls = new ArrayList<>();
+        FakeConnection apiUpToDate = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 403);
+        FakeConnection pageUpToDate = new FakeConnection(UpdateChecker.LATEST_RELEASE_PAGE, 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.4.0"),
+                null);
+        UpdateChecker.Result upToDate = releaseClient(upToDateUrls, apiUpToDate, pageUpToDate).checkLatest("1.4.0");
+        assertEquals(UpdateChecker.Status.UP_TO_DATE, upToDate.status);
+        assertEquals(Arrays.asList(UpdateChecker.LATEST_RELEASE_API, UpdateChecker.LATEST_RELEASE_PAGE),
+                upToDateUrls);
+
+        // Ahead of latest -> also skips enrichment completely.
+        List<String> aheadUrls = new ArrayList<>();
+        FakeConnection apiAhead = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 429);
+        FakeConnection pageAhead = new FakeConnection(UpdateChecker.LATEST_RELEASE_PAGE, 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.4.0"),
+                null);
+        UpdateChecker.Result ahead = releaseClient(aheadUrls, apiAhead, pageAhead).checkLatest("1.5.0");
+        assertEquals(UpdateChecker.Status.AHEAD_OF_LATEST, ahead.status);
+        assertEquals(Arrays.asList(UpdateChecker.LATEST_RELEASE_API, UpdateChecker.LATEST_RELEASE_PAGE),
+                aheadUrls);
+
+        // Both enrichment endpoints fail -> still reports UPDATE_AVAILABLE cleanly without APK URL.
+        FakeConnection api = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 403);
+        FakeConnection page = new FakeConnection(UpdateChecker.LATEST_RELEASE_PAGE, 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.4.0"),
+                null);
+        FakeConnection assets500 = new FakeConnection(
+                UpdateChecker.RELEASE_EXPANDED_ASSETS_PREFIX + "v1.4.0", 500);
+        FakeConnection atom500 = new FakeConnection(UpdateChecker.RELEASES_ATOM_URL, 500);
+        UpdateChecker.Result degraded = releaseClient(api, page, assets500, atom500).checkLatest("1.3.0");
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, degraded.status);
+        assertEquals("v1.4.0", degraded.release.tagName);
+        assertNull(degraded.release.apkDownloadUrl);
+        assertFalse(degraded.release.checksumConflict);
+        assertFalse(UpdateInstaller.canDownloadInApp(degraded.release));
+
+        // Only Atom feed succeeds (expanded_assets fails) -> changelog is shown without APK URL or conflict.
+        FakeConnection apiAtomOnly = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 403);
+        FakeConnection pageAtomOnly = new FakeConnection(UpdateChecker.LATEST_RELEASE_PAGE, 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.4.0"),
+                null);
+        FakeConnection assetsDown = new FakeConnection(
+                UpdateChecker.RELEASE_EXPANDED_ASSETS_PREFIX + "v1.4.0", 503);
+        FakeConnection atomUp = new FakeConnection(
+                UpdateChecker.RELEASES_ATOM_URL, 200,
+                Collections.emptyMap(),
+                "<feed><entry>"
+                        + "<link rel=\"alternate\" href=\"https://github.com/qhsailing/vigil/releases/tag/v1.4.0\"/>"
+                        + "<title>Vigil v1.4.0</title>"
+                        + "<content type=\"html\">&lt;p&gt;Only notes available&lt;/p&gt;</content>"
+                        + "</entry></feed>");
+        UpdateChecker.Result atomOnly = releaseClient(apiAtomOnly, pageAtomOnly, assetsDown, atomUp)
+                .checkLatest("1.3.0");
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, atomOnly.status);
+        assertEquals("Only notes available", atomOnly.release.notes);
+        assertNull(atomOnly.release.apkDownloadUrl);
+        assertFalse(atomOnly.release.checksumConflict);
+
+        // Expanded assets digest succeeds even if releases.atom fails -> still downloadable in-app.
+        String digest = "5ff1bc29f2643d4f5223d6e414714e6b625ddd4a1500e471c2d49b208683fbd3";
+        FakeConnection api2 = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 429);
+        FakeConnection page2 = new FakeConnection(UpdateChecker.LATEST_RELEASE_PAGE, 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.4.0"),
+                null);
+        FakeConnection assetsOk = new FakeConnection(
+                UpdateChecker.RELEASE_EXPANDED_ASSETS_PREFIX + "v1.4.0", 200,
+                Collections.emptyMap(),
+                "<li><a href=\"/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\">Vigil.apk</a>"
+                        + "<span>sha256:" + digest + "</span></li>");
+        FakeConnection atomFail = new FakeConnection(UpdateChecker.RELEASES_ATOM_URL, 503);
+        UpdateChecker.Result assetsOnly = releaseClient(api2, page2, assetsOk, atomFail).checkLatest("1.3.0");
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, assetsOnly.status);
+        assertEquals(digest, assetsOnly.release.apkSha256);
+        assertFalse(assetsOnly.release.checksumConflict);
+        assertTrue(UpdateInstaller.canDownloadInApp(assetsOnly.release));
+
+        // Conflicting SHA-256 between expanded_assets and releases.atom must fail closed with checksumConflict=true.
+        String otherDigest = "1111111111111111111111111111111111111111111111111111111111111111";
+        FakeConnection api3 = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 403);
+        FakeConnection page3 = new FakeConnection(UpdateChecker.LATEST_RELEASE_PAGE, 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.4.0"),
+                null);
+        FakeConnection assetsA = new FakeConnection(
+                UpdateChecker.RELEASE_EXPANDED_ASSETS_PREFIX + "v1.4.0", 200,
+                Collections.emptyMap(),
+                "<li><a href=\"/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\">Vigil.apk</a>"
+                        + "<span>sha256:" + digest + "</span></li>");
+        FakeConnection atomB = new FakeConnection(
+                UpdateChecker.RELEASES_ATOM_URL, 200,
+                Collections.emptyMap(),
+                "<feed><entry>"
+                        + "<link rel=\"alternate\" href=\"https://github.com/qhsailing/vigil/releases/tag/v1.4.0\"/>"
+                        + "<title>Vigil v1.4.0</title>"
+                        + "<content type=\"html\">&lt;pre&gt;&lt;code&gt;" + otherDigest + "  Vigil.apk&lt;/code&gt;&lt;/pre&gt;</content>"
+                        + "</entry></feed>");
+        UpdateChecker.Result conflict = releaseClient(api3, page3, assetsA, atomB).checkLatest("1.3.0");
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, conflict.status);
+        assertNull("Conflicting asset and notes SHA-256 must disable in-app download",
+                conflict.release.apkSha256);
+        assertTrue(conflict.release.checksumConflict);
+        assertFalse(UpdateInstaller.canDownloadInApp(conflict.release));
+
+        // Row-level digest conflict inside expanded_assets must NOT be backfilled by Atom notes,
+        // and must invalidate any previously cached ETag for the same tag so API 304 cannot resurrect it.
+        FakeConnection apiSeed = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 200,
+                Collections.singletonMap("ETag", "W/\"pre-conflict\""),
+                "{\"tag_name\":\"v1.4.0\",\"assets\":[{\"name\":\"Vigil.apk\",\"size\":1024,"
+                        + "\"digest\":\"sha256:" + digest + "\","
+                        + "\"browser_download_url\":\"https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\"}]}");
+        FakeConnection apiRowConflict = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 403);
+        FakeConnection pageRowConflict = new FakeConnection(UpdateChecker.LATEST_RELEASE_PAGE, 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.4.0"),
+                null);
+        FakeConnection assetsRowConflict = new FakeConnection(
+                UpdateChecker.RELEASE_EXPANDED_ASSETS_PREFIX + "v1.4.0", 200,
+                Collections.emptyMap(),
+                "<li><a href=\"/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\">Vigil.apk</a>"
+                        + "<span>sha256:" + digest + "</span><span>sha256:" + otherDigest + "</span></li>");
+        FakeConnection atomMatchesOne = new FakeConnection(
+                UpdateChecker.RELEASES_ATOM_URL, 200,
+                Collections.emptyMap(),
+                "<feed><entry>"
+                        + "<link rel=\"alternate\" href=\"https://github.com/qhsailing/vigil/releases/tag/v1.4.0\"/>"
+                        + "<title>Vigil v1.4.0</title>"
+                        + "<content type=\"html\">&lt;pre&gt;&lt;code&gt;" + digest + "  Vigil.apk&lt;/code&gt;&lt;/pre&gt;</content>"
+                        + "</entry></feed>");
+        FakeConnection apiAfterConflict = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 200,
+                Collections.singletonMap("ETag", "W/\"post-conflict\""),
+                "{\"tag_name\":\"v1.4.0\",\"body\":\"Refreshed\"}");
+        UpdateChecker.ReleaseClient conflictClient = releaseClient(
+                apiSeed, apiRowConflict, pageRowConflict, assetsRowConflict, atomMatchesOne, apiAfterConflict);
+        assertTrue(UpdateInstaller.canDownloadInApp(conflictClient.checkLatest("1.3.0").release));
+        UpdateChecker.Result rowConflictRes = conflictClient.checkLatest("1.3.0");
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, rowConflictRes.status);
+        assertNull(rowConflictRes.release.apkSha256);
+        assertTrue(rowConflictRes.release.checksumConflict);
+        assertFalse(UpdateInstaller.canDownloadInApp(rowConflictRes.release));
+        conflictClient.checkLatest("1.3.0");
+        assertNull("Pre-conflict ETag must be cleared before next API call",
+                apiAfterConflict.getRequestProperty("If-None-Match"));
+
+        // Redirecting expanded_assets or atom to another route (even in the same repo) must be rejected without following.
+        List<String> redirectUrls = new ArrayList<>();
+        FakeConnection api4 = new FakeConnection(UpdateChecker.LATEST_RELEASE_API, 403);
+        FakeConnection page4 = new FakeConnection(UpdateChecker.LATEST_RELEASE_PAGE, 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/releases/tag/v1.4.0"),
+                null);
+        FakeConnection assetsWrongPath = new FakeConnection(
+                UpdateChecker.RELEASE_EXPANDED_ASSETS_PREFIX + "v1.4.0", 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/issues"),
+                null);
+        FakeConnection atomWrongPath = new FakeConnection(
+                UpdateChecker.RELEASES_ATOM_URL, 302,
+                Collections.singletonMap("Location", "/qhsailing/vigil/releases"),
+                null);
+        UpdateChecker.Result rejected = releaseClient(
+                redirectUrls, api4, page4, assetsWrongPath, atomWrongPath).checkLatest("1.3.0");
+        assertEquals(UpdateChecker.Status.UPDATE_AVAILABLE, rejected.status);
+        assertNull(rejected.release.apkDownloadUrl);
+        assertEquals("", rejected.release.notes);
+        assertEquals(Arrays.asList(
+                UpdateChecker.LATEST_RELEASE_API,
+                UpdateChecker.LATEST_RELEASE_PAGE,
+                UpdateChecker.RELEASE_EXPANDED_ASSETS_PREFIX + "v1.4.0",
+                UpdateChecker.RELEASES_ATOM_URL), redirectUrls);
+    }
+
+    @Test public void webFallbackParserIsolatesRowsRejectsMismatchedTagsAndConvertsHtmlCleanly() {
+        String digestA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        String digestB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        // Prefers Vigil.apk over other APKs, ignores comment-wrapped entire <li> rows, ignores mismatched tags.
+        String html = "<ul>"
+                + "<!-- <li><a href=\"/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\">commented out</a>"
+                + "<span>sha256:" + digestA + "</span></li> -->"
+                + "<li><a href=\"/qhsailing/vigil/releases/download/v1.3.0/Vigil.apk\">wrong tag</a>"
+                + "<span>sha256:" + digestA + "</span></li>"
+                + "<li><a href=\"https://evil.example/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\">evil</a>"
+                + "<span>sha256:" + digestA + "</span></li>"
+                + "<li><a href=\"/qhsailing/vigil/releases/download/v1.4.0/other.apk\">other.apk</a>"
+                + "<span>sha256:" + digestA + "</span></li>"
+                + "<li><!-- sha256:" + digestA + " -->"
+                + "<a href=\"/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\">Vigil.apk</a>"
+                + "<span>sha256:" + digestB + "</span></li>"
+                + "</ul>";
+        UpdateWebFallbackParser.ExpandedApkAsset parsed =
+                UpdateWebFallbackParser.parseExpandedAssetsHtml(html, "v1.4.0");
+        assertNotNull(parsed);
+        assertEquals("Vigil.apk", parsed.name);
+        assertEquals("https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk", parsed.downloadUrl);
+        assertEquals(digestB, parsed.sha256);
+        assertFalse(parsed.digestConflict);
+
+        // A <li> containing multiple links must not bind row digest to the APK.
+        String multiLinkRow = "<li>"
+                + "<a href=\"/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\">Vigil.apk</a>"
+                + "<a href=\"/qhsailing/vigil/releases/download/v1.4.0/other.zip\">other.zip</a>"
+                + "<span>sha256:" + digestB + "</span></li>";
+        UpdateWebFallbackParser.ExpandedApkAsset multiLinkParsed =
+                UpdateWebFallbackParser.parseExpandedAssetsHtml(multiLinkRow, "v1.4.0");
+        assertNotNull(multiLinkParsed);
+        assertNull(multiLinkParsed.sha256);
+        assertFalse(multiLinkParsed.digestConflict);
+
+        // Two conflicting digests in the same <li> row must set digestConflict=true and null sha256.
+        String conflictRow = "<li><a href=\"/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk\">Vigil.apk</a>"
+                + "<span>sha256:" + digestA + "</span><span>sha256:" + digestB + "</span></li>";
+        UpdateWebFallbackParser.ExpandedApkAsset conflictParsed =
+                UpdateWebFallbackParser.parseExpandedAssetsHtml(conflictRow, "v1.4.0");
+        assertNotNull(conflictParsed);
+        assertNull(conflictParsed.sha256);
+        assertTrue(conflictParsed.digestConflict);
+
+        // Atom parser requires a DIRECT-child canonical alternate release link (id-only, commented,
+        // or links nested inside XHTML <content> must all be ignored).
+        String idOnlyAtom = "<feed><entry>"
+                + "<id>tag:github.com,2008:Repository/1453695403/v1.4.0</id>"
+                + "<!-- <link rel=\"alternate\" href=\"https://github.com/qhsailing/vigil/releases/tag/v1.4.0\"/> -->"
+                + "<title>No link</title><content type=\"xhtml\"><div>"
+                + "<link rel=\"alternate\" href=\"https://github.com/qhsailing/vigil/releases/tag/v1.4.0\"/>"
+                + "<p>Spoofed</p></div></content>"
+                + "</entry></feed>";
+        assertNull(UpdateWebFallbackParser.parseReleaseAtomFeed(idOnlyAtom, "v1.4.0"));
+
+        String atom = "<feed>"
+                + "<entry><link rel=\"alternate\" href=\"https://github.com/qhsailing/vigil/releases/tag/v1.4.0-rc.1\"/>"
+                + "<title>RC</title><content type=\"html\">&lt;p&gt;RC notes&lt;/p&gt;</content></entry>"
+                + "<entry><link rel=\"alternate\" href=\"https://github.com/qhsailing/vigil/releases/tag/v1.4.0\"/>"
+                + "<title>Vigil &amp; Co v1.4.0</title>"
+                + "<content type=\"html\">&lt;script&gt;&lt;/style&gt;alert(1)&lt;/script&gt;"
+                + "&lt;h2&gt;Updates&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;&lt;p&gt;Escaped &amp;amp;lt;tag&amp;amp;gt; and &lt;code&gt;ETag&lt;/code&gt;&lt;/p&gt;&lt;/li&gt;&lt;/ul&gt;"
+                + "&lt;pre&gt;&lt;code&gt;" + digestB + "  Vigil.apk\n&lt;/code&gt;&lt;/pre&gt;</content></entry>"
+                + "</feed>";
+        UpdateWebFallbackParser.AtomReleaseEntry entry =
+                UpdateWebFallbackParser.parseReleaseAtomFeed(atom, "v1.4.0");
+        assertNotNull(entry);
+        assertEquals("Vigil & Co v1.4.0", entry.title);
+        assertFalse(entry.rawMarkdownNotes.contains("alert(1)"));
+        assertTrue(entry.rawMarkdownNotes.contains("## Updates"));
+        assertTrue(entry.rawMarkdownNotes.contains("- Escaped &lt;tag&gt; and `ETag`"));
+        assertEquals(digestB, UpdateInstaller.extractExpectedSha256(entry.rawMarkdownNotes, "Vigil.apk"));
+        assertFalse(ReleaseNotesMarkdown.parse(entry.rawMarkdownNotes).isEmpty());
+
+        String xhtmlAtom = "<feed><entry>"
+                + "<link rel=\"alternate\" href=\"https://github.com/qhsailing/vigil/releases/tag/v1.4.0\"/>"
+                + "<title>Vigil v1.4.0</title>"
+                + "<content type=\"xhtml\"><div><p>Literal &lt;script&gt; text</p></div></content>"
+                + "</entry></feed>";
+        UpdateWebFallbackParser.AtomReleaseEntry xhtmlEntry =
+                UpdateWebFallbackParser.parseReleaseAtomFeed(xhtmlAtom, "v1.4.0");
+        assertNotNull(xhtmlEntry);
+        assertEquals("Literal <script> text", xhtmlEntry.rawMarkdownNotes);
+
+        // Entity decoder stays linear even on large inputs full of '&' without semicolons.
+        StringBuilder amps = new StringBuilder(32768);
+        for (int i = 0; i < 32768; i++) amps.append('&');
+        assertEquals(32768, UpdateWebFallbackParser.decodeHtmlEntities(amps.toString()).length());
     }
 
     @Test public void failedFallbackDoesNotReportCachedVersionAsLatest() throws Exception {
@@ -358,8 +667,16 @@ public class UpdateCheckerTest {
     }
 
     private static UpdateChecker.ReleaseClient releaseClient(FakeConnection... responses) {
+        return releaseClient(null, responses);
+    }
+
+    private static UpdateChecker.ReleaseClient releaseClient(List<String> requestedUrls,
+            FakeConnection... responses) {
         ArrayDeque<FakeConnection> remaining = new ArrayDeque<>(Arrays.asList(responses));
         return new UpdateChecker.ReleaseClient(url -> {
+            if (requestedUrls != null) {
+                requestedUrls.add(url.toExternalForm());
+            }
             FakeConnection response = remaining.removeFirst();
             assertEquals(response.getURL().toExternalForm(), url.toExternalForm());
             return response;

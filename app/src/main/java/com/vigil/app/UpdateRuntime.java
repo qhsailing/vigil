@@ -43,6 +43,7 @@ final class UpdateRuntime {
     private static final String KEY_CACHED_APK_SIZE = "cached_apk_size";
     private static final String KEY_CACHED_APK_SHA256 = "cached_apk_sha256";
     private static final String KEY_CACHED_FROM_FALLBACK = "cached_from_fallback";
+    private static final String KEY_CACHED_CHECKSUM_CONFLICT = "cached_checksum_conflict";
 
     private static final String KEY_PENDING_TAG_NAME = "pending_tag_name";
     private static final String KEY_PENDING_TITLE = "pending_title";
@@ -52,6 +53,7 @@ final class UpdateRuntime {
     private static final String KEY_PENDING_APK_SIZE = "pending_apk_size";
     private static final String KEY_PENDING_APK_SHA256 = "pending_apk_sha256";
     private static final String KEY_PENDING_FROM_FALLBACK = "pending_from_fallback";
+    private static final String KEY_PENDING_CHECKSUM_CONFLICT = "pending_checksum_conflict";
 
     private static final String DEBUG_SAMPLE_SHA256 =
             "77906bda51cfa42ed60936ce964bf8933b13bf6b93f6ad4fb57639de08911e68";
@@ -391,16 +393,7 @@ final class UpdateRuntime {
                 if (!isReleaseNewerThanCurrent(result.release, currentVersion)) {
                     return null;
                 }
-                // If a rate-limited release-page fallback confirms the exact same tag, preserve
-                // previously verified rich metadata (notes, APK URL, SHA-256) instead of downgrading it.
-                if (result.release.fromFallbackPage && validPrevious != null) {
-                    Integer sameTag = UpdateChecker.compareVersions(
-                            result.release.tagName, validPrevious.tagName);
-                    if (sameTag != null && sameTag == 0 && !validPrevious.fromFallbackPage) {
-                        return validPrevious;
-                    }
-                }
-                return result.release;
+                return mergeSameTagFallbackMetadata(result.release, validPrevious);
             case UP_TO_DATE:
             case AHEAD_OF_LATEST:
                 return null;
@@ -410,6 +403,134 @@ final class UpdateRuntime {
             default:
                 return validPrevious;
         }
+    }
+
+    private static UpdateChecker.ReleaseInfo mergeSameTagFallbackMetadata(
+            UpdateChecker.ReleaseInfo incoming, UpdateChecker.ReleaseInfo previous) {
+        if (incoming == null || previous == null) {
+            return incoming;
+        }
+        // Explicit checksum conflict must always disable in-app download and override cached data.
+        if (incoming.checksumConflict) {
+            return incoming;
+        }
+        // Only merge fallback metadata when the raw Git tag matches verbatim.
+        if (!incoming.fromFallbackPage || incoming.tagName == null
+                || !incoming.tagName.equals(previous.tagName)) {
+            return incoming;
+        }
+
+        boolean incomingDownloadable = UpdateInstaller.canDownloadInApp(incoming);
+        boolean previousDownloadable = UpdateInstaller.canDownloadInApp(previous);
+        boolean incomingHasNotes = incoming.notes != null && !incoming.notes.trim().isEmpty();
+        boolean previousHasNotes = previous.notes != null && !previous.notes.trim().isEmpty();
+
+        // An incomplete fallback must never clear a previously recorded checksum conflict for the
+        // same tag; only a fresh check verifying both asset and notes together can supersede it.
+        if (previous.checksumConflict) {
+            if (incomingDownloadable && incomingHasNotes) {
+                return incoming;
+            }
+            String keptTitle = incomingHasNotes ? incoming.title : previous.title;
+            String keptNotes = incomingHasNotes ? incoming.notes : previous.notes;
+            String keptUrl = incoming.releaseUrl != null ? incoming.releaseUrl : previous.releaseUrl;
+            String keptApkUrl = incoming.apkDownloadUrl != null
+                    ? incoming.apkDownloadUrl : previous.apkDownloadUrl;
+            return new UpdateChecker.ReleaseInfo(
+                    incoming.tagName, keptTitle, keptNotes, keptUrl,
+                    keptApkUrl, -1L, null, true, true);
+        }
+
+        if (!previous.fromFallbackPage && previousDownloadable) {
+            boolean noNewNotes = !incomingHasNotes || equalsNullable(incoming.notes, previous.notes);
+            if (!incomingDownloadable && noNewNotes) {
+                return previous;
+            }
+            boolean sameAsset = incomingDownloadable
+                    && equalsNullable(incoming.apkDownloadUrl, previous.apkDownloadUrl)
+                    && incoming.apkSha256 != null && previous.apkSha256 != null
+                    && incoming.apkSha256.equalsIgnoreCase(previous.apkSha256);
+            if (sameAsset && noNewNotes) {
+                return previous;
+            }
+        }
+
+        String mergedTitle = incomingHasNotes
+                ? incoming.title
+                : (previousHasNotes ? previous.title : incoming.title);
+        String mergedNotes = incomingHasNotes
+                ? incoming.notes
+                : (previousHasNotes ? previous.notes : incoming.notes);
+        String mergedReleaseUrl = incoming.releaseUrl != null ? incoming.releaseUrl : previous.releaseUrl;
+
+        String mergedApkUrl;
+        long mergedApkSize;
+        String candidateSha256;
+        if (incomingDownloadable) {
+            mergedApkUrl = incoming.apkDownloadUrl;
+            candidateSha256 = incoming.apkSha256;
+            boolean sameAsset = previousDownloadable
+                    && equalsNullable(incoming.apkDownloadUrl, previous.apkDownloadUrl)
+                    && incoming.apkSha256 != null && previous.apkSha256 != null
+                    && incoming.apkSha256.equalsIgnoreCase(previous.apkSha256);
+            mergedApkSize = incoming.apkSizeBytes > 0L
+                    ? incoming.apkSizeBytes
+                    : (sameAsset && previous.apkSizeBytes > 0L ? previous.apkSizeBytes : -1L);
+        } else if (previousDownloadable) {
+            mergedApkUrl = previous.apkDownloadUrl;
+            mergedApkSize = previous.apkSizeBytes;
+            candidateSha256 = previous.apkSha256;
+        } else {
+            mergedApkUrl = incoming.apkDownloadUrl != null ? incoming.apkDownloadUrl : previous.apkDownloadUrl;
+            mergedApkSize = incoming.apkSizeBytes > 0L ? incoming.apkSizeBytes : previous.apkSizeBytes;
+            candidateSha256 = null;
+        }
+
+        // Always cross-check merged asset digest against merged notes before enabling download,
+        // so split-fetch recoveries catch conflicts and can fill missing asset digests from notes.
+        String mergedApkSha256 = null;
+        boolean mergedConflict = false;
+        if (mergedApkUrl != null) {
+            String fileName = UpdateInstaller.extractApkFileNameFromDownloadUrl(mergedApkUrl);
+            if (fileName != null) {
+                UpdateInstaller.Sha256Resolution resolution = UpdateInstaller.resolveReleaseApkSha256Detailed(
+                        candidateSha256, false, mergedNotes, fileName);
+                mergedApkSha256 = resolution.sha256;
+                mergedConflict = resolution.conflict;
+            }
+        }
+        if (mergedConflict) {
+            mergedApkSize = -1L;
+        }
+
+        if (equalsNullable(mergedTitle, incoming.title)
+                && equalsNullable(mergedNotes, incoming.notes)
+                && equalsNullable(mergedReleaseUrl, incoming.releaseUrl)
+                && equalsNullable(mergedApkUrl, incoming.apkDownloadUrl)
+                && mergedApkSize == incoming.apkSizeBytes
+                && equalsNullable(mergedApkSha256, incoming.apkSha256)
+                && mergedConflict == incoming.checksumConflict) {
+            return incoming;
+        }
+        if (equalsNullable(mergedTitle, previous.title)
+                && equalsNullable(mergedNotes, previous.notes)
+                && equalsNullable(mergedReleaseUrl, previous.releaseUrl)
+                && equalsNullable(mergedApkUrl, previous.apkDownloadUrl)
+                && mergedApkSize == previous.apkSizeBytes
+                && equalsNullable(mergedApkSha256, previous.apkSha256)
+                && mergedConflict == previous.checksumConflict) {
+            return previous;
+        }
+        return new UpdateChecker.ReleaseInfo(
+                incoming.tagName,
+                mergedTitle,
+                mergedNotes,
+                mergedReleaseUrl,
+                mergedApkUrl,
+                mergedApkSize,
+                mergedApkSha256,
+                true,
+                mergedConflict);
     }
 
     static boolean isAutoCheckEnabled() {
@@ -911,7 +1032,7 @@ final class UpdateRuntime {
         UpdateChecker.ReleaseInfo cached = readRelease(sp,
                 KEY_CACHED_TAG_NAME, KEY_CACHED_TITLE, KEY_CACHED_NOTES,
                 KEY_CACHED_RELEASE_URL, KEY_CACHED_APK_URL, KEY_CACHED_APK_SIZE,
-                KEY_CACHED_APK_SHA256, KEY_CACHED_FROM_FALLBACK);
+                KEY_CACHED_APK_SHA256, KEY_CACHED_FROM_FALLBACK, KEY_CACHED_CHECKSUM_CONFLICT);
         UpdateChecker.configurePersistentCache(url, etag, cached, (newUrl, newEtag, newRelease) -> {
             if (IS_INSTRUMENTATION_PROCESS) return;
             saveEtagCacheToDisk(app, newUrl, newEtag, newRelease);
@@ -923,7 +1044,7 @@ final class UpdateRuntime {
         UpdateChecker.ReleaseInfo pending = readRelease(sp,
                 KEY_PENDING_TAG_NAME, KEY_PENDING_TITLE, KEY_PENDING_NOTES,
                 KEY_PENDING_RELEASE_URL, KEY_PENDING_APK_URL, KEY_PENDING_APK_SIZE,
-                KEY_PENDING_APK_SHA256, KEY_PENDING_FROM_FALLBACK);
+                KEY_PENDING_APK_SHA256, KEY_PENDING_FROM_FALLBACK, KEY_PENDING_CHECKSUM_CONFLICT);
         if (pending == null) return;
         if (isReleaseNewerThanCurrent(pending, currentVersion())) {
             synchronized (LOCK) {
@@ -949,14 +1070,15 @@ final class UpdateRuntime {
                     .remove(KEY_CACHED_APK_URL)
                     .remove(KEY_CACHED_APK_SIZE)
                     .remove(KEY_CACHED_APK_SHA256)
-                    .remove(KEY_CACHED_FROM_FALLBACK);
+                    .remove(KEY_CACHED_FROM_FALLBACK)
+                    .remove(KEY_CACHED_CHECKSUM_CONFLICT);
         } else {
             editor.putString(KEY_ETAG_URL, url)
                     .putString(KEY_ETAG_VALUE, etag);
             writeRelease(editor, release,
                     KEY_CACHED_TAG_NAME, KEY_CACHED_TITLE, KEY_CACHED_NOTES,
                     KEY_CACHED_RELEASE_URL, KEY_CACHED_APK_URL, KEY_CACHED_APK_SIZE,
-                    KEY_CACHED_APK_SHA256, KEY_CACHED_FROM_FALLBACK);
+                    KEY_CACHED_APK_SHA256, KEY_CACHED_FROM_FALLBACK, KEY_CACHED_CHECKSUM_CONFLICT);
         }
         editor.apply();
     }
@@ -970,7 +1092,7 @@ final class UpdateRuntime {
         writeRelease(editor, release,
                 KEY_PENDING_TAG_NAME, KEY_PENDING_TITLE, KEY_PENDING_NOTES,
                 KEY_PENDING_RELEASE_URL, KEY_PENDING_APK_URL, KEY_PENDING_APK_SIZE,
-                KEY_PENDING_APK_SHA256, KEY_PENDING_FROM_FALLBACK);
+                KEY_PENDING_APK_SHA256, KEY_PENDING_FROM_FALLBACK, KEY_PENDING_CHECKSUM_CONFLICT);
         editor.apply();
     }
 
@@ -984,6 +1106,7 @@ final class UpdateRuntime {
                 .remove(KEY_PENDING_APK_SIZE)
                 .remove(KEY_PENDING_APK_SHA256)
                 .remove(KEY_PENDING_FROM_FALLBACK)
+                .remove(KEY_PENDING_CHECKSUM_CONFLICT)
                 .apply();
     }
 
@@ -993,7 +1116,8 @@ final class UpdateRuntime {
 
     private static void writeRelease(SharedPreferences.Editor editor, UpdateChecker.ReleaseInfo release,
             String keyTag, String keyTitle, String keyNotes, String keyReleaseUrl,
-            String keyApkUrl, String keyApkSize, String keyApkSha, String keyFromFallback) {
+            String keyApkUrl, String keyApkSize, String keyApkSha, String keyFromFallback,
+            String keyChecksumConflict) {
         editor.putString(keyTag, release.tagName)
                 .putString(keyTitle, release.title)
                 .putString(keyNotes, release.notes)
@@ -1001,12 +1125,14 @@ final class UpdateRuntime {
                 .putString(keyApkUrl, release.apkDownloadUrl)
                 .putLong(keyApkSize, release.apkSizeBytes)
                 .putString(keyApkSha, release.apkSha256)
-                .putBoolean(keyFromFallback, release.fromFallbackPage);
+                .putBoolean(keyFromFallback, release.fromFallbackPage)
+                .putBoolean(keyChecksumConflict, release.checksumConflict);
     }
 
     private static UpdateChecker.ReleaseInfo readRelease(SharedPreferences sp,
             String keyTag, String keyTitle, String keyNotes, String keyReleaseUrl,
-            String keyApkUrl, String keyApkSize, String keyApkSha, String keyFromFallback) {
+            String keyApkUrl, String keyApkSize, String keyApkSha, String keyFromFallback,
+            String keyChecksumConflict) {
         String tagName = sp.getString(keyTag, null);
         if (tagName == null || tagName.trim().isEmpty()) {
             return null;
@@ -1021,8 +1147,9 @@ final class UpdateRuntime {
         long apkSize = sp.getLong(keyApkSize, -1L);
         String apkSha = sp.getString(keyApkSha, null);
         boolean fromFallback = sp.getBoolean(keyFromFallback, false);
+        boolean checksumConflict = sp.getBoolean(keyChecksumConflict, false);
         return new UpdateChecker.ReleaseInfo(
-                tagName, title, notes, releaseUrl, apkUrl, apkSize, apkSha, fromFallback);
+                tagName, title, notes, releaseUrl, apkUrl, apkSize, apkSha, fromFallback, checksumConflict);
     }
 
     static String currentVersion() {
@@ -1040,7 +1167,8 @@ final class UpdateRuntime {
                 && equalsNullable(a.apkDownloadUrl, b.apkDownloadUrl)
                 && a.apkSizeBytes == b.apkSizeBytes
                 && equalsNullable(a.apkSha256, b.apkSha256)
-                && a.fromFallbackPage == b.fromFallbackPage;
+                && a.fromFallbackPage == b.fromFallbackPage
+                && a.checksumConflict == b.checksumConflict;
     }
 
     private static boolean equalsNullable(String a, String b) {

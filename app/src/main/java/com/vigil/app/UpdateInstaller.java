@@ -358,6 +358,7 @@ final class UpdateInstaller {
 
     static boolean canDownloadInApp(UpdateChecker.ReleaseInfo release) {
         return release != null
+                && !release.checksumConflict
                 && isTrustedReleaseDownloadUrl(release.apkDownloadUrl)
                 && isValidSha256Hex(release.apkSha256);
     }
@@ -596,34 +597,38 @@ final class UpdateInstaller {
     }
 
     static boolean isTrustedReleaseDownloadUrl(String url) {
-        if (!UpdateChecker.isTrustedGitHubRepoUrl(url)) return false;
+        return extractApkFileNameFromDownloadUrl(url) != null;
+    }
+
+    static String extractApkFileNameFromDownloadUrl(String url) {
+        if (!UpdateChecker.isTrustedGitHubRepoUrl(url)) return null;
         String lowerRaw = url.toLowerCase(Locale.ROOT);
         if (lowerRaw.contains("%2f") || lowerRaw.contains("%5c") || lowerRaw.contains("\\")) {
-            return false;
+            return null;
         }
         try {
             URL parsed = new URL(url);
-            if (parsed.getQuery() != null || parsed.getRef() != null) return false;
+            if (parsed.getQuery() != null || parsed.getRef() != null) return null;
             String path = parsed.toURI().getRawPath();
-            if (path == null || path.contains("..")) return false;
+            if (path == null || path.contains("..")) return null;
             String[] segments = path.split("/", -1);
             // Expected exact segments: "", "qhsailing", "vigil", "releases", "download", "<tag>", "<file.apk>"
-            if (segments.length != 7) return false;
+            if (segments.length != 7) return null;
             if (!"".equals(segments[0])
                     || !"qhsailing".equals(segments[1])
                     || !"vigil".equals(segments[2])
                     || !"releases".equals(segments[3])
                     || !"download".equals(segments[4])) {
-                return false;
+                return null;
             }
             String tag = segments[5];
             String fileName = segments[6];
             if (!RELEASE_TAG_SEGMENT.matcher(tag).matches() || ".".equals(tag) || "..".equals(tag)) {
-                return false;
+                return null;
             }
-            return APK_FILENAME_SEGMENT.matcher(fileName).matches();
+            return APK_FILENAME_SEGMENT.matcher(fileName).matches() ? fileName : null;
         } catch (MalformedURLException | URISyntaxException e) {
-            return false;
+            return null;
         }
     }
 
@@ -662,19 +667,37 @@ final class UpdateInstaller {
         return null;
     }
 
+    static final class Sha256Resolution {
+        final String sha256;
+        final boolean conflict;
+
+        Sha256Resolution(String sha256, boolean conflict) {
+            this.sha256 = sha256;
+            this.conflict = conflict;
+        }
+    }
+
     static String resolveReleaseApkSha256(String assetDigest, String rawReleaseBody, String assetName) {
+        return resolveReleaseApkSha256Detailed(assetDigest, false, rawReleaseBody, assetName).sha256;
+    }
+
+    static Sha256Resolution resolveReleaseApkSha256Detailed(String assetDigest, boolean assetDigestConflict,
+            String rawReleaseBody, String assetName) {
+        if (assetDigestConflict) {
+            return new Sha256Resolution(null, true);
+        }
         String normalizedAsset = isValidSha256Hex(assetDigest) ? assetDigest.trim().toLowerCase(Locale.ROOT) : null;
         BodyDigestResult bodyResult = extractBodySha256(rawReleaseBody, assetName);
         if (bodyResult.conflict) {
-            return null;
+            return new Sha256Resolution(null, true);
         }
         if (normalizedAsset != null) {
             if (bodyResult.hash != null && !normalizedAsset.equals(bodyResult.hash)) {
-                return null;
+                return new Sha256Resolution(null, true);
             }
-            return normalizedAsset;
+            return new Sha256Resolution(normalizedAsset, false);
         }
-        return bodyResult.hash;
+        return new Sha256Resolution(bodyResult.hash, false);
     }
 
     private static final class BodyDigestResult {

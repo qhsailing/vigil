@@ -54,6 +54,187 @@ public class UpdateRuntimePolicyTest {
         assertSame(v140, UpdateRuntime.nextAvailableUpdate(
                 new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, sameTagFallback), v140, "1.3.0"));
 
+        // An enriched fallback (with verified APK URL + SHA-256 + notes) upgrades an incomplete cached fallback.
+        UpdateChecker.ReleaseInfo enrichedFallback = new UpdateChecker.ReleaseInfo(
+                "v1.4.0",
+                "Vigil v1.4.0",
+                "## 更新内容\n- 完整日志",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0",
+                "https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk",
+                -1L,
+                "77906bda51cfa42ed60936ce964bf8933b13bf6b93f6ad4fb57639de08911e68",
+                true);
+        assertSame(enrichedFallback, UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, enrichedFallback),
+                sameTagFallback, "1.3.0"));
+        // Conversely, an incomplete fallback must never downgrade an already-downloadable fallback.
+        assertSame(enrichedFallback, UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, sameTagFallback),
+                enrichedFallback, "1.3.0"));
+        // A full API release (with exact byte size) stays preferred over an equally downloadable fallback
+        // when notes and asset identity are unchanged; updated fallback notes preserve exact API byte size.
+        UpdateChecker.ReleaseInfo sameAssetSameNotesFallback = new UpdateChecker.ReleaseInfo(
+                "v1.4.0",
+                "Vigil v1.4.0",
+                "Notes for v1.4.0",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0",
+                "https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk",
+                -1L,
+                "77906bda51cfa42ed60936ce964bf8933b13bf6b93f6ad4fb57639de08911e68",
+                true);
+        assertSame(v140, UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, sameAssetSameNotesFallback),
+                v140, "1.3.0"));
+        UpdateChecker.ReleaseInfo mergedUpdatedNotes = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, enrichedFallback),
+                v140, "1.3.0");
+        assertEquals("## 更新内容\n- 完整日志", mergedUpdatedNotes.notes);
+        assertEquals(1_800_000L, mergedUpdatedNotes.apkSizeBytes);
+
+        // Explicit checksum conflict must override cached downloadable metadata and disable in-app download.
+        UpdateChecker.ReleaseInfo conflictFallback = new UpdateChecker.ReleaseInfo(
+                "v1.4.0",
+                "Vigil v1.4.0",
+                "## 更新内容",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0",
+                "https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk",
+                -1L,
+                null,
+                true,
+                true);
+        UpdateChecker.ReleaseInfo afterConflict = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, conflictFallback),
+                v140, "1.3.0");
+        assertSame(conflictFallback, afterConflict);
+        assertTrue(afterConflict.checksumConflict);
+        assertFalse(UpdateInstaller.canDownloadInApp(afterConflict));
+
+        // Different raw Git tag with equivalent SemVer sorting must NOT inherit cached APK URL/digest/size.
+        UpdateChecker.ReleaseInfo differentRawTag = fallbackRelease("1.4.0+build2");
+        UpdateChecker.ReleaseInfo isolatedTag = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, differentRawTag),
+                v140, "1.3.0");
+        assertSame(differentRawTag, isolatedTag);
+        assertNull(isolatedTag.apkDownloadUrl);
+
+        // Bidirectional partial recovery merge for exact same tag (notes-first then assets, and assets-first then notes).
+        String shaA = "77906bda51cfa42ed60936ce964bf8933b13bf6b93f6ad4fb57639de08911e68";
+        String shaB = "1111111111111111111111111111111111111111111111111111111111111111";
+        UpdateChecker.ReleaseInfo notesOnlyMatchA = new UpdateChecker.ReleaseInfo(
+                "v1.4.0",
+                "Vigil v1.4.0",
+                "## 更新内容\n- 完整日志\n\n```\n" + shaA + "  Vigil.apk\n```",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0",
+                null,
+                -1L,
+                null,
+                true);
+        UpdateChecker.ReleaseInfo notesOnlyConflictB = new UpdateChecker.ReleaseInfo(
+                "v1.4.0",
+                "Vigil v1.4.0",
+                "## 更新内容\n- 完整日志\n\n```\n" + shaB + "  Vigil.apk\n```",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0",
+                null,
+                -1L,
+                null,
+                true);
+        UpdateChecker.ReleaseInfo assetsOnlyShaA = new UpdateChecker.ReleaseInfo(
+                "v1.4.0",
+                "v1.4.0",
+                "",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0",
+                "https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk",
+                -1L,
+                shaA,
+                true);
+        UpdateChecker.ReleaseInfo assetsOnlyUrlNoDigest = new UpdateChecker.ReleaseInfo(
+                "v1.4.0",
+                "v1.4.0",
+                "",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0",
+                "https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk",
+                -1L,
+                null,
+                true);
+
+        // Matching split fetches merge cleanly in both orders.
+        UpdateChecker.ReleaseInfo notesThenAssets = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, assetsOnlyShaA),
+                notesOnlyMatchA, "1.3.0");
+        assertTrue(UpdateInstaller.canDownloadInApp(notesThenAssets));
+        assertFalse(notesThenAssets.checksumConflict);
+        assertEquals(shaA, notesThenAssets.apkSha256);
+        assertEquals("Vigil v1.4.0", notesThenAssets.title);
+
+        UpdateChecker.ReleaseInfo assetsThenNotes = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, notesOnlyMatchA),
+                assetsOnlyShaA, "1.3.0");
+        assertTrue(UpdateInstaller.canDownloadInApp(assetsThenNotes));
+        assertFalse(assetsThenNotes.checksumConflict);
+        assertEquals(shaA, assetsThenNotes.apkSha256);
+
+        // URL-only assets + notes carrying valid SHA-256 completes in-app downloadability.
+        UpdateChecker.ReleaseInfo urlPlusNotesSha = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, assetsOnlyUrlNoDigest),
+                notesOnlyMatchA, "1.3.0");
+        assertTrue(UpdateInstaller.canDownloadInApp(urlPlusNotesSha));
+        assertEquals(shaA, urlPlusNotesSha.apkSha256);
+
+        // Conflicting split fetches MUST fail closed with checksumConflict=true in BOTH directions.
+        UpdateChecker.ReleaseInfo conflictNotesFirst = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, assetsOnlyShaA),
+                notesOnlyConflictB, "1.3.0");
+        assertTrue(conflictNotesFirst.checksumConflict);
+        assertNull(conflictNotesFirst.apkSha256);
+        assertFalse(UpdateInstaller.canDownloadInApp(conflictNotesFirst));
+
+        UpdateChecker.ReleaseInfo conflictAssetsFirst = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, notesOnlyConflictB),
+                assetsOnlyShaA, "1.3.0");
+        assertTrue(conflictAssetsFirst.checksumConflict);
+        assertNull(conflictAssetsFirst.apkSha256);
+        assertFalse(UpdateInstaller.canDownloadInApp(conflictAssetsFirst));
+
+        // An incomplete assets-only fallback must NOT clear an already-recorded conflict for the same tag.
+        UpdateChecker.ReleaseInfo stillConflicted = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, assetsOnlyShaA),
+                conflictFallback, "1.3.0");
+        assertTrue(stillConflicted.checksumConflict);
+        assertNull(stillConflicted.apkSha256);
+        assertFalse(UpdateInstaller.canDownloadInApp(stillConflicted));
+
+        // A complete fresh fallback (both assets + notes verified cleanly) CAN supersede an old conflict.
+        UpdateChecker.ReleaseInfo resolvedFresh = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, enrichedFallback),
+                conflictFallback, "1.3.0");
+        assertFalse(resolvedFresh.checksumConflict);
+        assertTrue(UpdateInstaller.canDownloadInApp(resolvedFresh));
+
+        // Cached API release with empty notes accepts newly fetched Atom notes while keeping exact API size.
+        UpdateChecker.ReleaseInfo apiEmptyNotes = new UpdateChecker.ReleaseInfo(
+                "v1.4.0",
+                "v1.4.0",
+                "",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0",
+                "https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk",
+                1_800_000L,
+                shaA,
+                false);
+        UpdateChecker.ReleaseInfo apiPlusAtomNotes = UpdateRuntime.nextAvailableUpdate(
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, notesOnlyMatchA),
+                apiEmptyNotes, "1.3.0");
+        assertTrue(UpdateInstaller.canDownloadInApp(apiPlusAtomNotes));
+        assertEquals(1_800_000L, apiPlusAtomNotes.apkSizeBytes);
+        assertTrue(apiPlusAtomNotes.notes.contains("完整日志"));
+
+        // canDownloadInApp independently rejects checksumConflict=true even if URL and hex are non-null.
+        UpdateChecker.ReleaseInfo inconsistent = new UpdateChecker.ReleaseInfo(
+                "v1.4.0", "Vigil v1.4.0", "",
+                "https://github.com/qhsailing/vigil/releases/tag/v1.4.0",
+                "https://github.com/qhsailing/vigil/releases/download/v1.4.0/Vigil.apk",
+                1_800_000L, shaA, true, true);
+        assertFalse(UpdateInstaller.canDownloadInApp(inconsistent));
+
         // Rate-limited fallback page for a strictly newer tag replaces the older release.
         UpdateChecker.ReleaseInfo newerTagFallback = fallbackRelease("v1.5.0");
         assertSame(newerTagFallback, UpdateRuntime.nextAvailableUpdate(

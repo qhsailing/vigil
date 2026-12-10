@@ -29,6 +29,8 @@ final class UpdateChecker {
     static final String UPSTREAM_URL = "https://github.com/ReedGAOOO/FCMGuard-HyperOS";
     static final String LATEST_RELEASE_API = "https://api.github.com/repos/qhsailing/vigil/releases/latest";
     static final String LATEST_RELEASE_PAGE = RELEASES_URL + "/latest";
+    static final String RELEASE_EXPANDED_ASSETS_PREFIX = RELEASES_URL + "/expanded_assets/";
+    static final String RELEASES_ATOM_URL = RELEASES_URL + ".atom";
     static final String EXPECTED_APK_NAME = "Vigil.apk";
     static final int MAX_RESPONSE_BYTES = 262144;
     static final int MAX_NOTES_LENGTH = 8000;
@@ -58,19 +60,27 @@ final class UpdateChecker {
         final long apkSizeBytes;
         final String apkSha256;
         final boolean fromFallbackPage;
+        final boolean checksumConflict;
 
         ReleaseInfo(String tagName, String title, String notes, String releaseUrl,
                 String apkDownloadUrl, long apkSizeBytes) {
-            this(tagName, title, notes, releaseUrl, apkDownloadUrl, apkSizeBytes, null, false);
+            this(tagName, title, notes, releaseUrl, apkDownloadUrl, apkSizeBytes, null, false, false);
         }
 
         ReleaseInfo(String tagName, String title, String notes, String releaseUrl,
                 String apkDownloadUrl, long apkSizeBytes, String apkSha256) {
-            this(tagName, title, notes, releaseUrl, apkDownloadUrl, apkSizeBytes, apkSha256, false);
+            this(tagName, title, notes, releaseUrl, apkDownloadUrl, apkSizeBytes, apkSha256, false, false);
         }
 
         ReleaseInfo(String tagName, String title, String notes, String releaseUrl,
                 String apkDownloadUrl, long apkSizeBytes, String apkSha256, boolean fromFallbackPage) {
+            this(tagName, title, notes, releaseUrl, apkDownloadUrl, apkSizeBytes, apkSha256,
+                    fromFallbackPage, false);
+        }
+
+        ReleaseInfo(String tagName, String title, String notes, String releaseUrl,
+                String apkDownloadUrl, long apkSizeBytes, String apkSha256,
+                boolean fromFallbackPage, boolean checksumConflict) {
             this.tagName = tagName;
             this.title = title;
             this.notes = notes;
@@ -79,6 +89,7 @@ final class UpdateChecker {
             this.apkSizeBytes = apkSizeBytes;
             this.apkSha256 = apkSha256;
             this.fromFallbackPage = fromFallbackPage;
+            this.checksumConflict = checksumConflict;
         }
     }
 
@@ -258,6 +269,8 @@ final class UpdateChecker {
         }
 
         private Result checkReleasePage(String userAgent, String currentVersion) {
+            String tagName;
+            String releaseUrl;
             HttpURLConnection connection = null;
             try {
                 URL latestPage = new URL(LATEST_RELEASE_PAGE);
@@ -271,25 +284,128 @@ final class UpdateChecker {
                     return Result.error();
                 }
                 URL releasePage = new URL(latestPage, location);
-                String releaseUrl = releasePage.toExternalForm();
+                releaseUrl = releasePage.toExternalForm();
                 String path = releasePage.toURI().getPath();
                 if (!isTrustedGitHubRepoUrl(releaseUrl) || releasePage.getQuery() != null
                         || releasePage.getRef() != null || !path.startsWith(RELEASE_TAG_PATH)) {
                     return Result.error();
                 }
-                String tagName = path.substring(RELEASE_TAG_PATH.length());
-                if (!tagName.matches("[0-9A-Za-z.+-]+")) {
+                tagName = path.substring(RELEASE_TAG_PATH.length());
+                if (!tagName.matches("[0-9A-Za-z.+-]+") || tagName.contains("..")) {
                     return Result.error();
                 }
-                return compareRelease(
-                        new ReleaseInfo(tagName, tagName, "", releaseUrl, null, -1L, null, true),
-                        currentVersion);
             } catch (IOException | URISyntaxException | RuntimeException e) {
                 return Result.error();
             } finally {
                 if (connection != null) {
                     connection.disconnect();
                 }
+            }
+
+            Integer comparison = compareVersions(tagName, currentVersion);
+            if (comparison == null) {
+                return Result.error();
+            }
+            if (comparison <= 0) {
+                return compareRelease(
+                        new ReleaseInfo(tagName, tagName, "", releaseUrl, null, -1L, null, true),
+                        currentVersion);
+            }
+
+            // Enrich rate-limited updates from rate-limit-free GitHub web endpoints so changelog
+            // notes and verified in-app APK downloads still work behind shared VPN/proxy IPs.
+            String expectedAssetsPath = "/qhsailing/vigil/releases/expanded_assets/" + tagName;
+            String assetsHtml = fetchTrustedGitHubText(
+                    RELEASE_EXPANDED_ASSETS_PREFIX + tagName, expectedAssetsPath, userAgent, "text/html");
+            UpdateWebFallbackParser.ExpandedApkAsset asset =
+                    UpdateWebFallbackParser.parseExpandedAssetsHtml(assetsHtml, tagName);
+
+            String atomXml = fetchTrustedGitHubText(
+                    RELEASES_ATOM_URL, "/qhsailing/vigil/releases.atom",
+                    userAgent, "application/atom+xml, application/xml");
+            UpdateWebFallbackParser.AtomReleaseEntry atomEntry =
+                    UpdateWebFallbackParser.parseReleaseAtomFeed(atomXml, tagName);
+
+            String title = (atomEntry != null && atomEntry.title != null && !atomEntry.title.isEmpty())
+                    ? atomEntry.title : tagName;
+            String rawBody = atomEntry != null ? atomEntry.rawMarkdownNotes : null;
+            String notes = sanitizeNotes(rawBody);
+            String apkDownloadUrl = asset != null ? asset.downloadUrl : null;
+            UpdateInstaller.Sha256Resolution sha256Resolution = asset == null
+                    ? new UpdateInstaller.Sha256Resolution(null, false)
+                    : UpdateInstaller.resolveReleaseApkSha256Detailed(
+                            asset.sha256, asset.digestConflict, rawBody, asset.name);
+            if (sha256Resolution.conflict && cachedRelease != null
+                    && tagName.equals(cachedRelease.tagName)) {
+                // Invalidate pre-conflict ETag cache so a later API 304 cannot resurrect it.
+                cachedUrl = null;
+                cachedEtag = null;
+                cachedRelease = null;
+                CacheObserver observer = cacheObserver;
+                if (observer != null) {
+                    try {
+                        observer.onCacheUpdated(null, null, null);
+                    } catch (RuntimeException ignored) { }
+                }
+            }
+            return compareRelease(
+                    new ReleaseInfo(tagName, title, notes, releaseUrl, apkDownloadUrl, -1L,
+                            sha256Resolution.sha256, true, sha256Resolution.conflict),
+                    currentVersion);
+        }
+
+        private String fetchTrustedGitHubText(String initialUrl, String expectedExactPath,
+                String userAgent, String acceptHeader) {
+            URL currentUrl;
+            try {
+                currentUrl = new URL(initialUrl);
+            } catch (MalformedURLException e) {
+                return null;
+            }
+            for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
+                if (!isAllowedExactGitHubPath(currentUrl, expectedExactPath)) {
+                    return null;
+                }
+                HttpURLConnection connection = null;
+                try {
+                    connection = connections.open(currentUrl);
+                    configureConnection(connection, userAgent);
+                    if (acceptHeader != null) {
+                        connection.setRequestProperty("Accept", acceptHeader);
+                    }
+                    int code = connection.getResponseCode();
+                    if (UpdateHttp.isRedirectStatus(code)) {
+                        String location = asNonEmptyString(connection.getHeaderField("Location"));
+                        if (location == null || redirect == MAX_REDIRECTS) {
+                            return null;
+                        }
+                        currentUrl = new URL(currentUrl, location);
+                        continue;
+                    }
+                    if (code != HttpURLConnection.HTTP_OK
+                            || connection.getContentLengthLong() > MAX_RESPONSE_BYTES) {
+                        return null;
+                    }
+                    return readBoundedUtf8(connection.getInputStream(), MAX_RESPONSE_BYTES);
+                } catch (IOException | RuntimeException e) {
+                    return null;
+                } finally {
+                    if (connection != null) {
+                        connection.disconnect();
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static boolean isAllowedExactGitHubPath(URL url, String expectedExactPath) {
+            if (url == null || expectedExactPath == null) return false;
+            if (!isTrustedGitHubRepoUrl(url.toExternalForm())) return false;
+            if (url.getQuery() != null || url.getRef() != null) return false;
+            try {
+                return expectedExactPath.equals(url.toURI().getRawPath());
+            } catch (URISyntaxException e) {
+                return false;
             }
         }
     }
@@ -366,9 +482,11 @@ final class UpdateChecker {
             }
         }
 
-        String apkSha256 = apkDownloadUrl == null ? null
-                : UpdateInstaller.resolveReleaseApkSha256(apkAssetDigest, rawBody, apkName);
-        ReleaseInfo info = new ReleaseInfo(tagName, title, notes, releaseUrl, apkDownloadUrl, apkSizeBytes, apkSha256);
+        UpdateInstaller.Sha256Resolution sha256Resolution = apkDownloadUrl == null
+                ? new UpdateInstaller.Sha256Resolution(null, false)
+                : UpdateInstaller.resolveReleaseApkSha256Detailed(apkAssetDigest, false, rawBody, apkName);
+        ReleaseInfo info = new ReleaseInfo(tagName, title, notes, releaseUrl, apkDownloadUrl,
+                apkSizeBytes, sha256Resolution.sha256, false, sha256Resolution.conflict);
         return compareRelease(info, currentVersion);
     }
 
