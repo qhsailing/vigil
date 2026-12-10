@@ -2,6 +2,69 @@ plugins {
     id 'com.android.application'
 }
 
+def validateAnalyticsBuildEnv = { String rawEndpoint, String rawApiKey ->
+    boolean hasEndpoint = rawEndpoint != null && !rawEndpoint.trim().isEmpty()
+    boolean hasApiKey = rawApiKey != null && !rawApiKey.trim().isEmpty()
+    if (!hasEndpoint && !hasApiKey) {
+        return ['', '']
+    }
+    if (!hasEndpoint || !hasApiKey) {
+        throw new GradleException(
+                'Both VIGIL_POSTHOG_ENDPOINT and VIGIL_POSTHOG_API_KEY must be set together.')
+    }
+    for (int i = 0; i < rawEndpoint.length(); i++) {
+        char c = rawEndpoint.charAt(i)
+        if (c < 0x20 || c == 0x7F) {
+            throw new GradleException('Invalid VIGIL_POSTHOG_ENDPOINT: control characters are not allowed.')
+        }
+    }
+    String cleanEndpoint = rawEndpoint.trim()
+    try {
+        URL parsed = new URL(cleanEndpoint)
+        parsed.toURI()
+        if (!'https'.equalsIgnoreCase(parsed.protocol)
+                || parsed.host == null || parsed.host.isEmpty()
+                || parsed.userInfo != null || parsed.query != null || parsed.ref != null
+                || (parsed.port != -1 && parsed.port != 443)) {
+            throw new GradleException('Invalid VIGIL_POSTHOG_ENDPOINT: expected an HTTPS URL without query or credentials.')
+        }
+    } catch (GradleException ge) {
+        throw ge
+    } catch (Exception ignored) {
+        throw new GradleException('Invalid VIGIL_POSTHOG_ENDPOINT: malformed URL.')
+    }
+    for (int i = 0; i < rawApiKey.length(); i++) {
+        char c = rawApiKey.charAt(i)
+        if (c < 0x20 || c == 0x7F) {
+            throw new GradleException('Invalid VIGIL_POSTHOG_API_KEY: control characters are not allowed.')
+        }
+    }
+    String cleanKey = rawApiKey.trim()
+    if (!cleanKey.startsWith('phc_') || cleanKey.length() < 8 || cleanKey.length() > 128) {
+        throw new GradleException(
+                'Invalid VIGIL_POSTHOG_API_KEY: expected a public PostHog project token starting with phc_.')
+    }
+    for (int i = 0; i < cleanKey.length(); i++) {
+        char c = cleanKey.charAt(i)
+        if (c < 0x21 || c > 0x7E) {
+            throw new GradleException('Invalid VIGIL_POSTHOG_API_KEY: expected printable ASCII without spaces.')
+        }
+    }
+    return [cleanEndpoint, cleanKey]
+}
+
+def toJavaStringLiteral = { String clean ->
+    String value = clean ?: ''
+    StringBuilder sb = new StringBuilder('"')
+    for (int i = 0; i < value.length(); i++) {
+        char c = value.charAt(i)
+        if (c == ('\\' as char) || c == ('"' as char)) sb.append('\\')
+        sb.append(c)
+    }
+    sb.append('"')
+    return sb.toString()
+}
+
 android {
     namespace 'com.vigil.app'
     compileSdk {
@@ -16,6 +79,9 @@ android {
         versionCode 17
         versionName "1.4.1"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        buildConfigField "String", "ANALYTICS_ENDPOINT", '""'
+        buildConfigField "String", "ANALYTICS_API_KEY", '""'
+        buildConfigField "String", "ANALYTICS_CHANNEL", '"debug"'
     }
 
     signingConfigs {
@@ -31,6 +97,16 @@ android {
 
     buildTypes {
         release {
+            def validated = validateAnalyticsBuildEnv(
+                    System.getenv('VIGIL_POSTHOG_ENDPOINT'),
+                    System.getenv('VIGIL_POSTHOG_API_KEY'))
+            def rawReleaseMode = (System.getenv('VIGIL_RELEASE_MODE') ?: '').trim()
+            def resolvedChannel = (rawReleaseMode in ['preview', 'prerelease', 'stable'])
+                    ? rawReleaseMode
+                    : (defaultConfig.versionName.contains('-') ? 'prerelease' : 'stable')
+            buildConfigField "String", "ANALYTICS_ENDPOINT", toJavaStringLiteral(validated[0])
+            buildConfigField "String", "ANALYTICS_API_KEY", toJavaStringLiteral(validated[1])
+            buildConfigField "String", "ANALYTICS_CHANNEL", toJavaStringLiteral(resolvedChannel)
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'

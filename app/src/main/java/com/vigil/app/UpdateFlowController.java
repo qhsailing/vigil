@@ -71,6 +71,10 @@ final class UpdateFlowController {
         }
 
         default void onDialogsChanged(UpdateFlowController controller) { }
+
+        default String analyticsSurface() {
+            return "about";
+        }
     }
 
     private final AppCompatActivity activity;
@@ -231,7 +235,7 @@ final class UpdateFlowController {
 
         if (UpdateInstaller.canDownloadInApp(release)) {
             builder.setPositiveButton(R.string.about_update_download_apk,
-                    (d, w) -> startApkDownload(release));
+                    (d, w) -> startApkDownload(release, autoPrompt, false));
             builder.setNeutralButton(R.string.about_update_open_release,
                     (d, w) -> host.openExternalUrl(releasePageUrl));
         } else {
@@ -255,6 +259,10 @@ final class UpdateFlowController {
     }
 
     void startApkDownload(UpdateChecker.ReleaseInfo release) {
+        startApkDownload(release, false, false);
+    }
+
+    void startApkDownload(UpdateChecker.ReleaseInfo release, boolean autoPrompt, boolean isRetry) {
         if (release == null || activity.isFinishing() || activity.isDestroyed() || downloadWorker.isShutdown()) {
             return;
         }
@@ -265,6 +273,8 @@ final class UpdateFlowController {
             return;
         }
         if (downloadingUpdate) return;
+        AnalyticsRuntime.recordUpdateInstallStart(
+                activity, release, host.analyticsSurface(), autoPrompt, isRetry, canInstallPackages());
         cancelActiveReverify();
         clearPendingInstall(true);
         downloadingUpdate = true;
@@ -439,7 +449,8 @@ final class UpdateFlowController {
         AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
                 .setTitle(R.string.about_update_download_failed_title)
                 .setMessage(messageRes)
-                .setPositiveButton(R.string.about_update_retry, (d, w) -> startApkDownload(release))
+                .setPositiveButton(R.string.about_update_retry,
+                        (d, w) -> startApkDownload(release, false, true))
                 .setNeutralButton(R.string.about_update_open_release,
                         (d, w) -> host.openExternalUrl(releasePageUrl))
                 .setNegativeButton(R.string.about_close_action, null)

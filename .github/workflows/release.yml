@@ -122,6 +122,9 @@ jobs:
           FCMGUARD_STORE_PASSWORD: ${{ secrets.FCMGUARD_STORE_PASSWORD }}
           FCMGUARD_KEY_ALIAS: ${{ secrets.FCMGUARD_KEY_ALIAS }}
           FCMGUARD_KEY_PASSWORD: ${{ secrets.FCMGUARD_KEY_PASSWORD }}
+          VIGIL_POSTHOG_ENDPOINT: ${{ secrets.VIGIL_POSTHOG_ENDPOINT }}
+          VIGIL_POSTHOG_API_KEY: ${{ secrets.VIGIL_POSTHOG_API_KEY }}
+          VIGIL_RELEASE_MODE: ${{ steps.meta.outputs.mode }}
         run: |
           ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --stacktrace
           python3 tools/check_apk_abi.py app/build/outputs/apk/release/*.apk

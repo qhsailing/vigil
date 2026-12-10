@@ -122,7 +122,18 @@ public class ChooseAppsActivity extends AppCompatActivity {
         recycler.setSaveEnabled(false);
         recycler.setItemAnimator(null);
         adapter = new AppPickerAdapter(this, (packageName, checked) -> {
+            boolean wasSelected = workingSelected.contains(packageName);
             workingSelected = DiagnosticPreferences.setSelected(this, packageName, checked);
+            if (checked && !wasSelected) {
+                boolean declaresFcm = false;
+                for (FcmAppScanner.AppEntry entry : catalog) {
+                    if (packageName.equals(entry.packageName)) {
+                        declaresFcm = entry.declaresFcm;
+                        break;
+                    }
+                }
+                AnalyticsRuntime.recordWatchedAppAdded(this, packageName, declaresFcm, null, null, null, null);
+            }
             renderPicker();
         });
         recycler.setAdapter(adapter);

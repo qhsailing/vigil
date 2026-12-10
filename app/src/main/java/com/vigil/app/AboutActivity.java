@@ -193,6 +193,7 @@ public class AboutActivity extends AppCompatActivity {
                 R.string.about_env_copied));
         ui(R.id.aboutShareRow).setOnClickListener(v -> shareApp());
         ui(R.id.aboutAppInfoRow).setOnClickListener(v -> {
+            AnalyticsRuntime.recordSettingsShortcutClick(this, "own_app_info", "about", null, null);
             if (!HyperOsSettings.openApplicationSettings(this, getPackageName())) {
                 showMessage(getString(R.string.page_missing));
             }

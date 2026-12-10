@@ -310,8 +310,8 @@
     <string name="about_upstream_title">开源来源与致谢</string>
     <string name="about_upstream_summary">基于 ReedGAOOO/FCMGuard-HyperOS 开发</string>
     <string name="about_privacy_title">隐私与运行边界</string>
-    <string name="about_privacy_summary">默认严格只读、零后台常驻、无任何数据收集</string>
-    <string name="about_privacy_body">Vigil 默认保持严格只读，无任何后台服务或常驻通知，也不收集或上传任何使用数据。\n\n诊断状态仅保存在本地。仅当你在 HyperOS 设备的「设置」中主动点击「通过 Shizuku 加入防冻结名单」并确认时，Vigil 才会通过已授权的 Shizuku 执行一次写入，将 com.google.android.gms 追加至 MILLET_NO_RESTRICT_APP，完成后临时辅助进程立即退出。仅在前台使用且网络切换、或你主动点击「刷新」「尝试重连」时，应用才会检测 Google 推送服务器（mtalk.google.com）连通性；仅在前台打开应用自动检查更新、或你主动点击「检查更新」「下载并安装」时，才会请求 GitHub Releases。</string>
+    <string name="about_privacy_summary">默认严格只读、零后台常驻、仅限前台匿名统计</string>
+    <string name="about_privacy_body">Vigil 默认保持严格只读，无任何后台服务或常驻通知。\n\ndumpsys 原始输出仅在本机解析。仅当你在 HyperOS 设备的「设置」中主动点击「通过 Shizuku 加入防冻结名单」并确认时，Vigil 才会通过已授权的 Shizuku 执行一次写入，将 com.google.android.gms 追加至 MILLET_NO_RESTRICT_APP，完成后临时辅助进程立即退出。仅在首次进入前台、回到前台补做挂起检测、前台网络切换，或你主动点击「刷新」「尝试重连」时，应用才会检测 Google 推送服务器（mtalk.google.com）连通性；仅在前台打开应用自动检查更新、或你主动点击「检查更新」「下载并安装」时，才会请求 GitHub Releases。\n\n官方签名发布版内置严格仅限前台的匿名使用统计（经 HTTPS 发送至 PostHog 或发布版配置的转发端点），用于改进 HyperOS 与热门应用兼容性。常规事件仅使用沙盒随机 UUID，仅上报分桶后的粗粒度结果，不含硬件标识、设备型号、应用包名或 dumpsys 原始文本（上报内容中 $ip 覆写为 0.0.0.0）；关注应用的包名与推送兼容态不附带安装 UUID，采用一次性随机 ID 与 UTC 日级时间戳错峰单条发送，避免在分析平台中直接按用户关联。Debug 及未配置密钥的源码自编译版本不会发送任何统计请求。</string>
     <string name="about_close_action">关闭</string>
     <string name="gms_guard_title">Play 服务防冻结（省电无限制名单）</string>
     <string name="gms_guard_gms_unavailable">未检测到已启用的 Google Play 服务。</string>

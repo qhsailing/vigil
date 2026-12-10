@@ -20,6 +20,13 @@ Keep a private, backed-up JKS/PKCS12 keystore. Never commit or attach the keysto
 | `FCMGUARD_KEY_ALIAS` | Signing alias |
 | `FCMGUARD_KEY_PASSWORD` | Key password |
 
+Optional release-only analytics environment variables (leave unset for a zero-telemetry source build; see [docs/ANALYTICS.md](ANALYTICS.md#english)):
+
+| Variable | Value |
+| --- | --- |
+| `VIGIL_POSTHOG_ENDPOINT` | HTTPS PostHog `/batch/` URL or custom reverse proxy |
+| `VIGIL_POSTHOG_API_KEY` | PostHog public project API key (`phc_...`) |
+
 ```sh
 ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
 "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs \
