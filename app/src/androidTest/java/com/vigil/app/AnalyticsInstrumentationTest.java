@@ -198,7 +198,7 @@ public class AnalyticsInstrumentationTest {
         AnalyticsRuntime.configuredOverrideForTest = true;
         AnalyticsRuntime.transportOverrideForTest = recorder.transport;
         AnalyticsRuntime.flushDelayOverrideMsForTest = 60_000L;
-        AnalyticsRuntime.unlinkedDelayOverrideMsForTest = 12_000L;
+        AnalyticsRuntime.unlinkedDelayOverrideMsForTest = 5_000L;
         AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 100_000L;
         AnalyticsRuntime.onlineOverrideForTest = true;
         AnalyticsRuntime.foregroundOverrideForTest = true;
@@ -240,13 +240,13 @@ public class AnalyticsInstrumentationTest {
         assertEquals("Daily sample quota must not be consumed before delivery",
                 0L, AnalyticsPreferences.prefs(context).getLong(AnalyticsPreferences.KEY_LAST_WATCHED_SAMPLE_MS, 0L));
 
-        // 2) At 11_999ms after regular batch, unlinked signal must STILL NOT send.
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 111_999L;
+        // 2) At 4_999ms after regular batch, unlinked signal must STILL NOT send.
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 104_999L;
         AnalyticsRuntime.flushNowForTest();
-        assertEquals("Regular -> unlinked stagger must hold for the full 12_000ms", 1, recorder.payloads.size());
+        assertEquals("Regular -> unlinked stagger must hold for the full 5_000ms", 1, recorder.payloads.size());
 
-        // 3) Once 12_000ms has elapsed, exactly ONE isolated single-app signal sends.
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 112_000L;
+        // 3) Once 5_000ms has elapsed, exactly ONE isolated single-app signal sends.
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 105_000L;
         AnalyticsRuntime.flushNowForTest();
         assertEquals(2, recorder.payloads.size());
         assertEquals(1, AnalyticsRuntime.queuedUnlinkedCountForTest());
@@ -254,24 +254,27 @@ public class AnalyticsInstrumentationTest {
                 AnalyticsPreferences.prefs(context).getLong(AnalyticsPreferences.KEY_LAST_WATCHED_SAMPLE_MS, 0L) > 0L);
 
         // 4) Bidirectional stagger: enqueueing a regular event right after an unlinked signal must
-        // ALSO wait the full 12_000ms before either the regular batch or next unlinked signal sends.
+        // ALSO wait the full 5_000ms before either the regular batch or next unlinked signal sends.
         AnalyticsRuntime.recordTabView(context, "settings", "bottom_nav");
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 123_999L;
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 109_999L;
         AnalyticsRuntime.flushNowForTest();
-        assertEquals("Unlinked -> regular stagger must hold for the full 12_000ms", 2, recorder.payloads.size());
+        assertEquals("Unlinked -> regular stagger must hold for the full 5_000ms", 2, recorder.payloads.size());
 
-        // 5) After 12s, regular batch sends (still never back-to-back with remaining unlinked item).
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 124_000L;
+        // 5) After 5_000ms, fair alternation lets regular batch send (never back-to-back with unlinked).
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 110_000L;
         AnalyticsRuntime.flushNowForTest();
         assertEquals(3, recorder.payloads.size());
         assertEquals(0, AnalyticsRuntime.queuedRegularCountForTest());
         assertEquals(1, AnalyticsRuntime.queuedUnlinkedCountForTest());
 
-        // 6) After another 12s, the second single-app signal sends.
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 136_000L;
+        // 6) After another 5_000ms, even if another regular event is enqueued, fair alternation
+        // guarantees the remaining single-app signal gets its turn without starvation!
+        AnalyticsRuntime.recordTabView(context, "connection", "bottom_nav");
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 115_000L;
         AnalyticsRuntime.flushNowForTest();
         assertEquals(4, recorder.payloads.size());
         assertEquals(0, AnalyticsRuntime.queuedUnlinkedCountForTest());
+        assertEquals(1, AnalyticsRuntime.queuedRegularCountForTest());
 
         String regularPayload1 = recorder.payloads.get(0);
         String regularPayload2 = recorder.payloads.get(2);
@@ -369,7 +372,7 @@ public class AnalyticsInstrumentationTest {
 
         AnalyticsRuntime.transportOverrideForTest = blockingTransport;
         AnalyticsRuntime.flushDelayOverrideMsForTest = 60_000L;
-        AnalyticsRuntime.unlinkedDelayOverrideMsForTest = 12_000L;
+        AnalyticsRuntime.unlinkedDelayOverrideMsForTest = 5_000L;
         AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 300_000L;
         AnalyticsRuntime.foregroundOverrideForTest = true;
         AnalyticsRuntime.recordWatchedAppAdded(context, "org.telegram.messenger", true, null, null, null, null);
@@ -391,16 +394,16 @@ public class AnalyticsInstrumentationTest {
         assertEquals(1, AnalyticsRuntime.queuedUnlinkedCountForTest());
 
         // Quick return to foreground after ABORTED_AFTER_WRITE on an unlinked signal must STILL
-        // block a newly enqueued regular batch for the full 12_000ms bidirectional stagger.
+        // block a newly enqueued regular batch for the full 5_000ms bidirectional stagger.
         AnalyticsRuntime.transportOverrideForTest = recorder.transport;
         AnalyticsRuntime.foregroundOverrideForTest = true;
         AnalyticsRuntime.recordTabView(context, "apps", "bottom_nav");
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 311_999L;
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 304_999L;
         AnalyticsRuntime.flushNowForTest();
-        assertEquals("ABORTED_AFTER_WRITE must preserve 12_000ms unlinked -> regular stagger",
+        assertEquals("ABORTED_AFTER_WRITE must preserve 5_000ms unlinked -> regular stagger",
                 0, recorder.payloads.size());
 
-        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 312_000L;
+        AnalyticsRuntime.elapsedRealtimeOverrideMsForTest = 305_000L;
         AnalyticsRuntime.flushNowForTest();
         assertEquals(1, recorder.payloads.size());
         assertTrue(recorder.payloads.get(0).contains("\"event\":\"tab_view\""));

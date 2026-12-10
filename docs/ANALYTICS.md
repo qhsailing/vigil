@@ -27,7 +27,7 @@ Vigil 的官方签名发布版内置了零第三方 SDK、严格仅限前台运�
    - **不附带安装 UUID**：每条使用全新的一次性随机 UUIDv4；
    - **日期级粗化时间**：`timestamp` 截断为 UTC 当日零点（`YYYY-MM-DDT00:00:00Z`），不携带秒级时间；
    - **去除交叉指纹维度**：不附带 `android_api`、`locale`、`theme_mode`、`app_version_code`、`channel` 或 `$lib_version`，仅保留最小化的 `$lib` 与 `rom_family`；
-   - **双向错峰单条发送**：单次前台发送最多仅发 1 条单元素请求，且在常规批次与单条请求之间（双向：常规后延后单条、单条后同样延后常规）以及相邻单条请求之间，均于实际发送入口强制插入 12~35 秒随机前台间隔（离开前台立即取消）。
+   - **双向错峰单条发送**：单次前台发送最多仅发 1 条单元素请求，且在常规批次与单条请求之间（双向：常规后延后单条、单条后同样延后常规，并在双方就绪时公平轮转避免饥饿）以及相邻单条请求之间，均于实际发送入口强制插入 5~12 秒随机前台间隔（离开前台立即取消）。
    - 该机制可避免在分析平台中直接按用户聚合出完整应用列表；同时如实说明，若未部署剥离 IP 的边缘反代，传输层仍存在网络源 IP 与服务端到达时刻等固有网络元数据。
 
 ## 事件与字段清单
@@ -131,7 +131,7 @@ Official signed releases of Vigil include zero-SDK, strictly foreground-only ano
 Each foreground flush sends either one regular batch **or** one single-app signal — never both back-to-back:
 
 1. **Regular anonymous events (12 types)**: Tied only to a random sandbox UUIDv4 (destroyed on uninstall or app data clear) and blocked at the serializer boundary from carrying any package-name keys. Batched in one foreground POST.
-2. **Single-app compatibility signals (`watched_app_signal`)**: Queued when watching an app (`watch_added`) or at most once per 24 hours (recorded only after a sample actually delivers, with monotonic anti-rollback protection) for a shuffled sample of up to 8 watched apps (`daily_sample`). Each app is sent in its **own single-event foreground POST** with a **fresh one-time random UUIDv4**, a **UTC day-level timestamp** (`YYYY-MM-DDT00:00:00Z`), stripped cross-fingerprinting fields (no `install_id`, `$lib_version`, `channel`, `app_version_code`, `android_api`, `locale`, or `theme_mode`), and a **bidirectional 12–35 second randomized foreground stagger** enforced in both directions relative to regular batches and adjacent single-app dispatches.
+2. **Single-app compatibility signals (`watched_app_signal`)**: Queued when watching an app (`watch_added`) or at most once per 24 hours (recorded only after a sample actually delivers, with monotonic anti-rollback protection) for a shuffled sample of up to 8 watched apps (`daily_sample`). Each app is sent in its **own single-event foreground POST** with a **fresh one-time random UUIDv4**, a **UTC day-level timestamp** (`YYYY-MM-DDT00:00:00Z`), stripped cross-fingerprinting fields (no `install_id`, `$lib_version`, `channel`, `app_version_code`, `android_api`, `locale`, or `theme_mode`), and a **bidirectional 5–12 second randomized foreground stagger** (with fair alternation when both queues are ready) enforced in both directions relative to regular batches and adjacent single-app dispatches.
 
 ### Event Catalog
 

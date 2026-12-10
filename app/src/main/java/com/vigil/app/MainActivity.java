@@ -364,6 +364,7 @@ public class MainActivity extends AppCompatActivity {
         bottomNav.setOnItemSelectedListener(item -> {
             if (syncingBottomNav) return true;
             int next = normalizeTabId(item.getItemId());
+            if (next == selectedTabId) return true;
             selectedTabId = next;
             applyTabVisibility(next);
             AnalyticsRuntime.recordTabView(this, tabKey(next), "bottom_nav");
@@ -3478,8 +3479,14 @@ public class MainActivity extends AppCompatActivity {
         boolean enhancedSettled = !ownAccess
                 || (currentFcm != EnhancedStatus.Result.NOT_CHECKED
                         && currentFcm != EnhancedStatus.Result.CHECKING);
+        boolean envSettled = lastEnvProbeState != null
+                && lastEnvProbeState != NetworkProbe.State.NOT_CHECKED
+                && lastEnvEval != null
+                && lastEnvEval.badgeState() != EnvironmentUiModel.BadgeState.CHECKING
+                && lastEnvPolicyRevision > 0;
         if (!force) {
-            if (!appsLoaded || PushRuntime.busy() || PushRuntime.isDiagnosticsBusy() || !enhancedSettled) {
+            if (!appsLoaded || PushRuntime.busy() || PushRuntime.isDiagnosticsBusy()
+                    || !enhancedSettled || !envSettled) {
                 return;
             }
         }

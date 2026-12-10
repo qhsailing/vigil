@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit;
  *   fresh one-time random UUIDv4 and UTC day-level timestamp, stripped of cross-fingerprinting
  *   fields (`install_id`, `android_api`, `locale`, `theme_mode`, `app_version_code`, `channel`,
  *   `$lib_version`), and dispatched in isolated single-event foreground POSTs with bidirectional
- *   12–35s randomized stagger relative to regular batches and adjacent single-app requests.
+ *   5–12s randomized stagger relative to regular batches and adjacent single-app requests.
  *
  * Never runs background services, jobs, wake locks, or post-background network flushes.
  */
@@ -43,8 +43,8 @@ final class AnalyticsRuntime {
     static final int MAX_SEND_ATTEMPTS = 2;
 
     static final long NORMAL_FLUSH_DELAY_MS = 2_500L;
-    static final long UNLINKED_STAGGER_MIN_MS = 12_000L;
-    static final long UNLINKED_STAGGER_MAX_MS = 35_000L;
+    static final long UNLINKED_STAGGER_MIN_MS = 5_000L;
+    static final long UNLINKED_STAGGER_MAX_MS = 12_000L;
     static final long TRANSIENT_COOLDOWN_MS = 60_000L;
     static final long MAX_EVENT_AGE_MS = 10L * 60_000L;
     private static final long SHIZUKU_GRANT_SUPPRESS_EXTERNAL_MS = 10_000L;
@@ -69,9 +69,10 @@ final class AnalyticsRuntime {
     private static boolean dailySampleInFlight;
     private static long cooldownUntilElapsedMs;
 
-    // Bidirectional spacing between regular batches and single-app signals.
+    // Bidirectional spacing and fair alternation between regular batches and single-app signals.
     private static long nextRegularAllowedElapsedMs;
     private static long nextUnlinkedAllowedElapsedMs;
+    private static boolean lastFlushWasRegular;
     private static AnalyticsTransport.CancelHandle activeCancelHandle;
 
     // Session deduplication state (protected by LOCK).
@@ -828,7 +829,11 @@ final class AnalyticsRuntime {
                 scheduleFlush();
                 return;
             }
-            sendRegular = regularReady;
+            if (regularReady && unlinkedReady) {
+                sendRegular = !lastFlushWasRegular;
+            } else {
+                sendRegular = regularReady;
+            }
             epoch = dispatchEpoch;
             cancelHandle = new AnalyticsTransport.CancelHandle();
             activeCancelHandle = cancelHandle;
@@ -910,6 +915,7 @@ final class AnalyticsRuntime {
                     if (outcome == AnalyticsTransport.SendOutcome.ABORTED_BEFORE_WRITE) {
                         return;
                     }
+                    lastFlushWasRegular = true;
                     if (outcome == AnalyticsTransport.SendOutcome.ABORTED_AFTER_WRITE) {
                         // Body may have reached the server; preserve regular -> unlinked stagger.
                         nextUnlinkedAllowedElapsedMs = Math.max(
@@ -941,6 +947,7 @@ final class AnalyticsRuntime {
                     if (outcome == AnalyticsTransport.SendOutcome.ABORTED_BEFORE_WRITE) {
                         return;
                     }
+                    lastFlushWasRegular = false;
                     if (outcome == AnalyticsTransport.SendOutcome.ABORTED_AFTER_WRITE) {
                         // Body may have reached the server; preserve bidirectional stagger in both directions.
                         long nowElapsed = nowElapsedMs();
@@ -1198,6 +1205,7 @@ final class AnalyticsRuntime {
             cooldownUntilElapsedMs = 0L;
             nextRegularAllowedElapsedMs = 0L;
             nextUnlinkedAllowedElapsedMs = 0L;
+            lastFlushWasRegular = false;
             flushInFlight = false;
             dailySampleInFlight = false;
             lastAppOpenSessionId = -1L;
