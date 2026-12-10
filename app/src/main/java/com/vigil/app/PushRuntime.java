@@ -53,11 +53,22 @@ final class PushRuntime {
             return lockedAppsFromDump ? new AppPolicy(whitelist, null, false) : this;
         }
     }
-    record PolicySnapshot(AppPolicy appPolicy, SystemPushPolicy systemPolicy, int revision) {
+    record PolicySnapshot(
+            AppPolicy appPolicy,
+            SystemPushPolicy systemPolicy,
+            int revision,
+            long greezerMeasuredElapsed,
+            long greezerCacheGeneration) {
         static final PolicySnapshot INITIAL = new PolicySnapshot(
                 new AppPolicy(null, null),
                 new SystemPushPolicy(null, null, null),
-                0);
+                0,
+                0L,
+                -1L);
+
+        PolicySnapshot(AppPolicy appPolicy, SystemPushPolicy systemPolicy, int revision) {
+            this(appPolicy, systemPolicy, revision, 0L, -1L);
+        }
     }
     record ProbeSnapshot(int sequence, int networkRevision, NetworkProbe.State state, long checkedAt) {
         static final ProbeSnapshot INITIAL = new ProbeSnapshot(0, 0, NetworkProbe.State.NOT_CHECKED, 0L);
@@ -123,8 +134,11 @@ final class PushRuntime {
             PolicySnapshot current = policySnapshot;
             AppPolicy strippedApp = current.appPolicy().withoutPrivilegedSignals();
             SystemPushPolicy strippedPolicy = current.systemPolicy().withoutDiagnosticDumpSignals();
-            if (!strippedApp.equals(current.appPolicy()) || !strippedPolicy.equals(current.systemPolicy())) {
-                policySnapshot = new PolicySnapshot(strippedApp, strippedPolicy, current.revision());
+            if (!strippedApp.equals(current.appPolicy())
+                    || !strippedPolicy.equals(current.systemPolicy())
+                    || current.greezerMeasuredElapsed() != 0L
+                    || current.greezerCacheGeneration() != -1L) {
+                policySnapshot = new PolicySnapshot(strippedApp, strippedPolicy, current.revision(), 0L, -1L);
                 strippedSnapshot = true;
             }
         }
@@ -241,6 +255,8 @@ final class PushRuntime {
                     boolean foregroundActive = !FOREGROUND_LISTENERS.isEmpty();
 
                     GreezerParser.Report freezer = null;
+                    long freezerMeasuredElapsed = 0L;
+                    long freezerCacheGeneration = -1L;
                     DeviceIdleParser.DeepDozeInfo deepDoze = null;
                     boolean needDiagnostics = false;
 
@@ -265,6 +281,10 @@ final class PushRuntime {
                                 cachedDiag.deepDoze(),
                                 cachedDiag.deepDozeFresh());
                         freezer = resolved.gmsFreezer();
+                        if (cachedDiag.greezerFresh() && freezer != null) {
+                            freezerMeasuredElapsed = cachedDiag.greezerMeasuredElapsed();
+                            freezerCacheGeneration = cachedDiag.generation();
+                        }
                         deepDoze = resolved.deepDoze();
                     }
 
@@ -272,7 +292,9 @@ final class PushRuntime {
                     policySnapshot = new PolicySnapshot(
                             new AppPolicy(whitelist, lockedApps, lockedFromDump),
                             SystemPushPolicy.evaluate(gms, gmsDoze, autoSync, freezer, deepDoze),
-                            rev);
+                            rev,
+                            freezerMeasuredElapsed,
+                            freezerCacheGeneration);
                     done = rev == requestedPolicyRevision;
                     if (done) refreshing = false;
 
@@ -320,8 +342,17 @@ final class PushRuntime {
         SystemPushPolicy reconciled = current.systemPolicy().withDiagnosticSignals(
                 peek.greezerFresh() ? peek.gmsFreezer() : null,
                 peek.deepDozeFresh() ? peek.deepDoze() : null);
-        if (!reconciled.equals(current.systemPolicy())) {
-            policySnapshot = new PolicySnapshot(current.appPolicy(), reconciled, current.revision());
+        long nextMeasured = peek.greezerFresh() && reconciled.gmsFreezer() != null
+                ? peek.greezerMeasuredElapsed()
+                : 0L;
+        long nextGen = peek.greezerFresh() && reconciled.gmsFreezer() != null
+                ? peek.generation()
+                : -1L;
+        if (!reconciled.equals(current.systemPolicy())
+                || current.greezerMeasuredElapsed() != nextMeasured
+                || current.greezerCacheGeneration() != nextGen) {
+            policySnapshot = new PolicySnapshot(
+                    current.appPolicy(), reconciled, current.revision(), nextMeasured, nextGen);
             return true;
         }
         return false;
@@ -435,9 +466,17 @@ final class PushRuntime {
                                 PolicySnapshot current = policySnapshot;
                                 SystemPushPolicy merged = current.systemPolicy().withDiagnosticSignals(
                                         diagResult.gmsFreezer(), diagResult.deepDoze());
-                                if (!merged.equals(current.systemPolicy())) {
+                                long nextMeasured = merged.gmsFreezer() != null
+                                        ? diagResult.greezerMeasuredElapsed()
+                                        : 0L;
+                                long nextGen = merged.gmsFreezer() != null
+                                        ? diagResult.generation()
+                                        : -1L;
+                                if (!merged.equals(current.systemPolicy())
+                                        || current.greezerMeasuredElapsed() != nextMeasured
+                                        || current.greezerCacheGeneration() != nextGen) {
                                     policySnapshot = new PolicySnapshot(
-                                            current.appPolicy(), merged, current.revision());
+                                            current.appPolicy(), merged, current.revision(), nextMeasured, nextGen);
                                     updated[0] = true;
                                 }
                             });

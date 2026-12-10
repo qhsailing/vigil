@@ -195,7 +195,13 @@ final class EnhancedRuntime {
                     }
                 }
                 EnhancedStatus.Snapshot current = snapshot(app); // Re-evaluate own diagnostic grant before accepting the reply.
-                boolean accepted = STATUS.finish(ticket, measured.result(), measured.stability(), measuredAt, measuredElapsed);
+                boolean accepted = STATUS.finish(
+                        ticket,
+                        measured.result(),
+                        measured.stability(),
+                        measured.unacknowledgedBroadcasts(),
+                        measuredAt,
+                        measuredElapsed);
                 synchronized (EnhancedRuntime.class) {
                     if (runGeneration != testResetGeneration) {
                         if (activeRunGeneration == runGeneration) busy = false;

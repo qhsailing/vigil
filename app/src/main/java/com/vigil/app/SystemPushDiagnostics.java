@@ -20,7 +20,7 @@ import java.util.function.BooleanSupplier;
  * with monotonic TTL caching and immediate invalidation on revocation or explicit refresh.
  */
 final class SystemPushDiagnostics {
-    private static final long GREEZER_CACHE_TTL_MS = 10_000L;
+    static final long GREEZER_CACHE_TTL_MS = 10_000L;
     private static final long GREEZER_WALL_CLOCK_DRIFT_TOLERANCE_MS = 2_000L;
     private static final long DEVICE_IDLE_CACHE_TTL_MS = 30_000L;
     private static final long PROCESS_TIMEOUT_MS = 4_500L;
@@ -42,19 +42,44 @@ final class SystemPushDiagnostics {
             GreezerParser.Report gmsFreezer,
             DeviceIdleParser.DeepDozeInfo deepDoze,
             boolean fresh,
-            long generation) {
-        static final Result EMPTY = new Result(null, null, false, -1L);
+            long generation,
+            long greezerMeasuredElapsed) {
+        static final Result EMPTY = new Result(null, null, false, -1L, 0L);
+
+        Result(
+                GreezerParser.Report gmsFreezer,
+                DeviceIdleParser.DeepDozeInfo deepDoze,
+                boolean fresh,
+                long generation) {
+            this(gmsFreezer, deepDoze, fresh, generation, 0L);
+        }
     }
 
     record Peek(
             GreezerParser.Report gmsFreezer,
             DeviceIdleParser.DeepDozeInfo deepDoze,
             boolean greezerFresh,
-            boolean deepDozeFresh) {
-        static final Peek EMPTY = new Peek(null, null, false, false);
+            boolean deepDozeFresh,
+            long greezerMeasuredElapsed,
+            long generation) {
+        static final Peek EMPTY = new Peek(null, null, false, false, 0L, -1L);
+
+        Peek(
+                GreezerParser.Report gmsFreezer,
+                DeviceIdleParser.DeepDozeInfo deepDoze,
+                boolean greezerFresh,
+                boolean deepDozeFresh) {
+            this(gmsFreezer, deepDoze, greezerFresh, deepDozeFresh, 0L, -1L);
+        }
     }
 
     private SystemPushDiagnostics() { }
+
+    static long currentGeneration() {
+        synchronized (CACHE_LOCK) {
+            return cacheGeneration;
+        }
+    }
 
     static void invalidateCache() {
         synchronized (CACHE_LOCK) {
@@ -136,7 +161,9 @@ final class SystemPushDiagnostics {
                     greezerFresh ? cachedGreezer : null,
                     dozeFresh ? cachedDeepDoze : null,
                     greezerFresh,
-                    dozeFresh);
+                    dozeFresh,
+                    greezerFresh ? cachedGreezerAtMs : 0L,
+                    cacheGeneration);
         }
     }
 
@@ -153,6 +180,7 @@ final class SystemPushDiagnostics {
         boolean needGreezer;
         boolean needDeepDoze;
         GreezerParser.Report freezer = null;
+        long freezerMeasuredElapsed = 0L;
         DeviceIdleParser.DeepDozeInfo deepDoze = null;
 
         synchronized (CACHE_LOCK) {
@@ -165,7 +193,10 @@ final class SystemPushDiagnostics {
                     && now >= cachedDeepDozeAtMs
                     && now - cachedDeepDozeAtMs < DEVICE_IDLE_CACHE_TTL_MS;
 
-            if (greezerFresh) freezer = cachedGreezer;
+            if (greezerFresh) {
+                freezer = cachedGreezer;
+                freezerMeasuredElapsed = cachedGreezerAtMs;
+            }
             if (dozeFresh) deepDoze = cachedDeepDoze;
 
             needGreezer = targetUid >= 0 && !greezerFresh;
@@ -182,7 +213,7 @@ final class SystemPushDiagnostics {
                     return Result.EMPTY;
                 }
             }
-            return new Result(freezer, deepDoze, true, startGeneration);
+            return new Result(freezer, deepDoze, true, startGeneration, freezerMeasuredElapsed);
         }
 
         if (needGreezer) {
@@ -227,6 +258,7 @@ final class SystemPushDiagnostics {
                 cachedGreezer = measured;
             }
             freezer = measured;
+            freezerMeasuredElapsed = measured != null ? queryMono : 0L;
         }
 
         if (needDeepDoze) {
@@ -271,7 +303,7 @@ final class SystemPushDiagnostics {
                 return Result.EMPTY;
             }
         }
-        return new Result(freezer, deepDoze, true, startGeneration);
+        return new Result(freezer, deepDoze, true, startGeneration, freezerMeasuredElapsed);
     }
 
     private static GreezerParser.Report readGreezer(

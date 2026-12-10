@@ -123,4 +123,22 @@ public class AppDiagnosticsTest {
         assertSame(directLocked, directLocked.withoutPrivilegedLockedState());
         assertEquals(Boolean.TRUE, directLocked.lockedInRecents);
     }
+
+    @Test
+    public void uidConstructorPreservesUidAcrossPrivilegedLockStripWithoutFlaggingAttention() {
+        FcmAppScanner.AppEntry app = new FcmAppScanner.AppEntry("com.example.purefcm", "PureFCM", true);
+
+        AppDiagnostics withUid = new AppDiagnostics(
+                app, 10320, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+                Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.TRUE, true);
+        assertEquals(10320, withUid.uid);
+        assertFalse(withUid.needsAttention());
+
+        AppDiagnostics stripped = withUid.withoutPrivilegedLockedState();
+        assertNotSame(withUid, stripped);
+        assertEquals(10320, stripped.uid);
+        assertNull(stripped.lockedInRecents);
+        assertFalse(stripped.lockedFromDump);
+        assertFalse(stripped.needsAttention());
+    }
 }

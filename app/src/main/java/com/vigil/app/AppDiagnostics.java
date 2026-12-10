@@ -10,6 +10,7 @@ import java.util.Set;
 
 final class AppDiagnostics {
     final FcmAppScanner.AppEntry app;
+    final int uid;
     final AutostartStatusReader.Status autostart;
     final Boolean inSystemList, notificationPermission, ignoresDoze, stopped, lockedInRecents;
     final boolean lockedFromDump;
@@ -38,6 +39,7 @@ final class AppDiagnostics {
             stop = (info.flags & ApplicationInfo.FLAG_STOPPED) != 0;
         } catch (PackageManager.NameNotFoundException | RuntimeException ignored) { }
         autostart = uid < 0 ? AutostartStatusReader.Status.UNKNOWN : AutostartStatusReader.check(c, app.packageName, uid);
+        this.uid = uid;
         try {
             permission = pm.checkPermission(Manifest.permission.POST_NOTIFICATIONS,
                     app.packageName) == PackageManager.PERMISSION_GRANTED;
@@ -57,7 +59,21 @@ final class AppDiagnostics {
             Boolean stopped,
             Boolean lockedInRecents,
             boolean lockedFromDump) {
+        this(app, -1, autostart, inSystemList, notificationPermission, ignoresDoze, stopped, lockedInRecents, lockedFromDump);
+    }
+
+    AppDiagnostics(
+            FcmAppScanner.AppEntry app,
+            int uid,
+            AutostartStatusReader.Status autostart,
+            Boolean inSystemList,
+            Boolean notificationPermission,
+            Boolean ignoresDoze,
+            Boolean stopped,
+            Boolean lockedInRecents,
+            boolean lockedFromDump) {
         this.app = Objects.requireNonNull(app, "app");
+        this.uid = uid;
         this.autostart = autostart == null ? AutostartStatusReader.Status.UNKNOWN : autostart;
         this.inSystemList = inSystemList;
         this.notificationPermission = notificationPermission;
@@ -68,7 +84,7 @@ final class AppDiagnostics {
     }
 
     private AppDiagnostics(AppDiagnostics source, Boolean lockedInRecents, boolean lockedFromDump) {
-        this(source.app, source.autostart, source.inSystemList, source.notificationPermission,
+        this(source.app, source.uid, source.autostart, source.inSystemList, source.notificationPermission,
                 source.ignoresDoze, source.stopped, lockedInRecents, lockedFromDump);
     }
 

@@ -12,11 +12,16 @@ public final class GuardApplication extends Application {
             getSystemService(android.app.AppOpsManager.class).startWatchingMode(
                     android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, getPackageName(), (op, pkg) -> {
                         if (pkg == null || getPackageName().equals(pkg)) {
-                            PushRuntime.clearPrivilegedPolicySignals();
-                            new android.os.Handler(getMainLooper()).post(() -> EnhancedRuntime.invalidate(this));
+                            onUsageAccessModeChanged(this);
                         }
                     });
         } catch (RuntimeException ignored) { /* Resuming or expanding the tile still rechecks access. */ }
         GmsFreezeGuard.cleanupLegacyState(this);
+    }
+
+    static void onUsageAccessModeChanged(android.content.Context context) {
+        PushRuntime.clearPrivilegedPolicySignals();
+        android.content.Context app = context.getApplicationContext();
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> EnhancedRuntime.invalidate(app));
     }
 }

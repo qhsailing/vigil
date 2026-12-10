@@ -1,5 +1,11 @@
 package com.vigil.app;
 
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -27,6 +33,14 @@ final class GmsConnectionState {
     private static final Pattern LATENCY_SECONDS = Pattern.compile("^(\\d+)s$");
     private static final Pattern LATENCY_MILLIS = Pattern.compile("^(\\d+)ms$");
     private static final Pattern ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.:/-]{1,64}$");
+    static final long RECENT_UNACKED_BROADCAST_MAX_AGE_MS = 10L * 60_000L;
+    static final long BROADCAST_FUTURE_SKEW_TOLERANCE_MS = 60_000L;
+    private static final Pattern BROADCAST_EVENT_LINE = Pattern.compile(
+            "^[ \\t]*(?:(\\d{4})-)?(\\d{2})-(\\d{2})[ \\t]+(\\d{2}):(\\d{2}):(\\d{2})\\.(\\d{3})[ \\t]+(?:net=-?\\d+:[ \\t]+)?"
+                    + "(Successful broadcast to|No response to broadcast from|Failed to broadcast to stopped app)"
+                    + "[ \\t]+([A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+)(?::(\\d+))?(?:[ \\t]+(\\([^\\r\\n]*\\)))?[ \\t]*$");
+    private static final int MAX_UNACKNOWLEDGED_BROADCAST_PACKAGES = 1024;
+    private static final int MAX_TRACKED_BROADCAST_PACKAGES = 4096;
 
     enum DisconnectReason {
         CONNECTION_CLOSED,
@@ -128,10 +142,72 @@ final class GmsConnectionState {
         }
     }
 
-    record QueryResult(EnhancedStatus.Result result, Stability stability) {
+    record UnacknowledgedBroadcast(long ageMs, String eventKey) {
+        UnacknowledgedBroadcast {
+            eventKey = eventKey == null ? "" : eventKey;
+        }
+    }
+
+    record QueryResult(
+            EnhancedStatus.Result result,
+            Stability stability,
+            Map<String, UnacknowledgedBroadcast> unacknowledgedBroadcasts) {
         QueryResult {
             result = result == null ? EnhancedStatus.Result.READ_FAILED : result;
             stability = stability == null ? Stability.NONE : stability;
+            if (unacknowledgedBroadcasts == null || unacknowledgedBroadcasts.isEmpty()) {
+                unacknowledgedBroadcasts = Collections.emptyMap();
+            } else {
+                Map<String, UnacknowledgedBroadcast> copy = new LinkedHashMap<>();
+                for (Map.Entry<String, UnacknowledgedBroadcast> entry : unacknowledgedBroadcasts.entrySet()) {
+                    String pkg = entry.getKey();
+                    UnacknowledgedBroadcast ev = entry.getValue();
+                    if (pkg != null && !pkg.isEmpty() && ev != null
+                            && ev.ageMs() >= 0L && ev.ageMs() < RECENT_UNACKED_BROADCAST_MAX_AGE_MS) {
+                        copy.put(pkg, ev);
+                    }
+                }
+                unacknowledgedBroadcasts = copy.isEmpty()
+                        ? Collections.emptyMap()
+                        : Collections.unmodifiableMap(copy);
+            }
+        }
+
+        QueryResult(EnhancedStatus.Result result, Stability stability) {
+            this(result, stability, Collections.emptyMap());
+        }
+
+        QueryResult(
+                EnhancedStatus.Result result,
+                Stability stability,
+                Set<String> unacknowledgedBroadcastPackages) {
+            this(result, stability, zeroAgeBroadcastMap(unacknowledgedBroadcastPackages));
+        }
+
+        Set<String> unacknowledgedBroadcastPackages() {
+            return unacknowledgedBroadcasts.isEmpty()
+                    ? Collections.emptySet()
+                    : Collections.unmodifiableSet(unacknowledgedBroadcasts.keySet());
+        }
+
+        Map<String, Long> unacknowledgedBroadcastAgesMs() {
+            if (unacknowledgedBroadcasts.isEmpty()) return Collections.emptyMap();
+            Map<String, Long> ages = new LinkedHashMap<>();
+            for (Map.Entry<String, UnacknowledgedBroadcast> entry : unacknowledgedBroadcasts.entrySet()) {
+                ages.put(entry.getKey(), entry.getValue().ageMs());
+            }
+            return Collections.unmodifiableMap(ages);
+        }
+
+        private static Map<String, UnacknowledgedBroadcast> zeroAgeBroadcastMap(Set<String> packages) {
+            if (packages == null || packages.isEmpty()) return Collections.emptyMap();
+            Map<String, UnacknowledgedBroadcast> map = new LinkedHashMap<>();
+            for (String pkg : packages) {
+                if (pkg != null && !pkg.isEmpty()) {
+                    map.put(pkg, new UnacknowledgedBroadcast(0L, "synthetic:" + pkg));
+                }
+            }
+            return map;
         }
     }
 
@@ -140,6 +216,10 @@ final class GmsConnectionState {
     }
 
     static QueryResult parseDetailed(String dump, int userId) {
+        return parseDetailed(dump, userId, System.currentTimeMillis(), ZoneId.systemDefault());
+    }
+
+    static QueryResult parseDetailed(String dump, int userId, long nowWallMs, ZoneId zone) {
         if (dump == null || dump.length() > 262144) return new QueryResult(EnhancedStatus.Result.NO_DATA, Stability.NONE);
         EnhancedStatus.Result failure = detectCommandFailure(dump);
         if (failure != null) return new QueryResult(failure, Stability.NONE);
@@ -175,7 +255,111 @@ final class GmsConnectionState {
         Stability stability = summary == null
                 ? (sessionUptime == null ? Stability.NONE : new Stability(sessionUptime, null, null, null))
                 : new Stability(sessionUptime, summary.totalDrops, summary.maxLatencySec, summary.dominantError);
-        return new QueryResult(verdict, stability);
+        Map<String, UnacknowledgedBroadcast> unacknowledged =
+                parseUnacknowledgedBroadcasts(current, userId, nowWallMs, zone);
+        return new QueryResult(verdict, stability, unacknowledged);
+    }
+
+    private static final class BroadcastOutcome {
+        final long eventWallMs;
+        final boolean unacknowledged;
+        final String eventKey;
+
+        BroadcastOutcome(long eventWallMs, boolean unacknowledged, String eventKey) {
+            this.eventWallMs = eventWallMs;
+            this.unacknowledged = unacknowledged;
+            this.eventKey = eventKey;
+        }
+    }
+
+    static Map<String, UnacknowledgedBroadcast> parseUnacknowledgedBroadcasts(
+            String currentSection, int userId, long nowWallMs, ZoneId zone) {
+        if (currentSection == null || currentSection.isEmpty() || userId < 0) {
+            return Collections.emptyMap();
+        }
+        ZoneId effectiveZone = zone != null ? zone : ZoneId.systemDefault();
+        int nowYear = Instant.ofEpochMilli(nowWallMs).atZone(effectiveZone).getYear();
+        long upperBoundMs = nowWallMs >= Long.MAX_VALUE - BROADCAST_FUTURE_SKEW_TOLERANCE_MS
+                ? Long.MAX_VALUE
+                : nowWallMs + BROADCAST_FUTURE_SKEW_TOLERANCE_MS;
+        Map<String, BroadcastOutcome> latestByPkg = new LinkedHashMap<>();
+        String[] lines = currentSection.split("\\r?\\n", -1);
+        for (String line : lines) {
+            if (!line.contains("broadcast")) continue;
+            Matcher matcher = BROADCAST_EVENT_LINE.matcher(line);
+            if (!matcher.matches()) continue;
+            String action = matcher.group(8);
+            String pkg = matcher.group(9);
+            if (!LockedAppsParser.isValidPackageId(pkg)) continue;
+            String userSuffix = matcher.group(10);
+            if (userSuffix != null) {
+                Long eventUser = parseNonNegativeLong(userSuffix);
+                if (eventUser == null || eventUser != userId) continue;
+            }
+            Long eventWallMs = parseBroadcastEventTimestamp(matcher, nowWallMs, nowYear, effectiveZone);
+            if (eventWallMs == null || eventWallMs > upperBoundMs) continue;
+            boolean isUnacked = "No response to broadcast from".equals(action);
+            String details = matcher.group(11);
+            String eventKey = details != null ? (eventWallMs + "|" + details) : Long.toString(eventWallMs);
+            BroadcastOutcome existing = latestByPkg.get(pkg);
+            if (existing == null) {
+                if (latestByPkg.size() >= MAX_TRACKED_BROADCAST_PACKAGES) continue;
+                latestByPkg.put(pkg, new BroadcastOutcome(eventWallMs, isUnacked, eventKey));
+            } else if (eventWallMs >= existing.eventWallMs) {
+                latestByPkg.put(pkg, new BroadcastOutcome(eventWallMs, isUnacked, eventKey));
+            }
+        }
+        if (latestByPkg.isEmpty()) return Collections.emptyMap();
+        Map<String, UnacknowledgedBroadcast> unacked = new LinkedHashMap<>();
+        for (Map.Entry<String, BroadcastOutcome> entry : latestByPkg.entrySet()) {
+            BroadcastOutcome outcome = entry.getValue();
+            if (!outcome.unacknowledged) continue;
+            long ageMs = outcome.eventWallMs >= nowWallMs ? 0L : nowWallMs - outcome.eventWallMs;
+            if (ageMs < RECENT_UNACKED_BROADCAST_MAX_AGE_MS) {
+                unacked.put(entry.getKey(), new UnacknowledgedBroadcast(ageMs, outcome.eventKey));
+                if (unacked.size() >= MAX_UNACKNOWLEDGED_BROADCAST_PACKAGES) break;
+            }
+        }
+        return unacked.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(unacked);
+    }
+
+    private static Long parseBroadcastEventTimestamp(
+            Matcher matcher, long nowWallMs, int nowYear, ZoneId zone) {
+        try {
+            String rawYear = matcher.group(1);
+            int month = Integer.parseInt(matcher.group(2));
+            int day = Integer.parseInt(matcher.group(3));
+            int hour = Integer.parseInt(matcher.group(4));
+            int minute = Integer.parseInt(matcher.group(5));
+            int second = Integer.parseInt(matcher.group(6));
+            int millis = Integer.parseInt(matcher.group(7));
+            int nanos = millis * 1_000_000;
+            if (rawYear != null) {
+                int year = Integer.parseInt(rawYear);
+                return LocalDateTime.of(year, month, day, hour, minute, second, nanos)
+                        .atZone(zone)
+                        .toInstant()
+                        .toEpochMilli();
+            }
+            Long bestEpochMs = null;
+            long bestDistance = Long.MAX_VALUE;
+            int[] candidateYears = { nowYear, nowYear - 1, nowYear + 1 };
+            for (int year : candidateYears) {
+                try {
+                    ZonedDateTime candidate = LocalDateTime.of(
+                            year, month, day, hour, minute, second, nanos).atZone(zone);
+                    long epochMs = candidate.toInstant().toEpochMilli();
+                    long distance = Math.abs(epochMs - nowWallMs);
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        bestEpochMs = epochMs;
+                    }
+                } catch (DateTimeException ignored) { }
+            }
+            return bestEpochMs;
+        } catch (NumberFormatException | DateTimeException ignored) {
+            return null;
+        }
     }
 
     private static EnhancedStatus.Result parseCurrentVerdict(String current) {

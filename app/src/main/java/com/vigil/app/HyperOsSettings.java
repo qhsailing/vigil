@@ -115,6 +115,21 @@ public final class HyperOsSettings {
                 || launch(context, createApplicationDetailsIntent(SystemPushPolicy.GMS_PACKAGE));
     }
 
+    /** Returns the target application's standard launcher intent, or {@code null} if non-launchable. */
+    static Intent createLaunchApplicationIntent(Context context, String packageName) {
+        if (context == null || !PackageList.validPackage(packageName)) return null;
+        try {
+            return context.getPackageManager().getLaunchIntentForPackage(packageName);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    public static boolean openTargetApplication(Context context, String packageName) {
+        Intent launchIntent = createLaunchApplicationIntent(context, packageName);
+        return launchIntent != null && launch(context, launchIntent);
+    }
+
     /**
      * Opens the selected application's own settings, including the vendor battery,
      * notifications and Autostart controls when that ROM exposes them there.

@@ -1,6 +1,7 @@
 package com.vigil.app;
 
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.provider.Settings;
@@ -209,6 +210,27 @@ public class AppSettingsNavigationTest {
         assertTrue(HyperOsSettings.openGmsDozeExemptionSettings(missingDoze, false));
         assertEquals(1, missingDoze.attempts.size());
         assertEquals(Settings.ACTION_SYNC_SETTINGS, missingDoze.attempts.get(0).getAction());
+    }
+
+    @Test public void targetApplicationLaunchRouteValidatesPackageAndHandlesMissingLauncherIntent() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertNull(HyperOsSettings.createLaunchApplicationIntent(null, context.getPackageName()));
+        assertNull(HyperOsSettings.createLaunchApplicationIntent(context, null));
+        assertNull(HyperOsSettings.createLaunchApplicationIntent(context, ""));
+        assertNull(HyperOsSettings.createLaunchApplicationIntent(context, "bad/pkg"));
+        assertNull(HyperOsSettings.createLaunchApplicationIntent(context, "com.example.definitely.not.installed.app"));
+
+        Intent selfLaunch = HyperOsSettings.createLaunchApplicationIntent(context, context.getPackageName());
+        assertNotNull(selfLaunch);
+        assertEquals(Intent.ACTION_MAIN, selfLaunch.getAction());
+        assertNotNull(selfLaunch.getComponent());
+        assertEquals(context.getPackageName(), selfLaunch.getComponent().getPackageName());
+
+        RecordingContext recording = new RecordingContext(false);
+        assertFalse(HyperOsSettings.openTargetApplication(recording, null));
+        assertFalse(HyperOsSettings.openTargetApplication(recording, "bad/pkg"));
+        assertFalse(HyperOsSettings.openTargetApplication(recording, "com.example.definitely.not.installed.app"));
+        assertTrue(recording.attempts.isEmpty());
     }
 
     private static final class RecordingContext extends ContextWrapper {
