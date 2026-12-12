@@ -14,13 +14,22 @@ final class AppListAdapter extends RecyclerView.Adapter<AppListAdapter.Holder> {
     private final MainActivity activity;
     private List<AppDiagnostics> rows = Collections.emptyList();
     private Set<String> chosen = Collections.emptySet();
+    private Map<String, AppDetailEvidenceUiModel.Kind> runtimeEvidence = Collections.emptyMap();
     AppListAdapter(MainActivity activity) { this.activity = activity; }
     AppDiagnostics row(int index) { return rows.get(index); }
     void submit(List<AppDiagnostics> next, Set<String> selection) {
+        submit(next, selection, Collections.emptyMap());
+    }
+    void submit(
+            List<AppDiagnostics> next,
+            Set<String> selection,
+            Map<String, AppDetailEvidenceUiModel.Kind> nextEvidence) {
         List<AppDiagnostics> before = rows;
         Set<String> oldSelection = chosen;
+        Map<String, AppDetailEvidenceUiModel.Kind> oldEvidence = runtimeEvidence;
         List<AppDiagnostics> copy = new ArrayList<>(next);
         Set<String> selected = new HashSet<>(selection);
+        Map<String, AppDetailEvidenceUiModel.Kind> sanitizedEvidence = copyEvidence(nextEvidence);
         DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
             @Override public int getOldListSize() { return before.size(); }
             @Override public int getNewListSize() { return copy.size(); }
@@ -34,11 +43,28 @@ final class AppListAdapter extends RecyclerView.Adapter<AppListAdapter.Holder> {
                         Objects.equals(a.lockedInRecents, b.lockedInRecents) &&
                         Objects.equals(a.notificationPermission, b.notificationPermission) &&
                         Objects.equals(a.ignoresDoze, b.ignoresDoze) && Objects.equals(a.stopped, b.stopped) &&
-                        oldSelection.contains(a.app.packageName) == selected.contains(b.app.packageName);
+                        oldSelection.contains(a.app.packageName) == selected.contains(b.app.packageName) &&
+                        oldEvidence.getOrDefault(a.app.packageName, AppDetailEvidenceUiModel.Kind.HIDDEN)
+                                == sanitizedEvidence.getOrDefault(b.app.packageName, AppDetailEvidenceUiModel.Kind.HIDDEN);
             }
         });
-        rows = copy; chosen = selected;
+        rows = copy;
+        chosen = selected;
+        runtimeEvidence = sanitizedEvidence;
         diff.dispatchUpdatesTo(this);
+    }
+    private static Map<String, AppDetailEvidenceUiModel.Kind> copyEvidence(
+            Map<String, AppDetailEvidenceUiModel.Kind> source) {
+        if (source == null || source.isEmpty()) return Collections.emptyMap();
+        Map<String, AppDetailEvidenceUiModel.Kind> copy = new HashMap<>();
+        for (Map.Entry<String, AppDetailEvidenceUiModel.Kind> entry : source.entrySet()) {
+            String pkg = entry.getKey();
+            AppDetailEvidenceUiModel.Kind kind = entry.getValue();
+            if (pkg != null && !pkg.isEmpty() && kind != null && kind != AppDetailEvidenceUiModel.Kind.HIDDEN) {
+                copy.put(pkg, kind);
+            }
+        }
+        return copy.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(copy);
     }
     @Override public int getItemCount() { return rows.size(); }
     @Override public Holder onCreateViewHolder(ViewGroup parent, int type) {
@@ -48,6 +74,9 @@ final class AppListAdapter extends RecyclerView.Adapter<AppListAdapter.Holder> {
         AppDiagnostics row = rows.get(position);
         boolean attention = row.needsAttention();
         boolean watched = chosen.contains(row.app.packageName);
+        AppDetailEvidenceUiModel.Kind evidenceKind =
+                runtimeEvidence.getOrDefault(row.app.packageName, AppDetailEvidenceUiModel.Kind.HIDDEN);
+        int evidenceLabelRes = AppDetailEvidenceUiModel.listBadgeStringRes(evidenceKind);
         holder.bound = row;
         holder.itemView.setTag("app:" + row.app.packageName);
         holder.icon.setImageDrawable(AppIconCache.load(activity, row.app.packageName));
@@ -70,7 +99,9 @@ final class AppListAdapter extends RecyclerView.Adapter<AppListAdapter.Holder> {
         holder.list.setTextColor(onVariant);
         holder.locked.setTextColor(onVariant);
 
+        boolean hasPrimaryBadge;
         if (attention) {
+            hasPrimaryBadge = true;
             holder.badge.setVisibility(View.VISIBLE);
             holder.badge.setText(R.string.badge_needs_attention);
             holder.badge.setBackgroundTintList(ColorStateList.valueOf(
@@ -78,6 +109,7 @@ final class AppListAdapter extends RecyclerView.Adapter<AppListAdapter.Holder> {
             holder.badge.setTextColor(
                     MaterialColors.getColor(holder.itemView, com.google.android.material.R.attr.colorOnErrorContainer));
         } else if (watched) {
+            hasPrimaryBadge = true;
             holder.badge.setVisibility(View.VISIBLE);
             holder.badge.setText(R.string.badge_watched);
             holder.badge.setBackgroundTintList(ColorStateList.valueOf(
@@ -85,18 +117,38 @@ final class AppListAdapter extends RecyclerView.Adapter<AppListAdapter.Holder> {
             holder.badge.setTextColor(
                     MaterialColors.getColor(holder.itemView, com.google.android.material.R.attr.colorOnSecondaryContainer));
         } else {
+            hasPrimaryBadge = false;
+            holder.badge.setText("");
             holder.badge.setVisibility(View.GONE);
         }
+
+        boolean hasEvidenceBadge = evidenceLabelRes != 0;
+        if (hasEvidenceBadge) {
+            holder.evidenceBadge.setVisibility(View.VISIBLE);
+            holder.evidenceBadge.setText(evidenceLabelRes);
+            holder.evidenceBadge.setBackgroundTintList(ColorStateList.valueOf(
+                    MaterialColors.getColor(holder.itemView, com.google.android.material.R.attr.colorTertiaryContainer)));
+            holder.evidenceBadge.setTextColor(
+                    MaterialColors.getColor(holder.itemView, com.google.android.material.R.attr.colorOnTertiaryContainer));
+        } else {
+            holder.evidenceBadge.setText("");
+            holder.evidenceBadge.setVisibility(View.GONE);
+        }
+
+        holder.badgeRow.setVisibility(hasPrimaryBadge || hasEvidenceBadge ? View.VISIBLE : View.GONE);
     }
     final class Holder extends RecyclerView.ViewHolder {
         final ImageView icon;
-        final TextView title, packageName, badge, fcm, autostart, list, locked, notifications;
+        final View badgeRow;
+        final TextView title, packageName, badge, evidenceBadge, fcm, autostart, list, locked, notifications;
         AppDiagnostics bound;
         Holder(View view) {
             super(view);
             icon = view.findViewById(R.id.appIcon);
+            badgeRow = view.findViewById(R.id.appBadgeRow);
             title = view.findViewById(R.id.appTitle); packageName = view.findViewById(R.id.appPackage);
             badge = view.findViewById(R.id.appAttentionBadge);
+            evidenceBadge = view.findViewById(R.id.appEvidenceBadge);
             fcm = view.findViewById(R.id.appFcm); autostart = view.findViewById(R.id.appAutostart);
             list = view.findViewById(R.id.appSystemList); locked = view.findViewById(R.id.appLocked);
             notifications = view.findViewById(R.id.appNotifications);

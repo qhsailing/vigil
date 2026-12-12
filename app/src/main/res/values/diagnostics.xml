@@ -209,11 +209,11 @@
     <string name="direct_grant_missing">Not granted · grant once via Shizuku or ADB to automatically check FCM status, sleep/freeze policies, and Recents lock</string>
     <string name="direct_grant_missing_no_shizuku">Not granted · Shizuku not detected; grant once via ADB or install Shizuku to automatically check FCM, sleep/freeze, and Recents lock</string>
     <string name="adb_grant_title">Grant via ADB</string>
-    <string name="adb_grant_guide">No Shizuku required. Connect your phone to a computer with USB debugging enabled and run these commands. You can turn off debugging afterward; grants usually survive reboots and same-signature updates.</string>
-    <string name="adb_grant_copy">Copy commands</string>
+    <string name="adb_grant_guide">No Shizuku required. Connect your phone to a computer with USB debugging enabled, then tap Copy command, paste and run it in a terminal instead of typing it manually. You can turn off debugging afterward; grants usually survive reboots and same-signature updates.</string>
+    <string name="adb_grant_copy">Copy command</string>
     <string name="adb_grant_share">Share</string>
-    <string name="adb_grant_copied">ADB commands copied</string>
-    <string name="adb_grant_copy_failed">Could not copy to clipboard. Press and hold the commands to copy manually.</string>
+    <string name="adb_grant_copied">ADB command copied</string>
+    <string name="adb_grant_copy_failed">Could not copy to clipboard. Press and hold the command to copy manually.</string>
     <string name="shizuku_connecting">Connecting…</string>
     <string name="shizuku_open_failed">Open Shizuku and start its service</string>
     <string name="shizuku_not_installed_title">Shizuku not detected</string>
@@ -240,6 +240,9 @@
     <string name="unwatch_this_app">Unwatch app</string>
     <string name="badge_needs_attention">Needs review</string>
     <string name="badge_watched">Watched</string>
+    <string name="badge_evidence_frozen">Still frozen</string>
+    <string name="badge_evidence_frozen_fcm_pending">Frozen · FCM unacked</string>
+    <string name="badge_evidence_fcm_pending">FCM unacknowledged</string>
     <string name="nav_connection_title">Connection</string>
     <string name="nav_apps_title">Apps</string>
     <string name="nav_settings_title">Settings</string>
@@ -354,4 +357,6 @@
     <string name="gms_guard_already_listed_cleanup_warning">Play services is already listed, but helper cleanup timed out. Stop Shizuku to ensure it exits.</string>
     <string name="gms_guard_repair_failed">Could not update unrestricted list. Check Shizuku and retry.</string>
     <string name="gms_guard_repair_failed_cleanup_warning">Could not update unrestricted list and helper cleanup timed out. Stop and restart Shizuku before retrying.</string>
+    <string name="gms_guard_reset_alert_message">Play services was removed from the unrestricted list.</string>
+    <string name="gms_guard_reset_alert_action">Review</string>
 </resources>

@@ -220,6 +220,56 @@ public class AppsTabPolicyTest {
         assertEquals(Arrays.asList("com.example.a", "com.example.b"), packagesOf(eval.visibleRows()));
     }
 
+    @Test
+    public void scopedWatchedRowsPreserveFullCatalogScannedAndFcmCounts() {
+        List<FcmAppScanner.AppEntry> fullCatalog = Arrays.asList(
+                new FcmAppScanner.AppEntry("com.example.w1", "Watched 1", true),
+                new FcmAppScanner.AppEntry("com.example.w2", "Watched 2", false),
+                new FcmAppScanner.AppEntry("com.example.u1", "Unwatched 1", true),
+                new FcmAppScanner.AppEntry("com.example.u2", "Unwatched 2", true),
+                new FcmAppScanner.AppEntry("com.example.u3", "Unwatched 3", false),
+                new FcmAppScanner.AppEntry("com.example.u4", "Unwatched 4", true),
+                new FcmAppScanner.AppEntry("com.example.u5", "Unwatched 5", true),
+                new FcmAppScanner.AppEntry("com.example.u6", "Unwatched 6", false),
+                new FcmAppScanner.AppEntry("com.example.u7", "Unwatched 7", true),
+                new FcmAppScanner.AppEntry("com.example.u8", "Unwatched 8", false),
+                new FcmAppScanner.AppEntry("com.example.u1", "Duplicate 1", true)
+        );
+        List<AppDiagnostics> scopedRows = Arrays.asList(
+                row("com.example.w1", "Watched 1", true, AutostartStatusReader.Status.ENABLED, true, true, true, false, true),
+                row("com.example.w2", "Watched 2", false, AutostartStatusReader.Status.DISABLED, false, true, false, false, false)
+        );
+        Set<String> chosen = new HashSet<>(Arrays.asList("com.example.w1", "com.example.w2"));
+
+        AppsTabPolicy.Evaluation eval = AppsTabPolicy.evaluate(fullCatalog, scopedRows, chosen, false, false, true);
+        assertEquals(AppsTabPolicy.EmptyKind.NONE, eval.emptyKind());
+        assertEquals(10, eval.scannedCount());
+        assertEquals(6, eval.fcmCount());
+        assertEquals(2, eval.watchedInCatalogCount());
+        assertEquals(1, eval.watchedAttentionCount());
+        assertEquals(2, eval.scopeTotalCount());
+        assertEquals(Arrays.asList("com.example.w2", "com.example.w1"), packagesOf(eval.visibleRows()));
+        assertEquals(1, eval.visibleEnabledCount());
+        assertEquals(1, eval.visibleDisabledCount());
+
+        // Empty watched set with full catalog keeps NO_WATCHED_APPS and full catalog counts.
+        AppsTabPolicy.Evaluation emptyWatched = AppsTabPolicy.evaluate(
+                fullCatalog, Collections.emptyList(), Collections.emptySet(), false, false, true);
+        assertEquals(AppsTabPolicy.EmptyKind.NO_WATCHED_APPS, emptyWatched.emptyKind());
+        assertEquals(10, emptyWatched.scannedCount());
+        assertEquals(6, emptyWatched.fcmCount());
+        assertEquals(0, emptyWatched.watchedInCatalogCount());
+
+        // While upgrading scope (appsLoaded=false), empty visible set (e.g. attentionOnly with only healthy rows)
+        // must report LOADING rather than a premature ALL_NO_ATTENTION or WATCHED_NO_ATTENTION empty state.
+        List<AppDiagnostics> healthyOnly = Collections.singletonList(
+                row("com.example.w1", "Watched 1", true, AutostartStatusReader.Status.ENABLED, true, true, true, false, true));
+        AppsTabPolicy.Evaluation upgrading = AppsTabPolicy.evaluate(
+                fullCatalog, healthyOnly, Collections.singleton("com.example.w1"), true, true, false);
+        assertEquals(AppsTabPolicy.EmptyKind.LOADING, upgrading.emptyKind());
+        assertTrue(upgrading.visibleRows().isEmpty());
+    }
+
     private static List<String> packagesOf(List<AppDiagnostics> rows) {
         String[] result = new String[rows.size()];
         for (int i = 0; i < rows.size(); i++) {

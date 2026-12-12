@@ -16,17 +16,13 @@ Vigil 可以用应用自身的诊断权限读取自动连接状态。授予该�
 
 ## 手动通过 ADB 授权
 
-无需安装 Shizuku。可直接进入 Vigil「设置 → 诊断权限 → 通过电脑 ADB 授权」查看、复制或分享适配当前用户编号的授权命令。覆盖升级前先核对 [签名兼容范围](BUILDING.md#upgrade-compatibility)。将手机连接到可信电脑的 ADB 后，主用户（用户编号 `0`）执行以下命令。
+无需安装 Shizuku。可直接进入 Vigil「设置 → 诊断权限 → 通过电脑 ADB 授权」查看、复制或分享适配当前用户编号的单行授权命令（兼容 macOS、Linux、Windows CMD 与 PowerShell）。覆盖升级前先核对 [签名兼容范围](BUILDING.md#upgrade-compatibility)。将手机连接到可信电脑的 ADB 后，主用户（用户编号 `0`）执行以下命令。
 
 ```sh
-adb shell pm grant --user 0 com.vigil.app android.permission.DUMP
-adb shell pm grant --user 0 com.vigil.app android.permission.PACKAGE_USAGE_STATS
-# 侧载安装建议一并放行受限设置，防止系统权限巡检自动将 GET_USAGE_STATS 降为 ignore
-adb shell cmd appops set --user 0 com.vigil.app ACCESS_RESTRICTED_SETTINGS allow
-adb shell cmd appops set --user 0 com.vigil.app GET_USAGE_STATS allow
+adb shell "pm grant --user 0 com.vigil.app android.permission.DUMP && pm grant --user 0 com.vigil.app android.permission.PACKAGE_USAGE_STATS && (cmd appops set --user 0 com.vigil.app ACCESS_RESTRICTED_SETTINGS allow || true) && cmd appops set --user 0 com.vigil.app GET_USAGE_STATS allow"
 ```
 
-`0` 对应设备主用户；如果 Vigil 安装在次级用户、应用双开或工作资料中，先运行 `adb shell pm list users` 查出对应用户编号，并将命令中的 `0` 替换为实际用户编号。这不是普通运行时权限弹窗。
+`0` 对应设备主用户；如果 Vigil 安装在次级用户、应用双开或工作资料中，先运行 `adb shell pm list users` 查出对应用户编号，并将命令中的 `0` 替换为实际用户编号。其中第 3 段放行 `ACCESS_RESTRICTED_SETTINGS` 为尽力而为（用于避免侧载安装后系统权限巡检自动将 `GET_USAGE_STATS` 降为 `ignore`），已附加 `|| true`，即使部分系统不支持该项也不会中断后续 `GET_USAGE_STATS` 授权。这不是普通运行时权限弹窗。
 
 执行完成后返回连接页或展开磁贴，连接页将自动读取实时状态并显示「上次检查」时间（不再提示前往设置授权），「设置 → 诊断权限」显示「诊断权限已就绪」。此时可关闭无线调试、停止 Shizuku。Android 通常在重启和同签名更新后保留这些授权；卸载、撤销或厂商策略可能使其失效。权限具备比连接状态更广的系统诊断、应用使用信息读取能力，该诊断读取路径仅执行当前用户的固定 GMS 服务读取（含连接稳定性摘要）、前台可见时的系统休眠／冻结只读诊断（`greezer` 与 `deviceidle`）以及直接读取受限时的后台任务锁定（`locked_apps`）只读提取，不提供任意命令或系统策略写入接口；新增的一次性授权仅作用于本应用的诊断权限。
 
@@ -69,15 +65,13 @@ A connected, authorized Shizuku can perform the one-time grants via **Settings �
 
 ### Grant via ADB
 
-Alternatively, explicitly grant the fixed diagnostic permissions once through trusted ADB (`0` is the primary user; run `adb shell pm list users` to find secondary or work profile user IDs):
+Alternatively, explicitly grant the fixed diagnostic permissions once through trusted ADB with a single-line command that works across macOS, Linux, Windows CMD, and PowerShell (`0` is the primary user; run `adb shell pm list users` to find secondary or work profile user IDs):
 
 ```sh
-adb shell pm grant --user 0 com.vigil.app android.permission.DUMP
-adb shell pm grant --user 0 com.vigil.app android.permission.PACKAGE_USAGE_STATS
-# Optional for sideloaded installs: prevents OEM permission sync from downgrading GET_USAGE_STATS to ignore
-adb shell cmd appops set --user 0 com.vigil.app ACCESS_RESTRICTED_SETTINGS allow
-adb shell cmd appops set --user 0 com.vigil.app GET_USAGE_STATS allow
+adb shell "pm grant --user 0 com.vigil.app android.permission.DUMP && pm grant --user 0 com.vigil.app android.permission.PACKAGE_USAGE_STATS && (cmd appops set --user 0 com.vigil.app ACCESS_RESTRICTED_SETTINGS allow || true) && cmd appops set --user 0 com.vigil.app GET_USAGE_STATS allow"
 ```
+
+The optional `ACCESS_RESTRICTED_SETTINGS` step uses `|| true` so unsupported ROMs do not block the following `GET_USAGE_STATS allow` command while sideloaded installs on HyperOS still avoid automatic `GET_USAGE_STATS` downgrades.
 
 Once verified, Vigil reads only the fixed current-user GMS service (including optional connection stability telemetry), foreground-only read-only sleep/freeze diagnostics (`greezer` and `deviceidle`), and (when direct settings access is restricted) the read-only `locked_apps` setting under its own UID, without needing a running Shizuku or wireless debugging. Grants normally survive same-certificate updates and reboots (see [upgrade compatibility](BUILDING.md#upgrade-compatibility)); uninstalling, revocation, or OEM policy can remove them.
 
