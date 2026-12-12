@@ -39,7 +39,6 @@ import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.color.*;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.snackbar.Snackbar;
 import java.lang.ref.WeakReference;
 import java.text.DateFormat;
 import java.util.*;
@@ -63,7 +62,7 @@ public class MainActivity extends AppCompatActivity {
     private static final long REFRESH_SPIN_DURATION_MS = 750L;
     private static final long REFRESH_SETTLE_MAX_DURATION_MS = 650L;
     private static final long REFRESH_SINGLE_TURN_DURATION_MS = 500L;
-    private static final int POST_BATTERY_SNACKBAR_DURATION_MS = 8_000;
+    private static final int POST_BATTERY_TOAST_DURATION_MS = VigilToast.DURATION_LONG_MS;
     private static final long POST_BATTERY_UNKNOWN_RETRY_WINDOW_MS = 5_000L;
     private static final long POST_BATTERY_MIGRATE_MIN_REMAINING_MS = 1_500L;
     // The system can return a tile result after the activity that requested it is gone.
@@ -131,10 +130,11 @@ public class MainActivity extends AppCompatActivity {
     private boolean armedBatteryGmsWatch;
     private boolean pausedAfterBatteryGmsWatch;
     private long postBatteryRetryUntilElapsed;
-    private long postBatterySnackbarDeadlineElapsed;
-    private boolean postBatterySnackbarInsideSheet;
-    private boolean postBatterySnackbarActionConsumed;
-    Snackbar activePostBatteryGmsSnackbar;
+    private long postBatteryToastRemainingMs;
+    private boolean postBatteryToastNoAutoTimeout;
+    private boolean postBatteryToastInsideSheet;
+    private boolean postBatteryToastActionConsumed;
+    VigilToast activePostBatteryGmsToast;
     BottomSheetDialog activeAppSheet;
     private String activeSheetPackage;
     private AppDiagnostics activeSheetRow;
@@ -367,8 +367,8 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
         updateFlow = new UpdateFlowController(this, new UpdateFlowController.Host() {
             @Override
-            public void showMessage(String msg) {
-                MainActivity.this.message(msg);
+            public void showMessage(String msg, VigilToast.Tone tone) {
+                MainActivity.this.message(msg, tone);
             }
 
             @Override
@@ -868,6 +868,7 @@ public class MainActivity extends AppCompatActivity {
         }
         dismissEnvInfoDialog();
         if (activeAppSheet != null) {
+            VigilToast.dismissFor(activeAppSheet);
             activeAppSheet.setOnDismissListener(null);
             activeAppSheet.dismiss();
             activeAppSheet = null;
@@ -880,12 +881,14 @@ public class MainActivity extends AppCompatActivity {
         clearPostBatteryGmsWatch();
         cancelDetailEvidenceExpiry();
         cancelListEvidenceExpiry();
-        postBatterySnackbarInsideSheet = false;
-        postBatterySnackbarDeadlineElapsed = 0L;
-        if (activePostBatteryGmsSnackbar != null) {
-            activePostBatteryGmsSnackbar.dismiss();
-            activePostBatteryGmsSnackbar = null;
+        postBatteryToastInsideSheet = false;
+        postBatteryToastRemainingMs = 0L;
+        postBatteryToastNoAutoTimeout = false;
+        if (activePostBatteryGmsToast != null) {
+            activePostBatteryGmsToast.dismissImmediate();
+            activePostBatteryGmsToast = null;
         }
+        VigilToast.dismissFor(this);
         finishShizukuSetup();
         clearToolbarRefreshUiState();
         connectionHandler.removeCallbacks(stalePermissionCheck);
@@ -912,7 +915,7 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
         } catch (RuntimeException ignored) { }
-        message(getString(R.string.shizuku_open_failed));
+        message(getString(R.string.shizuku_open_failed), VigilToast.Tone.WARNING);
     }
     private void check(boolean recovery) {
         PushRuntime.check(this, recovery);
@@ -1533,27 +1536,27 @@ public class MainActivity extends AppCompatActivity {
         switch (action) {
             case OPEN_WIRELESS_SETTINGS:
                 AnalyticsRuntime.recordSettingsShortcutClick(this, "wireless_settings", "environment", null, null);
-                if (!HyperOsSettings.openWirelessSettings(this)) message(getString(R.string.page_missing));
+                if (!HyperOsSettings.openWirelessSettings(this)) message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
                 break;
             case OPEN_VPN_SETTINGS:
                 AnalyticsRuntime.recordSettingsShortcutClick(this, "vpn_settings", "environment", null, null);
-                if (!HyperOsSettings.openVpnSettings(this)) message(getString(R.string.page_missing));
+                if (!HyperOsSettings.openVpnSettings(this)) message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
                 break;
             case OPEN_GMS_APP_SETTINGS:
                 AnalyticsRuntime.recordSettingsShortcutClick(this, "gms_app_settings", "environment", null, null);
-                if (!HyperOsSettings.openGmsSettings(this)) message(getString(R.string.page_missing));
+                if (!HyperOsSettings.openGmsSettings(this)) message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
                 break;
             case OPEN_SYNC_SETTINGS:
                 AnalyticsRuntime.recordSettingsShortcutClick(this, "sync_settings", "environment", null, null);
-                if (!HyperOsSettings.openSyncSettings(this)) message(getString(R.string.page_missing));
+                if (!HyperOsSettings.openSyncSettings(this)) message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
                 break;
             case OPEN_GMS_BATTERY_SETTINGS:
                 AnalyticsRuntime.recordSettingsShortcutClick(this, "gms_battery_settings", "environment", null, null);
-                if (!HyperOsSettings.openGmsBatterySettings(this)) message(getString(R.string.page_missing));
+                if (!HyperOsSettings.openGmsBatterySettings(this)) message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
                 break;
             case OPEN_GMS_DOZE_SETTINGS:
                 AnalyticsRuntime.recordSettingsShortcutClick(this, "gms_doze_settings", "environment", null, null);
-                if (!HyperOsSettings.openGmsDozeExemptionSettings(this)) message(getString(R.string.page_missing));
+                if (!HyperOsSettings.openGmsDozeExemptionSettings(this)) message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
                 break;
             case SHOW_GMS_FREEZER_DIALOG: {
                 int bodyRes = gmsFreezerDialogBodyRes(keepAliveDetail);
@@ -1564,7 +1567,7 @@ public class MainActivity extends AppCompatActivity {
                         AnalyticsRuntime.recordSettingsShortcutClick(
                                 this, "gms_battery_settings", "freezer_dialog", null, null);
                         if (!HyperOsSettings.openGmsBatterySettings(this)) {
-                            message(getString(R.string.page_missing));
+                            message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
                         }
                     };
                 }
@@ -2322,7 +2325,7 @@ public class MainActivity extends AppCompatActivity {
                         startActivity(Intent.createChooser(send, getString(R.string.adb_grant_title)));
                         UpdateRuntime.notifyOutboundNavigation();
                     } catch (RuntimeException ignored) {
-                        message(getString(R.string.page_missing));
+                        message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
                     }
                 })
                 .setNegativeButton(R.string.about_close_action, null)
@@ -2339,9 +2342,9 @@ public class MainActivity extends AppCompatActivity {
                 if (copyAdbCommands(commands)) {
                     AnalyticsRuntime.recordGrantFlowResult(this, "adb", "commands_copied");
                     dialog.dismiss();
-                    message(getString(R.string.adb_grant_copied));
+                    message(getString(R.string.adb_grant_copied), VigilToast.Tone.SUCCESS);
                 } else {
-                    message(getString(R.string.adb_grant_copy_failed));
+                    message(getString(R.string.adb_grant_copy_failed), VigilToast.Tone.ERROR);
                 }
             });
         }
@@ -2376,7 +2379,7 @@ public class MainActivity extends AppCompatActivity {
         Locale locale = locales.isEmpty() ? Locale.getDefault() : locales.get(0);
         String url = DiagnosticGrantTarget.shizukuDownloadUrl(locale);
         if (!UpdateChecker.isSafeExternalHttpsUrl(url)) {
-            message(getString(R.string.page_missing));
+            message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
             return;
         }
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -2385,12 +2388,12 @@ public class MainActivity extends AppCompatActivity {
             startActivity(intent);
             UpdateRuntime.notifyOutboundNavigation();
         } catch (RuntimeException ignored) {
-            message(getString(R.string.page_missing));
+            message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
         }
     }
     private void openExternalUrl(String url) {
         if (!UpdateChecker.isSafeExternalHttpsUrl(url)) {
-            message(getString(R.string.page_missing));
+            message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
             return;
         }
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -2399,7 +2402,7 @@ public class MainActivity extends AppCompatActivity {
             startActivity(intent);
             UpdateRuntime.notifyOutboundNavigation();
         } catch (RuntimeException ignored) {
-            message(getString(R.string.page_missing));
+            message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
         }
     }
     void showShizukuGrant() {
@@ -2419,7 +2422,7 @@ public class MainActivity extends AppCompatActivity {
         ShizukuBridge.requestPermission(ownedGrantSessionId);
         renderConnection();
         if (!ShizukuBridge.isReady(ownedGrantSessionId) && (shizukuConsentDialog == null || !shizukuConsentDialog.isShowing())) {
-            message(getString(R.string.shizuku_grant_connect_first));
+            message(getString(R.string.shizuku_grant_connect_first), VigilToast.Tone.INFO);
         }
     }
     void continuePendingShizukuGrant() {
@@ -2551,8 +2554,11 @@ public class MainActivity extends AppCompatActivity {
             });
         }
         message(getString(ready
-                ? (restrictedDenied ? R.string.shizuku_grant_success_restricted_warning : R.string.shizuku_grant_success)
-                : R.string.shizuku_grant_failed));
+                        ? (restrictedDenied ? R.string.shizuku_grant_success_restricted_warning : R.string.shizuku_grant_success)
+                        : R.string.shizuku_grant_failed),
+                ready
+                        ? (restrictedDenied ? VigilToast.Tone.WARNING : VigilToast.Tone.SUCCESS)
+                        : VigilToast.Tone.ERROR);
     }
     private int resultLabel(EnhancedStatus.Result result) {
         switch (result) {
@@ -2587,7 +2593,7 @@ public class MainActivity extends AppCompatActivity {
                 if (lower.contains("diagnostic") && (lower.contains("gcm") || lower.contains("fcm") || lower.contains("gtalk"))) if (openGms(a.name)) return;
             }
         } catch (Exception ignored) { }
-        message(getString(R.string.page_missing));
+        message(getString(R.string.page_missing), VigilToast.Tone.ERROR);
     }
     private boolean openGms(String name) {
         try {
@@ -2744,7 +2750,7 @@ public class MainActivity extends AppCompatActivity {
                 boolean retry = scanPending || !scanPolicy.equals(PushRuntime.policySnapshot.appPolicy());
                 scanPending = false;
                 if (!isDestroyed()) {
-                    message(getString(R.string.scan_failed));
+                    message(getString(R.string.scan_failed), VigilToast.Tone.ERROR);
                     if (retry) refreshApps();
                 }
             });
@@ -3267,6 +3273,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         dialog.setOnDismissListener(d -> {
+            VigilToast.dismissFor(dialog);
             if (activeAppSheet == dialog) {
                 cancelDetailEvidenceExpiry();
                 activeAppSheet = null;
@@ -3275,17 +3282,18 @@ public class MainActivity extends AppCompatActivity {
                 activeSheetFromScannedRows = false;
                 activeSheetInitiallyWatched = false;
                 activeSheetBaselineAppPolicy = null;
-                if (postBatterySnackbarInsideSheet && !postBatterySnackbarActionConsumed) {
-                    long remainingMs = postBatterySnackbarDeadlineElapsed - SystemClock.elapsedRealtime();
-                    postBatterySnackbarInsideSheet = false;
-                    postBatterySnackbarDeadlineElapsed = 0L;
+                if (postBatteryToastInsideSheet && !postBatteryToastActionConsumed) {
+                    final long remainingMs = postBatteryToastRemainingMs;
+                    final boolean noAutoTimeout = postBatteryToastNoAutoTimeout;
+                    postBatteryToastInsideSheet = false;
+                    postBatteryToastRemainingMs = 0L;
+                    postBatteryToastNoAutoTimeout = false;
                     if (resumed && !isFinishing() && !isDestroyed()
-                            && remainingMs >= POST_BATTERY_MIGRATE_MIN_REMAINING_MS) {
-                        int nextDuration = (int) Math.min(POST_BATTERY_SNACKBAR_DURATION_MS, remainingMs);
+                            && (noAutoTimeout || remainingMs >= POST_BATTERY_MIGRATE_MIN_REMAINING_MS)) {
                         connectionHandler.post(() -> {
                             if (resumed && !isFinishing() && !isDestroyed()
-                                    && !postBatterySnackbarActionConsumed && activeAppSheet == null) {
-                                showPostBatteryGmsResetSnackbar(nextDuration, true);
+                                    && !postBatteryToastActionConsumed && activeAppSheet == null) {
+                                showPostBatteryGmsResetToast(remainingMs, noAutoTimeout, true, true, false);
                             }
                         });
                     }
@@ -3436,7 +3444,7 @@ public class MainActivity extends AppCompatActivity {
                 stoppedOpenBtn.setOnClickListener(v -> {
                     recordAppDetailShortcutClick("force_stopped_open_app", row);
                     if (!appLauncher.launch(this, row.app.packageName)) {
-                        showSheetMessage(sheet, getString(R.string.detail_evidence_open_app_failed));
+                        showSheetMessage(getString(R.string.detail_evidence_open_app_failed), VigilToast.Tone.ERROR);
                     }
                 });
             } else {
@@ -3491,7 +3499,7 @@ public class MainActivity extends AppCompatActivity {
                 actionBtn.setOnClickListener(v -> {
                     recordAppDetailShortcutClick("thaw_open_app", row);
                     if (!appLauncher.launch(this, packageName)) {
-                        showSheetMessage(sheet, getString(R.string.detail_evidence_open_app_failed));
+                        showSheetMessage(getString(R.string.detail_evidence_open_app_failed), VigilToast.Tone.ERROR);
                     }
                 });
             } else {
@@ -3513,18 +3521,12 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void showSheetMessage(View sheet, String text) {
-        View anchor = null;
-        if (activeAppSheet != null && activeAppSheet.getWindow() != null) {
-            anchor = activeAppSheet.getWindow().getDecorView()
-                    .findViewById(com.google.android.material.R.id.coordinator);
-        }
-        if (anchor == null) anchor = sheet;
-        if (anchor != null) {
-            Snackbar.make(anchor, text, Snackbar.LENGTH_LONG).show();
-        } else {
-            message(text);
-        }
+    private void showSheetMessage(String text, VigilToast.Tone tone) {
+        VigilToast.builder(activeAppSheet, this)
+                .setMessage(text)
+                .setTone(tone)
+                .setTopAnchor(ui(R.id.toolbarContainer))
+                .show();
     }
 
     private void clearPostBatteryGmsWatch() {
@@ -3560,79 +3562,72 @@ public class MainActivity extends AppCompatActivity {
         clearPostBatteryGmsWatch();
         if (Boolean.FALSE.equals(listedNow)) {
             PushRuntime.refresh(this);
-            showPostBatteryGmsResetSnackbar(POST_BATTERY_SNACKBAR_DURATION_MS, false);
+            showPostBatteryGmsResetToast(POST_BATTERY_TOAST_DURATION_MS, false, false, false, true);
         }
     }
 
-    private void showPostBatteryGmsResetSnackbar(int durationMs, boolean forceRoot) {
+    private void showPostBatteryGmsResetToast(
+            long durationMs,
+            boolean noAutoTimeout,
+            boolean exactMigrationDuration,
+            boolean forceRoot,
+            boolean animateEnter) {
         if (isFinishing() || isDestroyed()) return;
-        if (activePostBatteryGmsSnackbar != null) {
-            activePostBatteryGmsSnackbar.dismiss();
-            activePostBatteryGmsSnackbar = null;
+        if (activePostBatteryGmsToast != null) {
+            activePostBatteryGmsToast.dismissImmediate();
+            activePostBatteryGmsToast = null;
         }
-        View anchor = null;
-        boolean insideSheet = false;
-        if (!forceRoot && activeAppSheet != null && activeAppSheet.isShowing() && activeAppSheet.getWindow() != null) {
-            anchor = activeAppSheet.getWindow().getDecorView()
-                    .findViewById(com.google.android.material.R.id.coordinator);
-            if (anchor == null) {
-                anchor = activeAppSheet.findViewById(R.id.detailContentRoot);
-            }
-            insideSheet = anchor != null;
-        }
-        if (anchor == null) {
-            anchor = ui(R.id.root);
-        }
-        if (anchor == null) return;
-        int effectiveDuration = Math.max(1_500, durationMs);
-        Snackbar snackbar = Snackbar.make(anchor, R.string.gms_guard_reset_alert_message, effectiveDuration);
-        TextView snackText = snackbar.getView().findViewById(com.google.android.material.R.id.snackbar_text);
-        if (snackText != null) {
-            snackText.setMaxLines(4);
-        }
-        if (!insideSheet) {
-            View nav = ui(R.id.bottomNav);
-            if (nav != null && nav.getVisibility() == View.VISIBLE) {
-                snackbar.setAnchorView(nav);
-            }
-        }
-        postBatterySnackbarInsideSheet = insideSheet;
-        postBatterySnackbarActionConsumed = false;
-        postBatterySnackbarDeadlineElapsed = SystemClock.elapsedRealtime() + effectiveDuration;
-        snackbar.setAction(R.string.gms_guard_reset_alert_action, v -> {
-            postBatterySnackbarActionConsumed = true;
-            postBatterySnackbarInsideSheet = false;
-            postBatterySnackbarDeadlineElapsed = 0L;
-            if (activePostBatteryGmsSnackbar == snackbar) {
-                activePostBatteryGmsSnackbar = null;
-            }
-            if (isFinishing() || isDestroyed()) return;
-            AnalyticsRuntime.recordSettingsShortcutClick(
-                    this, "gms_unrestricted_card", "post_battery_snackbar", null, null);
-            if (activeAppSheet != null && activeAppSheet.isShowing()) {
-                activeAppSheet.dismiss();
-            }
-            openGmsGuardSettingsCard("post_battery_gms_alert");
-        });
-        snackbar.addCallback(new Snackbar.Callback() {
-            @Override public void onShown(Snackbar sb) {
-                if (activePostBatteryGmsSnackbar == sb) {
-                    postBatterySnackbarDeadlineElapsed = SystemClock.elapsedRealtime() + effectiveDuration;
-                }
-            }
-            @Override public void onDismissed(Snackbar transientBottomBar, int event) {
-                if (activePostBatteryGmsSnackbar == transientBottomBar) {
-                    activePostBatteryGmsSnackbar = null;
-                    if (event == DISMISS_EVENT_SWIPE || event == DISMISS_EVENT_TIMEOUT
-                            || event == DISMISS_EVENT_ACTION || event == DISMISS_EVENT_CONSECUTIVE) {
-                        postBatterySnackbarInsideSheet = false;
-                        postBatterySnackbarDeadlineElapsed = 0L;
+        final VigilToast[] holder = {null};
+        VigilToast.Builder builder = VigilToast.builder(forceRoot ? null : activeAppSheet, this)
+                .setMessage(R.string.gms_guard_reset_alert_message)
+                .setTone(VigilToast.Tone.WARNING)
+                .setTopAnchor(ui(R.id.toolbarContainer))
+                .setAnimateEnter(animateEnter)
+                .setAction(R.string.gms_guard_reset_alert_action, v -> {
+                    postBatteryToastActionConsumed = true;
+                    postBatteryToastInsideSheet = false;
+                    postBatteryToastRemainingMs = 0L;
+                    postBatteryToastNoAutoTimeout = false;
+                    if (activePostBatteryGmsToast == holder[0]) {
+                        activePostBatteryGmsToast = null;
                     }
-                }
-            }
-        });
-        activePostBatteryGmsSnackbar = snackbar;
-        snackbar.show();
+                    if (isFinishing() || isDestroyed()) return;
+                    AnalyticsRuntime.recordSettingsShortcutClick(
+                            this, "gms_unrestricted_card", "post_battery_snackbar", null, null);
+                    if (activeAppSheet != null && activeAppSheet.isShowing()) {
+                        activeAppSheet.dismiss();
+                    }
+                    openGmsGuardSettingsCard("post_battery_gms_alert");
+                })
+                .setCallback(new VigilToast.Callback() {
+                    @Override
+                    public void onDismissed(VigilToast dismissedToast, VigilToast.DismissReason reason) {
+                        if (activePostBatteryGmsToast == dismissedToast) {
+                            activePostBatteryGmsToast = null;
+                            if (reason == VigilToast.DismissReason.DETACHED) {
+                                postBatteryToastRemainingMs = dismissedToast.getRemainingDurationMs();
+                                postBatteryToastNoAutoTimeout = dismissedToast.isNoAutoTimeout();
+                            } else {
+                                postBatteryToastInsideSheet = false;
+                                postBatteryToastRemainingMs = 0L;
+                                postBatteryToastNoAutoTimeout = false;
+                            }
+                        }
+                    }
+                });
+        if (exactMigrationDuration) {
+            builder.setExactDurationForMigration(durationMs, noAutoTimeout);
+        } else {
+            builder.setDurationMs((int) Math.max(1_500L, Math.min(Integer.MAX_VALUE - 1L, durationMs)));
+        }
+        VigilToast toast = builder.show();
+        if (toast == null) return;
+        holder[0] = toast;
+        activePostBatteryGmsToast = toast;
+        postBatteryToastInsideSheet = toast.isHostedInDialog();
+        postBatteryToastActionConsumed = false;
+        postBatteryToastRemainingMs = toast.getRemainingDurationMs();
+        postBatteryToastNoAutoTimeout = toast.isNoAutoTimeout();
     }
 
     private void openGmsGuardSettingsCard() {
@@ -3685,19 +3680,19 @@ public class MainActivity extends AppCompatActivity {
         renderConnection();
         switch (outcome) {
             case RESTORED:
-                message(getString(R.string.gms_guard_repair_done));
+                message(getString(R.string.gms_guard_repair_done), VigilToast.Tone.SUCCESS);
                 break;
             case RESTORED_CLEANUP_INCOMPLETE:
-                message(getString(R.string.gms_guard_repair_done_cleanup_warning));
+                message(getString(R.string.gms_guard_repair_done_cleanup_warning), VigilToast.Tone.WARNING);
                 break;
             case ALREADY_LISTED:
-                message(getString(R.string.gms_guard_repair_already_listed));
+                message(getString(R.string.gms_guard_repair_already_listed), VigilToast.Tone.INFO);
                 break;
             case ALREADY_LISTED_CLEANUP_INCOMPLETE:
-                message(getString(R.string.gms_guard_already_listed_cleanup_warning));
+                message(getString(R.string.gms_guard_already_listed_cleanup_warning), VigilToast.Tone.WARNING);
                 break;
             case LIST_UNAVAILABLE:
-                message(getString(R.string.gms_guard_list_unavailable));
+                message(getString(R.string.gms_guard_list_unavailable), VigilToast.Tone.ERROR);
                 break;
             case SHIZUKU_UNAVAILABLE:
                 shizukuInstalled = ShizukuBridge.isInstalled(this);
@@ -3705,17 +3700,17 @@ public class MainActivity extends AppCompatActivity {
                 else showShizukuRequiredForGuardDialog();
                 break;
             case SHIZUKU_UNAUTHORIZED:
-                message(getString(R.string.gms_guard_shizuku_auth_denied));
+                message(getString(R.string.gms_guard_shizuku_auth_denied), VigilToast.Tone.WARNING);
                 break;
             case GMS_UNAVAILABLE:
-                message(getString(R.string.gms_guard_gms_unavailable));
+                message(getString(R.string.gms_guard_gms_unavailable), VigilToast.Tone.ERROR);
                 break;
             case WRITE_FAILED_CLEANUP_INCOMPLETE:
-                message(getString(R.string.gms_guard_repair_failed_cleanup_warning));
+                message(getString(R.string.gms_guard_repair_failed_cleanup_warning), VigilToast.Tone.ERROR);
                 break;
             case WRITE_FAILED:
             default:
-                message(getString(R.string.gms_guard_repair_failed));
+                message(getString(R.string.gms_guard_repair_failed), VigilToast.Tone.ERROR);
                 break;
         }
     }
@@ -3744,7 +3739,7 @@ public class MainActivity extends AppCompatActivity {
         if (Boolean.TRUE.equals(listed)) {
             AnalyticsRuntime.recordGmsUnrestrictedAction(this, "precheck", "already_listed");
             renderConnection();
-            message(getString(R.string.gms_guard_repair_already_listed));
+            message(getString(R.string.gms_guard_repair_already_listed), VigilToast.Tone.INFO);
             return;
         }
         shizukuInstalled = ShizukuBridge.isInstalled(this);
@@ -3807,7 +3802,7 @@ public class MainActivity extends AppCompatActivity {
         if (Boolean.TRUE.equals(listed)) {
             AnalyticsRuntime.recordGmsUnrestrictedAction(this, "consent", "already_listed");
             renderConnection();
-            message(getString(R.string.gms_guard_repair_already_listed));
+            message(getString(R.string.gms_guard_repair_already_listed), VigilToast.Tone.INFO);
             return;
         }
         shizukuInstalled = ShizukuBridge.isInstalled(this);
@@ -3845,7 +3840,7 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
         } catch (RuntimeException ignored) { }
-        message(getString(R.string.shizuku_open_failed));
+        message(getString(R.string.shizuku_open_failed), VigilToast.Tone.WARNING);
     }
 
     private void showShizukuRequiredForGuardDialog() {
@@ -4155,7 +4150,12 @@ public class MainActivity extends AppCompatActivity {
         int feedback = pendingTileFeedback;
         pendingTileFeedback = 0;
         renderTileSettings();
-        message(getString(feedback));
+        VigilToast.Tone tone = feedback == R.string.tile_added_to_quick_settings
+                ? VigilToast.Tone.SUCCESS
+                : feedback == R.string.tile_add_in_progress
+                        ? VigilToast.Tone.INFO
+                        : VigilToast.Tone.WARNING;
+        message(getString(feedback), tone);
     }
 
     private RecyclerView.ItemDecoration edgeSpacingDecoration(int topPx, int bottomPx) {
@@ -4351,10 +4351,15 @@ public class MainActivity extends AppCompatActivity {
         return installed ? "installed_stopped" : "not_installed";
     }
 
-    private void message(String message) {
-        Snackbar snackbar = Snackbar.make(ui(R.id.root), message, Snackbar.LENGTH_LONG);
-        View nav = ui(R.id.bottomNav);
-        if (nav != null && nav.getVisibility() == View.VISIBLE) snackbar.setAnchorView(nav);
-        snackbar.show();
+    private android.app.Dialog topFullScreenDialog() {
+        return (activeAppSheet != null && activeAppSheet.isShowing()) ? activeAppSheet : null;
+    }
+
+    private void message(String message, VigilToast.Tone tone) {
+        VigilToast.builder(topFullScreenDialog(), this)
+                .setMessage(message)
+                .setTone(tone)
+                .setTopAnchor(ui(R.id.toolbarContainer))
+                .show();
     }
 }

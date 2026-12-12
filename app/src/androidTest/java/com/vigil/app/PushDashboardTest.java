@@ -110,17 +110,32 @@ public class PushDashboardTest {
  }
  private void awaitTileFeedback(int resourceId) {
   String expected = c.getString(resourceId);
+  VigilToast.Tone expectedTone = resourceId == R.string.tile_added_to_quick_settings
+          ? VigilToast.Tone.SUCCESS
+          : resourceId == R.string.tile_add_in_progress
+                  ? VigilToast.Tone.INFO
+                  : VigilToast.Tone.WARNING;
   AtomicReference<String> actual = new AtomicReference<>();
+  AtomicReference<VigilToast.Tone> actualTone = new AtomicReference<>();
+  AtomicReference<Boolean> cardShown = new AtomicReference<>(false);
   long deadline = android.os.SystemClock.elapsedRealtime() + 5000L;
   do {
    in.runOnMainSync(() -> {
-    TextView feedback = activity.ui(com.google.android.material.R.id.snackbar_text);
+    TextView feedback = activity.ui(R.id.vigilToastMessage);
+    View card = activity.ui(R.id.vigilToastCard);
+    VigilToast active = VigilToast.activeFor(activity);
     actual.set(feedback == null ? null : feedback.getText().toString());
+    actualTone.set(active == null ? null : active.getTone());
+    cardShown.set(card != null && card.isShown());
    });
-   if (expected.equals(actual.get())) return;
+   if (expected.equals(actual.get()) && expectedTone == actualTone.get() && Boolean.TRUE.equals(cardShown.get())) {
+    return;
+   }
    android.os.SystemClock.sleep(20L);
   } while (android.os.SystemClock.elapsedRealtime() < deadline);
   assertEquals(expected, actual.get());
+  assertEquals(expectedTone, actualTone.get());
+  assertTrue("Expected top toast card to be shown", Boolean.TRUE.equals(cardShown.get()));
  }
  @Test public void completedAndInterruptedGrantSessionStayInMemoryWithoutTouchingPreferences() {
   Set<String> chosen = new HashSet<>(Arrays.asList("com.example.chat"));
@@ -202,6 +217,13 @@ public class PushDashboardTest {
   } while (android.os.SystemClock.elapsedRealtime() < deadline);
   assertTrue("ADB grant dialog reference should clear on dismiss", Boolean.TRUE.equals(dialogCleared.get()));
   assertEquals(expected, copied.get());
+  in.runOnMainSync(() -> {
+   VigilToast active = VigilToast.activeFor(activity);
+   assertNotNull("Expected top toast confirmation after copying ADB command", active);
+   assertEquals(VigilToast.Tone.SUCCESS, active.getTone());
+   assertEquals(c.getString(R.string.adb_grant_copied),
+           ((TextView) active.getView().findViewById(R.id.vigilToastMessage)).getText().toString());
+  });
  }
  @Test public void shizukuGrantGuidesToAdbWhenShizukuIsNotInstalled() throws Exception {
   assertTrue("Package check must detect an actually installed package",
@@ -2649,8 +2671,10 @@ public class PushDashboardTest {
         statusView, com.google.android.material.R.attr.colorOnSurfaceVariant),
         statusView.getCurrentTextColor());
     assertEquals(toolbarHeightBefore[0], activity.ui(R.id.toolbarContainer).getHeight());
-    assertNull("Manual toolbar refresh must not show a bottom Snackbar",
-        activity.ui(com.google.android.material.R.id.snackbar_text));
+    assertNull("Manual toolbar refresh must not show a top toast",
+        activity.ui(R.id.vigilToastCard));
+    assertNull("Manual toolbar refresh must not leave an active VigilToast",
+        VigilToast.activeFor(activity));
    });
    awaitToolbarRefreshStatus(View.GONE, null);
    in.runOnMainSync(() -> {
@@ -2680,8 +2704,10 @@ public class PushDashboardTest {
     assertEquals(com.google.android.material.color.MaterialColors.getColor(
         statusView, androidx.appcompat.R.attr.colorError),
         statusView.getCurrentTextColor());
-    assertNull("Refresh failure must stay inline without a bottom Snackbar",
-        activity.ui(com.google.android.material.R.id.snackbar_text));
+    assertNull("Refresh failure must stay inline without a top toast",
+        activity.ui(R.id.vigilToastCard));
+    assertNull("Refresh failure must not leave an active VigilToast",
+        VigilToast.activeFor(activity));
    });
    awaitToolbarRefreshStatus(View.GONE, null);
 
@@ -3974,11 +4000,14 @@ public class PushDashboardTest {
     });
     waitUntilCondition(() -> {
      if (activity.activeAppSheet == null || activity.activeAppSheet.getWindow() == null) return false;
+     VigilToast sheetToast = VigilToast.activeFor(activity.activeAppSheet);
      View sheetDecor = activity.activeAppSheet.getWindow().getDecorView();
-     TextView snackText = sheetDecor.findViewById(com.google.android.material.R.id.snackbar_text);
-     return snackText != null
-             && snackText.isShown()
-             && c.getString(R.string.detail_evidence_open_app_failed).equals(snackText.getText().toString());
+     TextView toastText = sheetDecor.findViewById(R.id.vigilToastMessage);
+     return sheetToast != null
+             && sheetToast.getTone() == VigilToast.Tone.ERROR
+             && toastText != null
+             && toastText.isShown()
+             && c.getString(R.string.detail_evidence_open_app_failed).equals(toastText.getText().toString());
     }, 3000L);
     in.runOnMainSync(() -> activity.activeAppSheet.dismiss());
    }
@@ -4879,16 +4908,20 @@ public class PushDashboardTest {
     openBtn.performClick();
     assertEquals(1, launchCalls.get());
 
-    // 2) Launch failure displays in-sheet error Snackbar without crashing.
+    // 2) Launch failure displays in-sheet error top toast without crashing.
     launchSucceeds.set(false);
     openBtn.performClick();
     assertEquals(2, launchCalls.get());
    });
    waitUntilCondition(() -> {
     if (activity.activeAppSheet == null || activity.activeAppSheet.getWindow() == null) return false;
-    TextView snack = activity.activeAppSheet.getWindow().getDecorView()
-            .findViewById(com.google.android.material.R.id.snackbar_text);
-    return snack != null && c.getString(R.string.detail_evidence_open_app_failed).equals(snack.getText().toString());
+    VigilToast sheetToast = VigilToast.activeFor(activity.activeAppSheet);
+    TextView toastText = activity.activeAppSheet.getWindow().getDecorView()
+            .findViewById(R.id.vigilToastMessage);
+    return sheetToast != null
+            && sheetToast.getTone() == VigilToast.Tone.ERROR
+            && toastText != null
+            && c.getString(R.string.detail_evidence_open_app_failed).equals(toastText.getText().toString());
    }, 3000L);
 
    in.runOnMainSync(() -> {
@@ -4948,7 +4981,7 @@ public class PushDashboardTest {
     activity.batterySettingsLauncher = (ctx, pkg) -> openSucceeds.get();
     activity.selectTab(R.id.nav_apps);
 
-    // 1) Happy path: GMS was listed -> open battery settings -> pause -> GMS drops -> resume -> Snackbar inside sheet -> Restore.
+    // 1) Happy path: GMS was listed -> open battery settings -> pause -> GMS drops -> resume -> top toast inside sheet -> Review.
     GmsFreezeGuard.gmsListedOverrideForTest = true;
     activity.showApp(sampleRow);
     activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
@@ -4957,18 +4990,18 @@ public class PushDashboardTest {
     GmsFreezeGuard.gmsListedOverrideForTest = false;
     in.callActivityOnResume(activity);
 
-    assertNotNull("Expected post-battery GMS reset Snackbar", activity.activePostBatteryGmsSnackbar);
-    assertTrue(activity.activePostBatteryGmsSnackbar.isShownOrQueued());
-    assertEquals(8_000, activity.activePostBatteryGmsSnackbar.getDuration());
-    TextView snackText = activity.activePostBatteryGmsSnackbar.getView()
-            .findViewById(com.google.android.material.R.id.snackbar_text);
-    TextView snackAction = activity.activePostBatteryGmsSnackbar.getView()
-            .findViewById(com.google.android.material.R.id.snackbar_action);
-    assertTrue("Snackbar text must allow at least 4 lines on compact/large-font screens",
-            snackText.getMaxLines() >= 4);
-    assertEquals(c.getString(R.string.gms_guard_reset_alert_message), snackText.getText().toString());
-    assertEquals(c.getString(R.string.gms_guard_reset_alert_action), snackAction.getText().toString());
-    snackAction.performClick();
+    assertNotNull("Expected post-battery GMS reset top toast", activity.activePostBatteryGmsToast);
+    assertTrue(activity.activePostBatteryGmsToast.isShowing());
+    assertTrue(activity.activePostBatteryGmsToast.isHostedInDialog());
+    assertEquals(VigilToast.Tone.WARNING, activity.activePostBatteryGmsToast.getTone());
+    assertEquals(8_000, activity.activePostBatteryGmsToast.getDurationMs());
+    TextView toastText = activity.activePostBatteryGmsToast.getView().findViewById(R.id.vigilToastMessage);
+    TextView toastAction = activity.activePostBatteryGmsToast.getView().findViewById(R.id.vigilToastAction);
+    assertTrue("Top toast text must allow at least 5 lines on compact/large-font screens",
+            toastText.getMaxLines() >= 5);
+    assertEquals(c.getString(R.string.gms_guard_reset_alert_message), toastText.getText().toString());
+    assertEquals(c.getString(R.string.gms_guard_reset_alert_action), toastAction.getText().toString());
+    toastAction.performClick();
     assertFalse("Sheet must dismiss when jumping to Settings",
             activity.activeAppSheet != null && activity.activeAppSheet.isShowing());
     assertEquals(R.id.nav_settings, activity.currentTab());
@@ -4977,7 +5010,7 @@ public class PushDashboardTest {
     // 2) Single-shot consumption: another pause/resume without re-arming must not alert again.
     in.callActivityOnPause(activity);
     in.callActivityOnResume(activity);
-    assertNull("Alert must not repeat after being consumed", activity.activePostBatteryGmsSnackbar);
+    assertNull("Alert must not repeat after being consumed", activity.activePostBatteryGmsToast);
 
     // 3) No false alarm when GMS was already unlisted before opening battery settings.
     activity.selectTab(R.id.nav_apps);
@@ -4986,7 +5019,7 @@ public class PushDashboardTest {
     activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
     in.callActivityOnPause(activity);
     in.callActivityOnResume(activity);
-    assertNull("Must not alert when GMS was already unlisted", activity.activePostBatteryGmsSnackbar);
+    assertNull("Must not alert when GMS was already unlisted", activity.activePostBatteryGmsToast);
 
     // 4) Transient null read on return does not false-alarm, and catches definitive FALSE within retry window.
     listedState.set(Boolean.TRUE);
@@ -4994,24 +5027,51 @@ public class PushDashboardTest {
     in.callActivityOnPause(activity);
     listedState.set(null);
     in.callActivityOnResume(activity);
-    assertNull("Must not alert when list read returns null", activity.activePostBatteryGmsSnackbar);
+    assertNull("Must not alert when list read returns null", activity.activePostBatteryGmsToast);
     listedState.set(Boolean.FALSE);
     activity.renderConnection();
     assertNotNull("Expected alert once list read settles to FALSE within retry window",
-            activity.activePostBatteryGmsSnackbar);
-    assertTrue(activity.activePostBatteryGmsSnackbar.isShownOrQueued());
+            activity.activePostBatteryGmsToast);
+    assertTrue(activity.activePostBatteryGmsToast.isShowing());
 
-    // 4b) Dismissing the detail sheet while the alert is still active migrates the Snackbar to the Activity root.
+    // 4b) Dismissing the detail sheet while a sticky a11y alert (Integer.MAX_VALUE) is active migrates cleanly.
+    activity.activePostBatteryGmsToast.dismissImmediate();
+    activity.activePostBatteryGmsToast = null;
+    VigilToast.recommendedTimeoutOverrideMsForTest = Integer.MAX_VALUE;
+    listedState.set(Boolean.TRUE);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    listedState.set(Boolean.FALSE);
+    in.callActivityOnResume(activity);
+    assertNotNull(activity.activePostBatteryGmsToast);
+    assertTrue("Sticky a11y toast must disable auto-timeout before migration",
+            activity.activePostBatteryGmsToast.isNoAutoTimeout());
     activity.activeAppSheet.dismiss();
    });
    waitUntilCondition(() -> activity.activeAppSheet == null
-           && activity.activePostBatteryGmsSnackbar != null
-           && activity.activePostBatteryGmsSnackbar.isShownOrQueued(), 3000L);
+           && activity.activePostBatteryGmsToast != null
+           && activity.activePostBatteryGmsToast.isShowing()
+           && !activity.activePostBatteryGmsToast.isHostedInDialog(), 3000L);
+   in.waitForIdleSync();
    in.runOnMainSync(() -> {
-    assertSame("Migrated Snackbar must anchor above bottomNav",
-            activity.ui(R.id.bottomNav), activity.activePostBatteryGmsSnackbar.getAnchorView());
-    activity.activePostBatteryGmsSnackbar.dismiss();
-    activity.activePostBatteryGmsSnackbar = null;
+    VigilToast.recommendedTimeoutOverrideMsForTest = null;
+    assertTrue("Migrated sticky a11y toast must preserve noAutoTimeout",
+            activity.activePostBatteryGmsToast.isNoAutoTimeout());
+    assertEquals(Long.MAX_VALUE, activity.activePostBatteryGmsToast.getRemainingDurationMs());
+    View migratedCard = activity.ui(R.id.vigilToastCard);
+    View toolbar = activity.ui(R.id.toolbarContainer);
+    assertNotNull("Migrated top toast must attach to Activity window", migratedCard);
+    assertTrue(migratedCard.isShown());
+    int[] cardPos = new int[2];
+    int[] toolbarPos = new int[2];
+    migratedCard.getLocationInWindow(cardPos);
+    toolbar.getLocationInWindow(toolbarPos);
+    assertTrue("Migrated top toast must sit below toolbarContainer",
+            cardPos[1] >= toolbarPos[1] + toolbar.getHeight());
+    assertTrue("Migrated top toast must stay in upper half of screen",
+            cardPos[1] + migratedCard.getHeight() < activity.getWindow().getDecorView().getHeight() / 2);
+    activity.activePostBatteryGmsToast.dismissImmediate();
+    activity.activePostBatteryGmsToast = null;
 
     // 4c) Multi-window focus loss/gain without onPause triggers the alert too.
     listedState.set(Boolean.TRUE);
@@ -5020,9 +5080,9 @@ public class PushDashboardTest {
     activity.onWindowFocusChanged(false);
     listedState.set(Boolean.FALSE);
     activity.onWindowFocusChanged(true);
-    assertNotNull("Expected alert on multi-window focus return", activity.activePostBatteryGmsSnackbar);
-    activity.activePostBatteryGmsSnackbar.dismiss();
-    activity.activePostBatteryGmsSnackbar = null;
+    assertNotNull("Expected alert on multi-window focus return", activity.activePostBatteryGmsToast);
+    activity.activePostBatteryGmsToast.dismissImmediate();
+    activity.activePostBatteryGmsToast = null;
 
     // 5) No false alarm on non-HyperOS devices.
     GmsFreezeGuard.hyperOsOverrideForTest = false;
@@ -5031,11 +5091,11 @@ public class PushDashboardTest {
     in.callActivityOnPause(activity);
     listedState.set(Boolean.FALSE);
     in.callActivityOnResume(activity);
-    assertNull("Must not alert on non-HyperOS devices", activity.activePostBatteryGmsSnackbar);
+    assertNull("Must not alert on non-HyperOS devices", activity.activePostBatteryGmsToast);
     activity.activeAppSheet.dismiss();
    });
 
-   // 6) Armed state survives Activity recreation (onSaveInstanceState -> recreate) and shows root-anchored Snackbar.
+   // 6) Armed state survives Activity recreation (onSaveInstanceState -> recreate) and shows Activity-hosted top toast.
    in.runOnMainSync(() -> {
     GmsFreezeGuard.hyperOsOverrideForTest = true;
     GmsFreezeGuard.gmsListedOverrideForTest = true;
@@ -5054,15 +5114,17 @@ public class PushDashboardTest {
     activity = (MainActivity) replacement;
     in.waitForIdleSync();
     in.runOnMainSync(() -> {
-     assertNotNull("Recreated activity must still show root-anchored reset alert",
-             activity.activePostBatteryGmsSnackbar);
-     assertTrue(activity.activePostBatteryGmsSnackbar.isShownOrQueued());
-     activity.activePostBatteryGmsSnackbar.dismiss();
+     assertNotNull("Recreated activity must still show top reset alert",
+             activity.activePostBatteryGmsToast);
+     assertTrue(activity.activePostBatteryGmsToast.isShowing());
+     assertFalse(activity.activePostBatteryGmsToast.isHostedInDialog());
+     activity.activePostBatteryGmsToast.dismissImmediate();
     });
    } finally {
     in.removeMonitor(monitor);
    }
   } finally {
+   VigilToast.recommendedTimeoutOverrideMsForTest = null;
    GmsFreezeGuard.hyperOsOverrideForTest = originalHyperOs;
    GmsFreezeGuard.gmsAvailableOverrideForTest = originalGmsAvail;
    GmsFreezeGuard.gmsListedOverrideForTest = originalGmsListed;
@@ -5073,9 +5135,9 @@ public class PushDashboardTest {
     if (activity.activeAppSheet != null && activity.activeAppSheet.isShowing()) {
      activity.activeAppSheet.dismiss();
     }
-    if (activity.activePostBatteryGmsSnackbar != null) {
-     activity.activePostBatteryGmsSnackbar.dismiss();
-     activity.activePostBatteryGmsSnackbar = null;
+    if (activity.activePostBatteryGmsToast != null) {
+     activity.activePostBatteryGmsToast.dismissImmediate();
+     activity.activePostBatteryGmsToast = null;
     }
    });
   }

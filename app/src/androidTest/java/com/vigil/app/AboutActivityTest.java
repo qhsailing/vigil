@@ -229,12 +229,30 @@ public class AboutActivityTest {
             String versionCopied = versionClip.getItemAt(0).getText().toString();
             assertTrue(versionCopied.contains(BuildConfig.VERSION_NAME));
             assertTrue(versionCopied.contains(String.valueOf(BuildConfig.VERSION_CODE)));
+            VigilToast versionToast = VigilToast.activeFor(about);
+            assertNotNull("Copying version must show top VigilToast", versionToast);
+            assertEquals(VigilToast.Tone.SUCCESS, versionToast.getTone());
+            assertEquals(context.getString(R.string.about_version_copied),
+                    ((TextView) versionToast.getView().findViewById(R.id.vigilToastMessage)).getText().toString());
 
             about.ui(R.id.aboutCopyEnvRow).performClick();
             ClipData envClip = clipboard.getPrimaryClip();
             assertNotNull(envClip);
             assertTrue(envClip.getItemCount() > 0);
             String envCopied = envClip.getItemAt(0).getText().toString();
+            VigilToast envToast = VigilToast.activeFor(about);
+            assertNotNull("Copying diagnostic environment must replace top VigilToast", envToast);
+            assertNotSame(versionToast, envToast);
+            assertFalse(versionToast.isShowing());
+            assertEquals(VigilToast.Tone.SUCCESS, envToast.getTone());
+            assertEquals(context.getString(R.string.about_env_copied),
+                    ((TextView) envToast.getView().findViewById(R.id.vigilToastMessage)).getText().toString());
+            android.view.ViewGroup content = about.findViewById(android.R.id.content);
+            int overlayCount = 0;
+            for (int i = 0; i < content.getChildCount(); i++) {
+                if (content.getChildAt(i).getId() == R.id.vigilToastOverlay) overlayCount++;
+            }
+            assertEquals("Only a single top toast overlay may exist in host", 1, overlayCount);
             assertTrue(envCopied.contains(BuildConfig.VERSION_NAME));
             assertTrue(envCopied.contains(String.valueOf(BuildConfig.VERSION_CODE)));
             assertTrue(envCopied.contains(context.getPackageName()));

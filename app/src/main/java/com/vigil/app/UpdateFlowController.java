@@ -96,7 +96,7 @@ final class UpdateFlowController {
     }
 
     interface Host {
-        void showMessage(String message);
+        void showMessage(String message, VigilToast.Tone tone);
         void openExternalUrl(String url);
 
         default AboutActivity.UpdateDownloader downloader() {
@@ -843,7 +843,7 @@ final class UpdateFlowController {
                 } else {
                     recordInstallResult("reverify", "verify_failed", activeAttempt);
                     clearPendingInstall(true);
-                    host.showMessage(activity.getString(R.string.about_update_verify_failed));
+                    host.showMessage(activity.getString(R.string.about_update_verify_failed), VigilToast.Tone.ERROR);
                 }
             });
         });
