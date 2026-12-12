@@ -327,7 +327,7 @@
     <string name="about_upstream_summary">基于 ReedGAOOO/FCMGuard-HyperOS 开发</string>
     <string name="about_privacy_title">隐私与运行边界</string>
     <string name="about_privacy_summary">默认严格只读、零后台常驻、仅限前台匿名统计</string>
-    <string name="about_privacy_body">Vigil 默认保持严格只读，无任何后台服务或常驻通知。\n\ndumpsys 原始输出仅在本机解析。仅当你在 HyperOS 设备的「设置」中主动点击「通过 Shizuku 加入防冻结名单」并确认时，Vigil 才会通过已授权的 Shizuku 执行一次写入，将 com.google.android.gms 追加至 MILLET_NO_RESTRICT_APP，完成后临时辅助进程立即退出。仅在首次进入前台、回到前台补做挂起检测、前台网络切换，或你主动点击「刷新」「尝试重连」时，应用才会检测 Google 推送服务器（mtalk.google.com）连通性；仅在前台打开应用自动检查更新、或你主动点击「检查更新」「下载并安装」时，才会请求 GitHub Releases。\n\n官方签名发布版内置严格仅限前台的匿名使用统计（经 HTTPS 发送至 PostHog 或发布版配置的转发端点），用于改进 HyperOS 与热门应用兼容性。常规事件仅关联沙盒随机 UUID，并附带设备型号、完整 ROM 编译号、ROM 地区代号及脱敏后的诊断与交互状态，不含硬件标识、应用包名、搜索原始输入、剪贴板内容或 dumpsys 原始文本（上报内容中 $ip 覆写为 0.0.0.0）；关注应用的包名与推送兼容态不附带安装 UUID、设备型号、完整 ROM 编译号与地区代号，采用一次性随机 ID 与 UTC 日级时间戳错峰单条发送，避免在分析平台中直接按用户关联。Debug 及未配置密钥的源码自编译版本不会发送任何统计请求。</string>
+    <string name="about_privacy_body">Vigil 默认保持严格只读，无任何后台服务或常驻通知。\n\ndumpsys 原始输出仅在本机解析。当你主动点击「导出日志」时，Vigil 仅在本机解析只读诊断快照并自动剔除设备 ID、邮箱账号、通知正文、通知渠道与分组名称、Wi-Fi 名称、MAC 与公网 IP，输出设备型号、ROM 编译号、推送/网络/同步/冻结状态以及已关注应用的包名、应用名称与匿名渠道状态。导出文件仅暂存于应用缓存目录（1 小时后或下次启动自动清理，最多保留 3 份），由你自行复制或分享，绝不自动上传。仅当你在 HyperOS 设备的「设置」中主动点击「通过 Shizuku 加入防冻结名单」并确认时，Vigil 才会通过已授权的 Shizuku 执行一次写入，将 com.google.android.gms 追加至 MILLET_NO_RESTRICT_APP，完成后临时辅助进程立即退出。仅在首次进入前台、回到前台补做挂起检测、前台网络切换，或你主动点击「刷新」「尝试重连」时，应用才会检测 Google 推送服务器（mtalk.google.com）连通性；仅在前台打开应用自动检查更新、或你主动点击「检查更新」「下载并安装」时，才会请求 GitHub Releases。\n\n官方签名发布版内置严格仅限前台的匿名使用统计（经 HTTPS 发送至 PostHog 或发布版配置的转发端点），用于改进 HyperOS 与热门应用兼容性。常规事件仅关联沙盒随机 UUID，并附带设备型号、完整 ROM 编译号、ROM 地区代号及脱敏后的诊断与交互状态，不含硬件标识、应用包名、搜索原始输入、剪贴板内容或 dumpsys 原始文本（上报内容中 $ip 覆写为 0.0.0.0）；关注应用的包名与推送兼容态不附带安装 UUID、设备型号、完整 ROM 编译号与地区代号，采用一次性随机 ID 与 UTC 日级时间戳错峰单条发送，避免在分析平台中直接按用户关联。Debug 及未配置密钥的源码自编译版本不会发送任何统计请求。</string>
     <string name="about_close_action">关闭</string>
     <string name="gms_guard_title">Play 服务防冻结（省电无限制名单）</string>
     <string name="gms_guard_gms_unavailable">未检测到已启用的 Google Play 服务。</string>
@@ -354,4 +354,20 @@
     <string name="gms_guard_already_listed_cleanup_warning">Play 服务已在名单中，但辅助进程退出超时；请手动停止 Shizuku。</string>
     <string name="gms_guard_repair_failed">未能写入防冻结名单，请检查 Shizuku 状态后重试</string>
     <string name="gms_guard_repair_failed_cleanup_warning">未能写入防冻结名单，且辅助进程退出超时；请先停止并重启 Shizuku 后重试</string>
+    <string name="export_log_title">导出日志</string>
+    <string name="settings_troubleshooting_title">问题排查</string>
+    <string name="export_log_settings_hint">导出脱敏排查日志，方便定位推送异常。</string>
+    <string name="about_export_log_summary">生成脱敏排查日志，支持分享或复制</string>
+    <string name="export_log_generating">正在采集诊断日志…</string>
+    <string name="export_log_ready_title">诊断日志已生成</string>
+    <string name="export_log_redaction_notice">敏感信息已自动脱敏，仅含排查所需状态，可直接分享。</string>
+    <string name="export_log_empty_watched_tip">建议先关注异常应用和代理工具后重新导出。</string>
+    <string name="export_log_ungranted_tip">未授予诊断权限，仅含基础项；授权后可导出完整详情。</string>
+    <string name="export_log_ungranted_empty_tip">建议先完成诊断授权并关注异常应用后重新导出。</string>
+    <string name="export_log_share_file">分享文件</string>
+    <string name="export_log_copy">复制日志</string>
+    <string name="export_log_copied">已复制全部诊断日志</string>
+    <string name="export_log_copy_failed">无法复制到剪贴板，可点击「分享文件」或长按日志手动复制。</string>
+    <string name="export_log_share_unavailable">未找到可用的分享应用，请点击「复制日志」手动粘贴。</string>
+    <string name="export_log_failed">生成诊断日志失败，请重试。</string>
 </resources>

@@ -62,6 +62,10 @@ public class AnalyticsInstrumentationTest {
     public void tearDown() {
         AboutActivity.canRequestInstallsOverrideForTest = null;
         ChooseAppsActivity.searchDebounceOverrideMsForTest = null;
+        DiagnosticLogCollector.dumpRunnerOverrideForTest = null;
+        DiagnosticLogCollector.grantReadyOverrideForTest = null;
+        DiagnosticLogCollector.networkProbeOverrideForTest = null;
+        DiagnosticLogExportController.shareLauncherOverrideForTest = null;
         EnhancedRuntime.resetForTest();
         AnalyticsRuntime.resetForTest(context);
         UpdateRuntime.resetForTest(context);
@@ -948,8 +952,6 @@ public class AnalyticsInstrumentationTest {
             in.runOnMainSync(() -> activity.selectTab(R.id.nav_connection));
             EnhancedRuntime.awaitWorkerIdleForTest();
             in.waitForIdleSync();
-            recorder.payloads.clear();
-            UpdateRuntime.startExplicitSessionForTest();
 
             long now = SystemClock.elapsedRealtime();
             GmsConnectionState.Stability stability =
@@ -968,6 +970,11 @@ public class AnalyticsInstrumentationTest {
                 activity.renderConnection();
             });
             in.waitForIdleSync();
+            // Flush any renderConnection() snapshot from prior-test cached probe state before starting
+            // the clean session used to assert the injected stability snapshot below.
+            AnalyticsRuntime.flushNowForTest();
+            recorder.payloads.clear();
+            UpdateRuntime.startExplicitSessionForTest();
             final boolean[] testedOffScreenScroll = {false};
             in.runOnMainSync(() -> {
                 androidx.core.widget.NestedScrollView scroll = activity.ui(R.id.connectionScroll);
@@ -1114,6 +1121,50 @@ public class AnalyticsInstrumentationTest {
                     batch.contains("Diagnostic access:"));
         } finally {
             in.removeMonitor(chooserMonitor);
+            in.runOnMainSync(about::finish);
+            in.waitForIdleSync();
+        }
+    }
+
+    @Test
+    public void exportLogActionsRecordSanitizedAboutEventsWithoutLogPayload() throws Exception {
+        RecordingTransport recorder = new RecordingTransport();
+        AnalyticsRuntime.configuredOverrideForTest = true;
+        AnalyticsRuntime.onlineOverrideForTest = true;
+        AnalyticsRuntime.foregroundOverrideForTest = true;
+        AnalyticsRuntime.transportOverrideForTest = recorder.transport;
+        AnalyticsRuntime.flushDelayOverrideMsForTest = 60_000L;
+        DiagnosticLogCollector.grantReadyOverrideForTest = false;
+        DiagnosticLogCollector.networkProbeOverrideForTest = () -> NetworkProbe.State.REACHABLE;
+        DiagnosticLogExportController.shareLauncherOverrideForTest = (act, chooser) -> { };
+
+        AboutActivity about = (AboutActivity) in.startActivitySync(
+                new Intent(context, AboutActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        in.waitForIdleSync();
+        try {
+            in.runOnMainSync(() -> about.ui(R.id.aboutExportLogRow).performClick());
+            awaitCondition(() -> about.logExport.activeResultSheet != null
+                    && about.logExport.activeResultSheet.isShowing());
+            in.runOnMainSync(() -> {
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogShareBtn).performClick();
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogCopyBtn).performClick();
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogCloseBtn).performClick();
+            });
+            in.waitForIdleSync();
+
+            AnalyticsRuntime.flushNowForTest();
+            assertEquals(1, recorder.payloads.size());
+            String batch = recorder.payloads.get(0);
+            assertTrue(batch.contains("\"event\":\"about_action\""));
+            assertTrue(batch.contains("\"action\":\"export_log\""));
+            assertTrue(batch.contains("\"action\":\"export_log_share\""));
+            assertTrue(batch.contains("\"action\":\"export_log_copy\""));
+            assertTrue(batch.contains("\"surface\":\"about\""));
+            assertTrue(batch.contains("\"grant_ready\":false"));
+            assertFalse("Log body must never leak into analytics", batch.contains("VIGIL DIAGNOSTIC LOG"));
+            assertFalse("Log sections must never leak into analytics", batch.contains("WATCHED APPS"));
+        } finally {
             in.runOnMainSync(about::finish);
             in.waitForIdleSync();
         }

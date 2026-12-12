@@ -124,6 +124,7 @@ public class MainActivity extends AppCompatActivity {
     private long ownedGuardPermissionRequestId;
     private boolean resumed;
     private boolean awaitingRecreate;
+    DiagnosticLogExportController logExport;
     private boolean envExpanded;
     private EnvironmentUiModel.Evaluation lastEnvEval;
     private NetworkProbe.State lastEnvProbeState = NetworkProbe.State.NOT_CHECKED;
@@ -521,6 +522,26 @@ public class MainActivity extends AppCompatActivity {
         });
         ((TextView) ui(R.id.aboutVersionSummary)).setText(
                 getString(R.string.about_entry_summary, getString(R.string.app_name), BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
+        logExport = new DiagnosticLogExportController(this, new DiagnosticLogExportController.Host() {
+            @Override
+            public AnalyticsRuntime.ExportLogSurface analyticsSurface() {
+                return AnalyticsRuntime.ExportLogSurface.SETTINGS;
+            }
+
+            @Override
+            public void showMessage(String msg) {
+                message(msg);
+            }
+
+            @Override
+            public void setExportBusy(boolean busy) {
+                MaterialButton btn = ui(R.id.settingsExportLogBtn);
+                if (btn != null) {
+                    btn.setEnabled(!busy);
+                }
+            }
+        });
+        ui(R.id.settingsExportLogBtn).setOnClickListener(v -> logExport.startExport());
         ui(R.id.aboutCard).setOnClickListener(v -> startActivity(new Intent(this, AboutActivity.class)));
         PushRuntime.start(this);
         shizukuInstalled = ShizukuBridge.isInstalled(this);
@@ -626,6 +647,9 @@ public class MainActivity extends AppCompatActivity {
         UpdateRuntime.removeListener(updateListener);
         GmsFreezeGuard.removeListener(gmsGuardListener);
         PushRuntime.remove(stateListener);
+        if (logExport != null) {
+            logExport.onStop();
+        }
         updateFlow.onStop();
         if (!isChangingConfigurations() && !grantingDiagnosticAccess && !ShizukuBridge.isRequestingPermission()) {
             dismissShizukuConsentDialog();
@@ -687,10 +711,16 @@ public class MainActivity extends AppCompatActivity {
         scheduleDiagnosticSnapshotFallbackIfNeeded();
         renderUpdateIndicators();
         updateFlow.onResume();
+        if (logExport != null) {
+            logExport.onResume();
+        }
         maybePresentPendingAutoUpdatePrompt();
     }
     @Override protected void onPause() {
         resumed = false;
+        if (logExport != null) {
+            logExport.onPause();
+        }
         updateFlow.onPause();
         if (tileFeedbackActivity.get() == this) tileFeedbackActivity.clear();
         connectionHandler.removeCallbacks(stalePermissionCheck);
@@ -723,6 +753,9 @@ public class MainActivity extends AppCompatActivity {
     }
     @Override protected void onDestroy() {
         UpdateRuntime.removeListener(updateListener);
+        if (logExport != null) {
+            logExport.onDestroy();
+        }
         if (updateFlow != null) {
             updateFlow.onDestroy();
         }
@@ -3366,6 +3399,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean canPresentAutoUpdateDialog() {
         if (!resumed || awaitingRecreate || isFinishing() || isDestroyed()) return false;
         if (updateFlow != null && updateFlow.hasActiveDialogOrWork()) return false;
+        if (logExport != null && logExport.hasActiveDialogOrWork()) return false;
         if (isDialogShowing(shizukuConsentDialog)
                 || isDialogShowing(activeShizukuMissingDialog)
                 || isDialogShowing(activeAdbGrantDialog)
