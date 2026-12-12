@@ -439,6 +439,7 @@ public class AnalyticsUnitTest {
         assertEquals("9_15", AnalyticsConfig.bucketWatchedCount(15));
         assertEquals("16_plus", AnalyticsConfig.bucketWatchedCount(16));
 
+        assertEquals("unknown", AnalyticsConfig.bucketAttentionCount(-1));
         assertEquals("0", AnalyticsConfig.bucketAttentionCount(0));
         assertEquals("1", AnalyticsConfig.bucketAttentionCount(1));
         assertEquals("2_3", AnalyticsConfig.bucketAttentionCount(3));

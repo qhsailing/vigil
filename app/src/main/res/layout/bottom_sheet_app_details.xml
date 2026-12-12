@@ -128,6 +128,16 @@
                     android:layout_marginTop="6dp"
                     android:textAppearance="@style/BodyText" />
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/detailStoppedOpenAppBtn"
+                    style="@style/VigilSecondaryButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:singleLine="false"
+                    android:text="@string/detail_evidence_open_app"
+                    android:visibility="gone" />
+
                 <TextView
                     android:id="@+id/detailLocked"
                     android:layout_width="match_parent"
@@ -188,7 +198,7 @@
                         android:layout_marginTop="6dp"
                         android:layout_marginEnd="10dp"
                         android:background="@drawable/bg_status_dot"
-                        android:backgroundTint="?attr/colorPrimary"
+                        android:backgroundTint="?attr/colorTertiary"
                         android:importantForAccessibility="no" />
 
                     <TextView

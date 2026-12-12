@@ -42,7 +42,7 @@ final class DiagnosticLogExportController {
     interface Host {
         AnalyticsRuntime.ExportLogSurface analyticsSurface();
 
-        void showMessage(String message);
+        void showMessage(String message, VigilToast.Tone tone);
 
         void setExportBusy(boolean busy);
     }
@@ -284,7 +284,7 @@ final class DiagnosticLogExportController {
                     activity, AnalyticsRuntime.ExportLogAction.EXPORT_LOG,
                     host.analyticsSurface(), grantReady, false);
             if (resumed) {
-                host.showMessage(activity.getString(R.string.export_log_failed));
+                host.showMessage(activity.getString(R.string.export_log_failed), VigilToast.Tone.ERROR);
             }
             return;
         }
@@ -542,7 +542,7 @@ final class DiagnosticLogExportController {
                     : androidx.appcompat.R.attr.colorPrimary));
             feedback.setVisibility(View.VISIBLE);
         } else {
-            host.showMessage(message);
+            host.showMessage(message, isError ? VigilToast.Tone.ERROR : VigilToast.Tone.SUCCESS);
         }
     }
 

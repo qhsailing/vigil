@@ -231,9 +231,10 @@ final class AnalyticsConfig {
         return "16_plus";
     }
 
-    /** Buckets watched apps needing attention: 0 | 1 | 2_3 | 4_plus. */
+    /** Buckets watched apps needing attention: unknown (when negative) | 0 | 1 | 2_3 | 4_plus. */
     static String bucketAttentionCount(int count) {
-        if (count <= 0) return "0";
+        if (count < 0) return "unknown";
+        if (count == 0) return "0";
         if (count == 1) return "1";
         if (count <= 3) return "2_3";
         return "4_plus";

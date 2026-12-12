@@ -22,7 +22,6 @@ import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.color.DynamicColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.snackbar.Snackbar;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -99,8 +98,8 @@ public class AboutActivity extends AppCompatActivity {
 
         updateFlow = new UpdateFlowController(this, new UpdateFlowController.Host() {
             @Override
-            public void showMessage(String message) {
-                AboutActivity.this.showMessage(message);
+            public void showMessage(String message, VigilToast.Tone tone) {
+                AboutActivity.this.showMessage(message, tone);
             }
 
             @Override
@@ -142,8 +141,8 @@ public class AboutActivity extends AppCompatActivity {
             }
 
             @Override
-            public void showMessage(String message) {
-                AboutActivity.this.showMessage(message);
+            public void showMessage(String message, VigilToast.Tone tone) {
+                AboutActivity.this.showMessage(message, tone);
             }
 
             @Override
@@ -230,7 +229,7 @@ public class AboutActivity extends AppCompatActivity {
         ui(R.id.aboutAppInfoRow).setOnClickListener(v -> {
             AnalyticsRuntime.recordSettingsShortcutClick(this, "own_app_info", "about", null, null);
             if (!HyperOsSettings.openApplicationSettings(this, getPackageName())) {
-                showMessage(getString(R.string.page_missing));
+                showMessage(getString(R.string.page_missing), VigilToast.Tone.ERROR);
             }
         });
 
@@ -321,6 +320,7 @@ public class AboutActivity extends AppCompatActivity {
         activeLicenseDialog = null;
         dismissDialog(activePrivacyDialog);
         activePrivacyDialog = null;
+        VigilToast.dismissFor(this);
         super.onDestroy();
     }
 
@@ -689,7 +689,7 @@ public class AboutActivity extends AppCompatActivity {
         } catch (RuntimeException ignored) {
             return false;
         }
-        showMessage(getString(feedbackResId));
+        showMessage(getString(feedbackResId), VigilToast.Tone.SUCCESS);
         return true;
     }
 
@@ -704,7 +704,7 @@ public class AboutActivity extends AppCompatActivity {
             AnalyticsRuntime.recordAboutAction(this, "share_app", true);
         } catch (RuntimeException ignored) {
             AnalyticsRuntime.recordAboutAction(this, "share_app", false);
-            showMessage(getString(R.string.page_missing));
+            showMessage(getString(R.string.page_missing), VigilToast.Tone.ERROR);
         }
     }
 
@@ -717,7 +717,7 @@ public class AboutActivity extends AppCompatActivity {
             if (aboutAction != null) {
                 AnalyticsRuntime.recordAboutAction(this, aboutAction, false);
             }
-            showMessage(getString(R.string.page_missing));
+            showMessage(getString(R.string.page_missing), VigilToast.Tone.ERROR);
             return;
         }
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -732,15 +732,15 @@ public class AboutActivity extends AppCompatActivity {
             if (aboutAction != null) {
                 AnalyticsRuntime.recordAboutAction(this, aboutAction, false);
             }
-            showMessage(getString(R.string.page_missing));
+            showMessage(getString(R.string.page_missing), VigilToast.Tone.ERROR);
         }
     }
 
-    private void showMessage(String message) {
-        View root = ui(R.id.aboutRoot);
-        if (root != null) {
-            Snackbar.make(root, message, Snackbar.LENGTH_LONG).show();
-        }
+    private void showMessage(String message, VigilToast.Tone tone) {
+        VigilToast.builder(this)
+                .setMessage(message)
+                .setTone(tone)
+                .show();
     }
 
     private static void dismissDialog(AlertDialog dialog) {

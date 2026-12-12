@@ -123,4 +123,16 @@ public class AppDetailEvidenceUiModelTest {
         assertEquals(0L, AppDetailEvidenceUiModel.greezerFreezeExpiryElapsed(
                 null, 1_000L, 4L, 4L, 10_000L, 2_000L));
     }
+
+    @Test
+    public void listBadgeStringResMapsEachKindAndStaysZeroWhenHidden() {
+        assertEquals(0, AppDetailEvidenceUiModel.listBadgeStringRes(null));
+        assertEquals(0, AppDetailEvidenceUiModel.listBadgeStringRes(AppDetailEvidenceUiModel.Kind.HIDDEN));
+        assertEquals(R.string.badge_evidence_frozen,
+                AppDetailEvidenceUiModel.listBadgeStringRes(AppDetailEvidenceUiModel.Kind.LISTED_STILL_FROZEN));
+        assertEquals(R.string.badge_evidence_frozen_fcm_pending,
+                AppDetailEvidenceUiModel.listBadgeStringRes(AppDetailEvidenceUiModel.Kind.UNLISTED_FROZEN_AND_FCM_UNACKED));
+        assertEquals(R.string.badge_evidence_fcm_pending,
+                AppDetailEvidenceUiModel.listBadgeStringRes(AppDetailEvidenceUiModel.Kind.UNLISTED_FCM_UNACKED_ONLY));
+    }
 }

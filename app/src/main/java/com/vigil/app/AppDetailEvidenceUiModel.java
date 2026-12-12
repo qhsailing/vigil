@@ -55,6 +55,21 @@ final class AppDetailEvidenceUiModel {
                 : new Evaluation(true, Kind.UNLISTED_FCM_UNACKED_ONLY, false);
     }
 
+    static int listBadgeStringRes(Kind kind) {
+        if (kind == null) return 0;
+        switch (kind) {
+            case LISTED_STILL_FROZEN:
+                return R.string.badge_evidence_frozen;
+            case UNLISTED_FROZEN_AND_FCM_UNACKED:
+                return R.string.badge_evidence_frozen_fcm_pending;
+            case UNLISTED_FCM_UNACKED_ONLY:
+                return R.string.badge_evidence_fcm_pending;
+            case HIDDEN:
+            default:
+                return 0;
+        }
+    }
+
     /** Returns the monotonic expiry timestamp of a greezer freeze snapshot, or 0 if stale/invalidated. */
     static long greezerFreezeExpiryElapsed(
             GreezerParser.Report report,

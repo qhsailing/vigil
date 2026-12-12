@@ -909,6 +909,13 @@ public class AnalyticsInstrumentationTest {
         MainActivity activity = launchMain();
         try {
             PushDashboardTest.awaitApps(activity);
+            in.runOnMainSync(() -> {
+                activity.selectTab(R.id.nav_apps);
+                activity.ui(R.id.attentionFilterBtn).performClick();
+                activity.ui(R.id.showAllBtn).performClick();
+            });
+            PushDashboardTest.awaitApps(activity);
+            in.waitForIdleSync();
             DiagnosticPreferences.selected(context, Collections.singleton("org.telegram.messenger"));
             AppDiagnostics sampleRow = new AppDiagnostics(
                     new FcmAppScanner.AppEntry("org.telegram.messenger", "Telegram", true),
@@ -920,12 +927,7 @@ public class AnalyticsInstrumentationTest {
                     Boolean.FALSE,
                     false);
 
-            in.runOnMainSync(() -> {
-                activity.selectTab(R.id.nav_apps);
-                activity.ui(R.id.attentionFilterBtn).performClick();
-                activity.ui(R.id.showAllBtn).performClick();
-                activity.showApp(sampleRow);
-            });
+            in.runOnMainSync(() -> activity.showApp(sampleRow));
             in.waitForIdleSync();
             in.runOnMainSync(() -> {
                 assertNotNull(activity.activeAppSheet);
@@ -950,9 +952,18 @@ public class AnalyticsInstrumentationTest {
             // Pause EnhancedRuntime worker so background NOT_GRANTED refreshes cannot overwrite
             // our injected stability snapshot, then start a clean session for guidance verification.
             EnhancedRuntime.periodicRefreshPausedForTest = true;
-            in.runOnMainSync(() -> activity.selectTab(R.id.nav_connection));
+            in.runOnMainSync(() -> {
+                activity.selectTab(R.id.nav_connection);
+                activity.setEnvironmentExpanded(true);
+                activity.renderConnection();
+            });
             EnhancedRuntime.awaitWorkerIdleForTest();
             in.waitForIdleSync();
+            // Flush any renderConnection() snapshot from prior-test cached probe state before starting
+            // the clean session used to assert the injected stability snapshot below.
+            AnalyticsRuntime.flushNowForTest();
+            recorder.payloads.clear();
+            UpdateRuntime.startExplicitSessionForTest();
 
             long now = SystemClock.elapsedRealtime();
             GmsConnectionState.Stability stability =
@@ -966,16 +977,6 @@ public class AnalyticsInstrumentationTest {
 
             // If connectionScroll is tall enough when environment details are expanded, scrolling to the
             // bottom pushes stabilityGuidanceText out of the viewport and must NOT consume exposure yet.
-            in.runOnMainSync(() -> {
-                activity.setEnvironmentExpanded(true);
-                activity.renderConnection();
-            });
-            in.waitForIdleSync();
-            // Flush any renderConnection() snapshot from prior-test cached probe state before starting
-            // the clean session used to assert the injected stability snapshot below.
-            AnalyticsRuntime.flushNowForTest();
-            recorder.payloads.clear();
-            UpdateRuntime.startExplicitSessionForTest();
             final boolean[] testedOffScreenScroll = {false};
             in.runOnMainSync(() -> {
                 androidx.core.widget.NestedScrollView scroll = activity.ui(R.id.connectionScroll);
