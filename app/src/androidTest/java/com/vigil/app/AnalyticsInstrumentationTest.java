@@ -62,6 +62,11 @@ public class AnalyticsInstrumentationTest {
     public void tearDown() {
         AboutActivity.canRequestInstallsOverrideForTest = null;
         ChooseAppsActivity.searchDebounceOverrideMsForTest = null;
+        DiagnosticLogCollector.dumpRunnerOverrideForTest = null;
+        DiagnosticLogCollector.grantReadyOverrideForTest = null;
+        DiagnosticLogCollector.networkProbeOverrideForTest = null;
+        DiagnosticLogExportController.shareLauncherOverrideForTest = null;
+        DiagnosticLogExportController.downloadsSaverOverrideForTest = null;
         EnhancedRuntime.resetForTest();
         AnalyticsRuntime.resetForTest(context);
         UpdateRuntime.resetForTest(context);
@@ -954,6 +959,8 @@ public class AnalyticsInstrumentationTest {
             });
             EnhancedRuntime.awaitWorkerIdleForTest();
             in.waitForIdleSync();
+            // Flush any renderConnection() snapshot from prior-test cached probe state before starting
+            // the clean session used to assert the injected stability snapshot below.
             AnalyticsRuntime.flushNowForTest();
             recorder.payloads.clear();
             UpdateRuntime.startExplicitSessionForTest();
@@ -1116,6 +1123,81 @@ public class AnalyticsInstrumentationTest {
                     batch.contains("Diagnostic access:"));
         } finally {
             in.removeMonitor(chooserMonitor);
+            in.runOnMainSync(about::finish);
+            in.waitForIdleSync();
+        }
+    }
+
+    @Test
+    public void exportLogActionsRecordSanitizedAboutEventsWithoutLogPayload() throws Exception {
+        RecordingTransport recorder = new RecordingTransport();
+        AnalyticsRuntime.configuredOverrideForTest = true;
+        AnalyticsRuntime.onlineOverrideForTest = true;
+        AnalyticsRuntime.foregroundOverrideForTest = true;
+        AnalyticsRuntime.transportOverrideForTest = recorder.transport;
+        AnalyticsRuntime.flushDelayOverrideMsForTest = 60_000L;
+        DiagnosticLogCollector.grantReadyOverrideForTest = false;
+        DiagnosticLogCollector.networkProbeOverrideForTest = () -> NetworkProbe.State.REACHABLE;
+        DiagnosticLogExportController.shareLauncherOverrideForTest = (act, chooser) -> { };
+        DiagnosticLogExportController.downloadsSaverOverrideForTest = (appCtx, logText, exportedAtMs, zone) ->
+                new DiagnosticLogStore.SavedDownload(android.net.Uri.EMPTY, "vigil-log-20261212-221500.txt");
+
+        AboutActivity about = (AboutActivity) in.startActivitySync(
+                new Intent(context, AboutActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        in.waitForIdleSync();
+        try {
+            in.runOnMainSync(() -> about.ui(R.id.aboutExportLogRow).performClick());
+            awaitCondition(() -> about.logExport.activeResultSheet != null
+                    && about.logExport.activeResultSheet.isShowing());
+            in.runOnMainSync(() -> {
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogShareBtn).performClick();
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogSaveBtn).performClick();
+            });
+            awaitCondition(() -> {
+                com.google.android.material.bottomsheet.BottomSheetDialog sheet = about.logExport.activeResultSheet;
+                if (sheet == null || !sheet.isShowing()) return false;
+                android.view.View saveBtn = sheet.findViewById(R.id.exportLogSaveBtn);
+                android.widget.TextView feedback = sheet.findViewById(R.id.exportLogFeedbackText);
+                return saveBtn != null && saveBtn.isEnabled()
+                        && feedback != null && feedback.getVisibility() == android.view.View.VISIBLE
+                        && feedback.getText().toString().contains("vigil-log-20261212-221500.txt");
+            });
+            in.runOnMainSync(() -> {
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogCopyBtn).performClick();
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogCloseBtn).performClick();
+            });
+            in.waitForIdleSync();
+
+            AnalyticsRuntime.flushNowForTest();
+            assertEquals(1, recorder.payloads.size());
+            String batch = recorder.payloads.get(0);
+            org.json.JSONArray events = new org.json.JSONObject(batch).getJSONArray("batch");
+            org.json.JSONObject saveEventProps = null;
+            boolean sawExport = false;
+            boolean sawShare = false;
+            boolean sawCopy = false;
+            for (int i = 0; i < events.length(); i++) {
+                org.json.JSONObject ev = events.getJSONObject(i);
+                if (!"about_action".equals(ev.optString("event"))) continue;
+                org.json.JSONObject props = ev.getJSONObject("properties");
+                String action = props.optString("action");
+                if ("export_log".equals(action)) sawExport = true;
+                if ("export_log_share".equals(action)) sawShare = true;
+                if ("export_log_copy".equals(action)) sawCopy = true;
+                if ("export_log_save".equals(action)) saveEventProps = props;
+            }
+            assertTrue("Expected export_log event", sawExport);
+            assertTrue("Expected export_log_share event", sawShare);
+            assertTrue("Expected export_log_copy event", sawCopy);
+            assertNotNull("Expected export_log_save event", saveEventProps);
+            assertTrue("export_log_save succeeded must be true", saveEventProps.getBoolean("succeeded"));
+            assertEquals("about", saveEventProps.getString("surface"));
+            assertFalse(saveEventProps.getBoolean("grant_ready"));
+            assertFalse("Log body must never leak into analytics", batch.contains("VIGIL DIAGNOSTIC LOG"));
+            assertFalse("Log sections must never leak into analytics", batch.contains("WATCHED APPS"));
+            assertFalse("Saved filename must never leak into analytics", batch.contains("vigil-log-20261212-221500.txt"));
+        } finally {
             in.runOnMainSync(about::finish);
             in.waitForIdleSync();
         }

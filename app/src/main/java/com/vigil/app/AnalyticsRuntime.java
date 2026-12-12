@@ -676,6 +676,45 @@ final class AnalyticsRuntime {
         enqueueRegular(context, "about_action", props);
     }
 
+    enum ExportLogAction {
+        EXPORT_LOG("export_log"),
+        EXPORT_LOG_SHARE("export_log_share"),
+        EXPORT_LOG_SAVE("export_log_save"),
+        EXPORT_LOG_COPY("export_log_copy");
+
+        final String wireName;
+
+        ExportLogAction(String wireName) {
+            this.wireName = wireName;
+        }
+    }
+
+    enum ExportLogSurface {
+        ABOUT("about"),
+        SETTINGS("settings");
+
+        final String wireName;
+
+        ExportLogSurface(String wireName) {
+            this.wireName = wireName;
+        }
+    }
+
+    static void recordExportLogAction(
+            Context context,
+            ExportLogAction action,
+            ExportLogSurface surface,
+            boolean grantReady,
+            boolean succeeded) {
+        if (!canRecord(context) || action == null || surface == null) return;
+        Map<String, Object> props = baseRegularProps();
+        props.put("action", action.wireName);
+        props.put("surface", surface.wireName);
+        props.put("grant_ready", grantReady);
+        props.put("succeeded", succeeded);
+        enqueueRegular(context, "about_action", props);
+    }
+
     /**
      * Records a single unlinked watched-app compatibility signal when the user watches an app.
      * Uses a one-time random distinct_id, UTC day-level timestamp, and an isolated staggered POST.

@@ -2,16 +2,22 @@ package com.vigil.app;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.LocaleList;
+import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.Layout;
 import android.text.Spanned;
@@ -34,15 +40,22 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.time.ZoneId;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Test;
@@ -58,9 +71,15 @@ public class AboutActivityTest {
     @After
     public void tearDown() {
         AboutActivity.canRequestInstallsOverrideForTest = null;
+        DiagnosticLogCollector.dumpRunnerOverrideForTest = null;
+        DiagnosticLogCollector.grantReadyOverrideForTest = null;
+        DiagnosticLogCollector.networkProbeOverrideForTest = null;
+        DiagnosticLogExportController.shareLauncherOverrideForTest = null;
+        DiagnosticLogExportController.downloadsSaverOverrideForTest = null;
         GmsFreezeGuard.hyperOsOverrideForTest = null;
         GmsFreezeGuard.gmsAvailableOverrideForTest = null;
         GmsFreezeGuard.gmsListedOverrideForTest = null;
+        DiagnosticPreferences.selected(context, Collections.emptySet());
         UpdateRuntime.resetForTest(context);
         if (aboutActivity != null) {
             AboutActivity target = aboutActivity;
@@ -1493,6 +1512,592 @@ public class AboutActivityTest {
             Rect visible = new Rect();
             assertTrue("Dialog button should be visible on screen", button.getGlobalVisibleRect(visible));
             assertEquals("Dialog button must not be clipped vertically", button.getHeight(), visible.height());
+        }
+    }
+
+    @Test
+    public void exportLogFromAboutGeneratesRedactedReportCopiesAndSharesTxtViaFileProvider() throws Exception {
+        DiagnosticLogCollector.grantReadyOverrideForTest = false;
+        DiagnosticLogCollector.networkProbeOverrideForTest = () -> NetworkProbe.State.REACHABLE;
+        AtomicReference<Intent> capturedChooser = new AtomicReference<>();
+        AtomicBoolean failShare = new AtomicBoolean(false);
+        DiagnosticLogExportController.shareLauncherOverrideForTest = (act, chooserIntent) -> {
+            if (failShare.get()) {
+                throw new ActivityNotFoundException("No share target");
+            }
+            capturedChooser.set(chooserIntent);
+        };
+        AtomicInteger saveCalls = new AtomicInteger(0);
+        AtomicBoolean failSave = new AtomicBoolean(false);
+        AtomicBoolean omitDisplayName = new AtomicBoolean(false);
+        AtomicReference<String> capturedSavedText = new AtomicReference<>();
+        CountDownLatch saveStarted = new CountDownLatch(1);
+        CountDownLatch allowSaveFinish = new CountDownLatch(1);
+        DiagnosticLogExportController.downloadsSaverOverrideForTest = (appCtx, logText, exportedAtMs, zone) -> {
+            int call = saveCalls.incrementAndGet();
+            capturedSavedText.set(logText);
+            if (call == 1) {
+                saveStarted.countDown();
+                try {
+                    allowSaveFinish.await(3, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (failSave.get()) {
+                throw new java.io.IOException("Simulated MediaStore failure");
+            }
+            String name = omitDisplayName.get() ? null : "vigil-log-20261212-221500.txt";
+            return new DiagnosticLogStore.SavedDownload(Uri.EMPTY, name);
+        };
+
+        AboutActivity activity = launchAbout();
+        instrumentation.runOnMainSync(() -> {
+            View row = activity.ui(R.id.aboutExportLogRow);
+            assertNotNull(row);
+            row.performClick();
+            // Duplicate tap while active must be ignored.
+            row.performClick();
+        });
+
+        awaitCondition(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            if (sheet == null || !sheet.isShowing()) return false;
+            Button shareBtn = sheet.findViewById(R.id.exportLogShareBtn);
+            Button saveBtn = sheet.findViewById(R.id.exportLogSaveBtn);
+            Button copyBtn = sheet.findViewById(R.id.exportLogCopyBtn);
+            View closeBtn = sheet.findViewById(R.id.exportLogCloseBtn);
+            return shareBtn != null && shareBtn.isShown() && shareBtn.getWidth() > 0 && shareBtn.getHeight() > 0
+                    && saveBtn != null && saveBtn.isShown() && saveBtn.getWidth() > 0 && saveBtn.getHeight() > 0
+                    && copyBtn != null && copyBtn.isShown() && copyBtn.getWidth() > 0 && copyBtn.getHeight() > 0
+                    && closeBtn != null && closeBtn.isShown() && closeBtn.getWidth() > 0;
+        });
+
+        AtomicReference<String> previewRef = new AtomicReference<>();
+        instrumentation.runOnMainSync(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            assertNotNull(sheet);
+            View dragHandle = sheet.findViewById(R.id.exportLogDragHandle);
+            TextView title = sheet.findViewById(R.id.exportLogSheetTitle);
+            Button shareBtn = sheet.findViewById(R.id.exportLogShareBtn);
+            Button saveBtn = sheet.findViewById(R.id.exportLogSaveBtn);
+            Button copyBtn = sheet.findViewById(R.id.exportLogCopyBtn);
+            View closeBtn = sheet.findViewById(R.id.exportLogCloseBtn);
+            TextView feedback = sheet.findViewById(R.id.exportLogFeedbackText);
+            TextView preview = sheet.findViewById(R.id.exportLogPreviewText);
+            assertNotNull(dragHandle);
+            assertNotNull(title);
+            assertNotNull(shareBtn);
+            assertNotNull(saveBtn);
+            assertNotNull(copyBtn);
+            assertNotNull(closeBtn);
+            assertNotNull(feedback);
+            assertNotNull(preview);
+            assertTrue("Drag handle should be shown", dragHandle.isShown());
+            assertEquals(context.getString(R.string.export_log_ready_title), title.getText().toString());
+            assertEquals(View.GONE, feedback.getVisibility());
+
+            Rect visibleShare = new Rect();
+            Rect visibleSave = new Rect();
+            Rect visibleCopy = new Rect();
+            assertTrue("Share button should be visible on screen", shareBtn.getGlobalVisibleRect(visibleShare));
+            assertEquals("Share button must not be clipped vertically", shareBtn.getHeight(), visibleShare.height());
+            assertTrue("Save button should be visible on screen", saveBtn.getGlobalVisibleRect(visibleSave));
+            assertEquals("Save button must not be clipped vertically", saveBtn.getHeight(), visibleSave.height());
+            assertTrue("Copy button should be visible on screen", copyBtn.getGlobalVisibleRect(visibleCopy));
+            assertEquals("Copy button must not be clipped vertically", copyBtn.getHeight(), visibleCopy.height());
+
+            String text = preview.getText().toString();
+            previewRef.set(text);
+            assertTrue(text.contains("=== VIGIL DIAGNOSTIC LOG (v1) ==="));
+            assertTrue(text.contains("[SUMMARY / QUICK FLAGS]"));
+            assertTrue(text.contains("overview: "));
+            assertTrue(text.contains("user_notes: "));
+            assertTrue(text.contains("[WATCHED APPS]"));
+
+            // Trigger share via FileProvider (keeps sheet open).
+            shareBtn.performClick();
+            assertTrue("Sheet should stay open after launching share sheet", sheet.isShowing());
+        });
+
+        Intent chooser = capturedChooser.get();
+        assertNotNull("Expected chooser intent to be launched", chooser);
+        assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
+        assertTrue("Chooser must carry FLAG_GRANT_READ_URI_PERMISSION",
+                (chooser.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+        assertNotNull("Chooser must carry ClipData for Android 14+ URI grant propagation", chooser.getClipData());
+        Intent send = IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent.class);
+        assertNotNull(send);
+        assertEquals(Intent.ACTION_SEND, send.getAction());
+        assertEquals("text/plain", send.getType());
+        assertTrue((send.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+        assertNotNull("Send intent must carry ClipData", send.getClipData());
+        Uri uri = IntentCompat.getParcelableExtra(send, Intent.EXTRA_STREAM, Uri.class);
+        assertNotNull(uri);
+        assertEquals(context.getPackageName() + ".fileprovider", uri.getAuthority());
+        assertTrue(uri.toString().contains("/logs/vigil-diagnostic-log-"));
+
+        // Verify FileProvider stream content matches preview text.
+        try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+            assertNotNull(is);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            assertEquals(previewRef.get(), new String(baos.toByteArray(), StandardCharsets.UTF_8));
+        }
+
+        // Verify missing share target shows inline error feedback while keeping sheet open,
+        // and copy shows inline confirmation while keeping sheet open until explicitly closed.
+        failShare.set(true);
+        instrumentation.runOnMainSync(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            assertNotNull(sheet);
+            Button shareBtn = sheet.findViewById(R.id.exportLogShareBtn);
+            Button copyBtn = sheet.findViewById(R.id.exportLogCopyBtn);
+            View closeBtn = sheet.findViewById(R.id.exportLogCloseBtn);
+            TextView feedback = sheet.findViewById(R.id.exportLogFeedbackText);
+            assertNotNull(shareBtn);
+            assertNotNull(copyBtn);
+            assertNotNull(closeBtn);
+            assertNotNull(feedback);
+
+            shareBtn.performClick();
+            assertTrue("Sheet should stay open on share fallback", sheet.isShowing());
+            assertEquals(View.VISIBLE, feedback.getVisibility());
+            assertEquals(context.getString(R.string.export_log_share_unavailable), feedback.getText().toString());
+
+            copyBtn.performClick();
+            assertTrue("Sheet should stay open after copy so user can inspect feedback or share", sheet.isShowing());
+            assertEquals(View.VISIBLE, feedback.getVisibility());
+            assertEquals(context.getString(R.string.export_log_copied), feedback.getText().toString());
+
+            ClipboardManager cm = context.getSystemService(ClipboardManager.class);
+            assertNotNull(cm);
+            ClipData clip = cm.getPrimaryClip();
+            assertNotNull(clip);
+            assertTrue(clip.getItemCount() > 0);
+            assertEquals(previewRef.get(), clip.getItemAt(0).getText().toString());
+
+            // Verify Save to Downloads disables duplicate taps while saving, shows filename on success,
+            // and reports inline error on failure without closing the sheet.
+            Button saveBtn = sheet.findViewById(R.id.exportLogSaveBtn);
+            assertNotNull(saveBtn);
+            saveBtn.performClick();
+            assertFalse("Save button must disable while write is in-flight", saveBtn.isEnabled());
+            saveBtn.performClick();
+        });
+        assertTrue("Expected DownloadsSaver to start", saveStarted.await(3, TimeUnit.SECONDS));
+        allowSaveFinish.countDown();
+        awaitCondition(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            if (sheet == null || !sheet.isShowing()) return false;
+            Button saveBtn = sheet.findViewById(R.id.exportLogSaveBtn);
+            TextView feedback = sheet.findViewById(R.id.exportLogFeedbackText);
+            return saveBtn != null && saveBtn.isEnabled()
+                    && feedback != null && feedback.getVisibility() == View.VISIBLE
+                    && context.getString(R.string.export_log_saved, "vigil-log-20261212-221500.txt")
+                            .equals(feedback.getText().toString());
+        });
+        DiagnosticLogExportController.awaitPendingSavesForTest();
+        assertEquals("Duplicate tap while saving must be dropped rather than queued", 1, saveCalls.get());
+        assertEquals(previewRef.get(), capturedSavedText.get());
+
+        // Verify null displayName after successful publish shows generic confirmation without fabricating a filename.
+        omitDisplayName.set(true);
+        instrumentation.runOnMainSync(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            assertNotNull(sheet);
+            sheet.findViewById(R.id.exportLogSaveBtn).performClick();
+        });
+        awaitCondition(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            if (sheet == null || !sheet.isShowing()) return false;
+            Button saveBtn = sheet.findViewById(R.id.exportLogSaveBtn);
+            TextView feedback = sheet.findViewById(R.id.exportLogFeedbackText);
+            return saveBtn != null && saveBtn.isEnabled()
+                    && feedback != null && feedback.getVisibility() == View.VISIBLE
+                    && context.getString(R.string.export_log_saved_generic).equals(feedback.getText().toString());
+        });
+        DiagnosticLogExportController.awaitPendingSavesForTest();
+        assertEquals(2, saveCalls.get());
+
+        omitDisplayName.set(false);
+        failSave.set(true);
+        instrumentation.runOnMainSync(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            assertNotNull(sheet);
+            sheet.findViewById(R.id.exportLogSaveBtn).performClick();
+        });
+        awaitCondition(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            if (sheet == null || !sheet.isShowing()) return false;
+            Button saveBtn = sheet.findViewById(R.id.exportLogSaveBtn);
+            TextView feedback = sheet.findViewById(R.id.exportLogFeedbackText);
+            return saveBtn != null && saveBtn.isEnabled()
+                    && feedback != null && feedback.getVisibility() == View.VISIBLE
+                    && context.getString(R.string.export_log_save_failed).equals(feedback.getText().toString());
+        });
+        DiagnosticLogExportController.awaitPendingSavesForTest();
+        assertEquals("Exactly 3 distinct save actions should have executed", 3, saveCalls.get());
+
+        instrumentation.runOnMainSync(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            assertNotNull(sheet);
+            assertTrue("Sheet should remain open until explicitly dismissed", sheet.isShowing());
+            sheet.findViewById(R.id.exportLogCloseBtn).performClick();
+        });
+        awaitCondition(() -> activity.logExport.activeResultSheet == null);
+    }
+
+    @Test
+    public void exportLogSaveToDownloadsWritesReadableFileAndDisambiguatesCollisions() throws Exception {
+        // Verify sync error classifier only tolerates unsupported-fd errnos and propagates real I/O failures.
+        java.io.SyncFailedException einval = new java.io.SyncFailedException("fsync failed");
+        einval.initCause(new android.system.ErrnoException("fsync", android.system.OsConstants.EINVAL));
+        java.io.SyncFailedException eopnotsupp = new java.io.SyncFailedException("fsync failed");
+        eopnotsupp.initCause(new android.system.ErrnoException("fsync", android.system.OsConstants.EOPNOTSUPP));
+        java.io.SyncFailedException enosys = new java.io.SyncFailedException("fsync failed");
+        enosys.initCause(new android.system.ErrnoException("fsync", android.system.OsConstants.ENOSYS));
+        java.io.SyncFailedException enospc = new java.io.SyncFailedException("fsync failed");
+        enospc.initCause(new android.system.ErrnoException("fsync", android.system.OsConstants.ENOSPC));
+        java.io.SyncFailedException eio = new java.io.SyncFailedException("fsync failed");
+        eio.initCause(new android.system.ErrnoException("fsync", android.system.OsConstants.EIO));
+        java.io.SyncFailedException erofs = new java.io.SyncFailedException("fsync failed");
+        erofs.initCause(new android.system.ErrnoException("fsync", android.system.OsConstants.EROFS));
+        assertTrue(DiagnosticLogStore.isUnsupportedSyncError(einval));
+        assertTrue(DiagnosticLogStore.isUnsupportedSyncError(eopnotsupp));
+        assertTrue(DiagnosticLogStore.isUnsupportedSyncError(enosys));
+        assertFalse(DiagnosticLogStore.isUnsupportedSyncError(enospc));
+        assertFalse(DiagnosticLogStore.isUnsupportedSyncError(eio));
+        assertFalse(DiagnosticLogStore.isUnsupportedSyncError(erofs));
+        assertFalse(DiagnosticLogStore.isUnsupportedSyncError(new java.io.IOException("generic")));
+
+        long fixedMs = java.time.Instant.parse("2026-12-12T14:15:30Z").toEpochMilli();
+        String firstBody = "=== VIGIL DIAGNOSTIC LOG (v1) ===\nfirst-save-payload\n";
+        String secondBody = "=== VIGIL DIAGNOSTIC LOG (v1) ===\nsecond-save-payload\n";
+        DiagnosticLogStore.SavedDownload first = null;
+        DiagnosticLogStore.SavedDownload second = null;
+        try {
+            first = DiagnosticLogStore.saveLogToDownloads(
+                    context, firstBody, fixedMs, java.time.ZoneOffset.UTC);
+            assertNotNull(first);
+            assertNotNull(first.uri());
+            assertNotNull(first.displayName());
+            assertTrue("Expected vigil-log filename, got: " + first.displayName(),
+                    first.displayName().startsWith("vigil-log-20261212-141530")
+                            && first.displayName().endsWith(".txt"));
+            assertEquals(firstBody, readUriUtf8(first.uri()));
+            assertEquals(0, queryMediaStoreInt(first.uri(), MediaStore.MediaColumns.IS_PENDING));
+
+            second = DiagnosticLogStore.saveLogToDownloads(
+                    context, secondBody, fixedMs, java.time.ZoneOffset.UTC);
+            assertNotNull(second);
+            assertNotNull(second.uri());
+            assertNotEquals("Second save must allocate a distinct MediaStore URI", first.uri(), second.uri());
+            assertNotEquals("Same-second collision must report MediaStore disambiguated display name",
+                    first.displayName(), second.displayName());
+            assertEquals(secondBody, readUriUtf8(second.uri()));
+            assertEquals(0, queryMediaStoreInt(second.uri(), MediaStore.MediaColumns.IS_PENDING));
+        } finally {
+            if (first != null && first.uri() != null) {
+                context.getContentResolver().delete(first.uri(), null, null);
+            }
+            if (second != null && second.uri() != null) {
+                context.getContentResolver().delete(second.uri(), null, null);
+            }
+        }
+    }
+
+    private String readUriUtf8(Uri uri) throws Exception {
+        try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+            assertNotNull("Expected readable MediaStore stream for " + uri, is);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private int queryMediaStoreInt(Uri uri, String column) {
+        try (Cursor cursor = context.getContentResolver().query(uri, new String[] { column }, null, null, null)) {
+            assertNotNull("Expected MediaStore cursor for " + uri, cursor);
+            assertTrue("Expected row for " + uri, cursor.moveToFirst());
+            int idx = cursor.getColumnIndex(column);
+            assertTrue("Missing column " + column, idx >= 0);
+            return cursor.getInt(idx);
+        }
+    }
+
+    @Test
+    public void exportLogFromSettingsWorksWithoutGrantsCancelsOnStopAndFitsCompact320dp() throws Exception {
+        DiagnosticLogCollector.grantReadyOverrideForTest = false;
+        DiagnosticLogCollector.networkProbeOverrideForTest = () -> NetworkProbe.State.REACHABLE;
+        MainActivity main = (MainActivity) instrumentation.startActivitySync(
+                new Intent(context, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        instrumentation.waitForIdleSync();
+        try {
+            instrumentation.runOnMainSync(() -> {
+                BottomNavigationView nav = main.ui(R.id.bottomNav);
+                nav.setSelectedItemId(R.id.nav_settings);
+                View exportBtn = main.ui(R.id.settingsExportLogBtn);
+                assertNotNull(exportBtn);
+                exportBtn.performClick();
+            });
+
+            awaitCondition(() -> {
+                com.google.android.material.bottomsheet.BottomSheetDialog sheet = main.logExport.activeResultSheet;
+                if (sheet == null || !sheet.isShowing()) return false;
+                Button shareBtn = sheet.findViewById(R.id.exportLogShareBtn);
+                return shareBtn != null && shareBtn.isShown() && shareBtn.getWidth() > 0;
+            });
+
+            instrumentation.runOnMainSync(() -> {
+                com.google.android.material.bottomsheet.BottomSheetDialog sheet = main.logExport.activeResultSheet;
+                assertNotNull(sheet);
+                TextView tip = sheet.findViewById(R.id.exportLogWatchTipText);
+                assertNotNull(tip);
+                String tipText = tip.getText().toString();
+                assertEquals("Ungranted + 0 watched must show combined diagnostic access & watched tip",
+                        context.getString(R.string.export_log_ungranted_empty_tip), tipText);
+                TextView preview = sheet.findViewById(R.id.exportLogPreviewText);
+                assertNotNull(preview);
+                String text = preview.getText().toString();
+                assertTrue(text.contains("DIAGNOSTIC_ACCESS_NOT_GRANTED"));
+                assertTrue(text.contains("gcm_dump_status: not_granted"));
+                sheet.dismiss();
+            });
+
+            // Verify in-flight dump cancels cleanly on stop without leaving dialogs behind.
+            CountDownLatch dumpStarted = new CountDownLatch(1);
+            CountDownLatch cancelledObserved = new CountDownLatch(1);
+            DiagnosticLogCollector.grantReadyOverrideForTest = true;
+            DiagnosticLogCollector.dumpRunnerOverrideForTest = new DiagnosticLogCollector.DumpRunner() {
+                private <T> DiagnosticLogFormatter.SourceResult<T> blockUntilCancel(
+                        BoundedDumpProcess.CancelSignal cancel) {
+                    dumpStarted.countDown();
+                    long deadline = android.os.SystemClock.elapsedRealtime() + 4000L;
+                    while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                        if (cancel.isCancelled() || Thread.currentThread().isInterrupted()) {
+                            cancelledObserved.countDown();
+                            return DiagnosticLogFormatter.SourceResult.of(
+                                    DiagnosticLogFormatter.SourceStatus.CANCELLED, null, 0L);
+                        }
+                        android.os.SystemClock.sleep(20L);
+                    }
+                    return DiagnosticLogFormatter.SourceResult.of(
+                            DiagnosticLogFormatter.SourceStatus.TIMEOUT, null, 4000L);
+                }
+
+                @Override public DiagnosticLogFormatter.SourceResult<GcmDiagnosticDumpParser.Report> dumpGcm(
+                        int userId, Set<String> watched, long now, ZoneId zone, BoundedDumpProcess.CancelSignal c) {
+                    return blockUntilCancel(c);
+                }
+                @Override public DiagnosticLogFormatter.SourceResult<ConnectivityDumpParser.Report> dumpConnectivity(
+                        BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+                @Override public DiagnosticLogFormatter.SourceResult<ContentSyncDumpParser.Report> dumpContent(
+                        int userId, Set<String> watched, BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+                @Override public DiagnosticLogFormatter.SourceResult<NotificationDumpParser.Report> dumpNotification(
+                        int userId, Set<String> watched, BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+                @Override public DiagnosticLogFormatter.SourceResult<NetPolicyDumpParser.Report> dumpNetPolicy(
+                        Set<Integer> targetUids, BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+                @Override public DiagnosticLogFormatter.SourceResult<GreezerParser.MultiUidReport> dumpGreezer(
+                        Set<Integer> targetUids, long now, ZoneId zone, boolean isHyperOs, BoundedDumpProcess.CancelSignal c) {
+                    return blockUntilCancel(c);
+                }
+                @Override public DiagnosticLogFormatter.SourceResult<DeviceIdleParser.DeepDozeInfo> dumpDeviceIdle(
+                        BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+            };
+
+            instrumentation.runOnMainSync(() -> main.ui(R.id.settingsExportLogBtn).performClick());
+            assertTrue("Expected blocking dump runner to start", dumpStarted.await(3, TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> main.logExport.onStop());
+            assertTrue("Expected cancel signal to propagate onStop", cancelledObserved.await(3, TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> {
+                assertFalse("Controller must not remain busy after stop", main.logExport.hasActiveDialogOrWork());
+                assertTrue("Export button must be re-enabled after cancel",
+                        main.ui(R.id.settingsExportLogBtn).isEnabled());
+            });
+
+            // Verify 320dp + 1.3x compact layout for export bottom sheet in English, zh-CN, zh-TW.
+            for (Locale locale : new Locale[]{Locale.US, Locale.SIMPLIFIED_CHINESE, Locale.TRADITIONAL_CHINESE}) {
+                Configuration config = new Configuration(context.getResources().getConfiguration());
+                config.setLocale(locale);
+                config.fontScale = 1.3f;
+                config.screenWidthDp = 320;
+                Context compactCtx = context.createConfigurationContext(config);
+                compactCtx.setTheme(R.style.AppTheme);
+                float density = compactCtx.getResources().getDisplayMetrics().density;
+                int widthSpec = View.MeasureSpec.makeMeasureSpec(Math.round(320 * density), View.MeasureSpec.EXACTLY);
+                int heightSpec = View.MeasureSpec.makeMeasureSpec(Math.round(520 * density), View.MeasureSpec.AT_MOST);
+
+                View sheetView = LayoutInflater.from(compactCtx).inflate(R.layout.bottom_sheet_export_log, null);
+                TextView title = sheetView.findViewById(R.id.exportLogSheetTitle);
+                TextView notice = sheetView.findViewById(R.id.exportLogNoticeText);
+                TextView tip = sheetView.findViewById(R.id.exportLogWatchTipText);
+                TextView preview = sheetView.findViewById(R.id.exportLogPreviewText);
+                Button shareBtn = sheetView.findViewById(R.id.exportLogShareBtn);
+                Button saveBtn = sheetView.findViewById(R.id.exportLogSaveBtn);
+                Button copyBtn = sheetView.findViewById(R.id.exportLogCopyBtn);
+                TextView feedback = sheetView.findViewById(R.id.exportLogFeedbackText);
+                notice.setText(compactCtx.getString(R.string.export_log_redaction_notice));
+                tip.setText(compactCtx.getString(R.string.export_log_ungranted_empty_tip));
+                preview.setText("=== VIGIL DIAGNOSTIC LOG (v1) ===\nline1\nline2\nline3\nline4\nline5");
+                feedback.setText(compactCtx.getString(R.string.export_log_saved, "vigil-log-20261212-221444.txt"));
+                feedback.setVisibility(View.VISIBLE);
+                sheetView.measure(widthSpec, heightSpec);
+                sheetView.layout(0, 0, sheetView.getMeasuredWidth(), sheetView.getMeasuredHeight());
+                assertNoEllipsis(title);
+                assertNoEllipsis(notice);
+                assertNoEllipsis(tip);
+                assertNoEllipsis(shareBtn);
+                assertNoEllipsis(saveBtn);
+                assertNoEllipsis(copyBtn);
+                assertNoEllipsis(feedback);
+                assertTrue("Scrollable preview region must keep positive height on compact screen",
+                        sheetView.findViewById(R.id.exportLogScroll).getHeight() > 0);
+            }
+        } finally {
+            instrumentation.runOnMainSync(() -> {
+                if (!main.isFinishing() && !main.isDestroyed()) {
+                    main.finish();
+                }
+            });
+            instrumentation.waitForIdleSync();
+        }
+    }
+
+    @Test
+    public void exportLogWithRealDeviceDumpGrantProducesCleanStructuredSectionsWithoutRawLeaks() throws Exception {
+        String pkg = context.getPackageName();
+        int uid = android.os.Process.myUid();
+        int userId = uid / 100000;
+        boolean hadDump = context.checkSelfPermission("android.permission.DUMP")
+                == PackageManager.PERMISSION_GRANTED;
+        boolean hadUsagePerm = context.checkSelfPermission("android.permission.PACKAGE_USAGE_STATS")
+                == PackageManager.PERMISSION_GRANTED;
+        String origUsageOpMode = queryPackageAppOpMode(userId, pkg, "GET_USAGE_STATS");
+        boolean grantedDump = false;
+        boolean grantedUsagePerm = false;
+        boolean changedUsageOp = false;
+        try {
+            if (!hadDump) {
+                assertShellOk(runShellCommand("pm grant --user " + userId + " " + pkg + " android.permission.DUMP"));
+                grantedDump = true;
+            }
+            if (!hadUsagePerm) {
+                assertShellOk(runShellCommand("pm grant --user " + userId + " " + pkg + " android.permission.PACKAGE_USAGE_STATS"));
+                grantedUsagePerm = true;
+            }
+            if (!"allow".equals(origUsageOpMode)) {
+                assertShellOk(runShellCommand("appops set --user " + userId + " " + pkg + " GET_USAGE_STATS allow"));
+                changedUsageOp = true;
+                assertEquals("allow", queryPackageAppOpMode(userId, pkg, "GET_USAGE_STATS"));
+            }
+
+            DiagnosticLogCollector.grantReadyOverrideForTest = null;
+            DiagnosticLogCollector.dumpRunnerOverrideForTest = null;
+            DiagnosticLogCollector.networkProbeOverrideForTest = () -> NetworkProbe.State.REACHABLE;
+            DiagnosticLogCollector.CollectionOutput output = DiagnosticLogCollector.collect(
+                    context, new BoundedDumpProcess.CancelSignal());
+            assertFalse("Collection should not be cancelled", output.cancelled());
+            assertNotNull(output.report());
+            String text = output.formattedText();
+            assertNotNull(text);
+            assertTrue(text.contains("=== VIGIL DIAGNOSTIC LOG (v1) ==="));
+            assertTrue(text.contains("[SUMMARY / QUICK FLAGS]"));
+            assertTrue(text.contains("overview: "));
+            assertTrue(text.contains("[DEVICE & VIGIL]"));
+            assertTrue(text.contains("diagnostic_access: READY"));
+            assertTrue(text.contains("[WATCHED APPS]"));
+            assertTrue(text.contains("[FCM CONNECTION & 24H TELEMETRY]"));
+            assertTrue(text.contains("[NETWORK & VPN ROUTING]"));
+            assertTrue(text.contains("[ACCOUNT SYNC]"));
+            assertTrue(text.contains("[HYPEROS FREEZE & DOZE]"));
+            assertTrue(text.contains("[NOTIFICATION & DND]"));
+            assertFalse("Must not report not_granted when real grants are active",
+                    text.contains("DIAGNOSTIC_ACCESS_NOT_GRANTED"));
+
+            // Verify real app-UID dumpsys sources actually succeeded instead of silently failing.
+            assertTrue("Expected connectivity dump ok:\n" + text, text.contains("connectivity_dump_status: ok"));
+            assertTrue("Expected content dump ok:\n" + text, text.contains("content_dump_status: ok"));
+            assertTrue("Expected notification dump ok:\n" + text, text.contains("notification_dump_status: ok"));
+            assertTrue("Expected netpolicy dump ok:\n" + text, text.contains("netpolicy_dump_status: ok"));
+            assertTrue("Expected deviceidle dump ok:\n" + text, text.contains("deviceidle_dump_status: ok"));
+            boolean gmsInstalled;
+            try {
+                context.getPackageManager().getPackageInfo("com.google.android.gms", 0);
+                gmsInstalled = true;
+            } catch (PackageManager.NameNotFoundException ignored) {
+                gmsInstalled = false;
+            }
+            if (gmsInstalled) {
+                assertTrue("Expected gcm dump ok when GMS is installed:\n" + text,
+                        text.contains("gcm_dump_status: ok"));
+                assertTrue("Expected fcm_verdict when GMS is installed:\n" + text,
+                        text.contains("fcm_verdict: "));
+            } else {
+                assertTrue("Expected service_not_found when GMS is absent:\n" + text,
+                        text.contains("gcm_dump_status: service_not_found"));
+            }
+
+            // Strict zero-leak assertions against real emulator dumpsys outputs.
+            assertFalse("DeviceID must never leak", text.contains("DeviceID:"));
+            assertFalse("Emulator SSID must never leak", text.contains("AndroidWifi"));
+            assertFalse("Raw emulator MAC must never leak", text.contains("02:15:b2:00:00"));
+            assertFalse("Raw notification content must never leak", text.contains("NotificationRecord("));
+            assertFalse("Raw notification channel records must never leak", text.contains("NotificationChannel{"));
+        } finally {
+            if (grantedDump) {
+                assertShellOk(runShellCommand("pm revoke --user " + userId + " " + pkg + " android.permission.DUMP"));
+                assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission("android.permission.DUMP"));
+            }
+            if (grantedUsagePerm) {
+                assertShellOk(runShellCommand("pm revoke --user " + userId + " " + pkg + " android.permission.PACKAGE_USAGE_STATS"));
+                assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission("android.permission.PACKAGE_USAGE_STATS"));
+            }
+            if (changedUsageOp) {
+                assertShellOk(runShellCommand("appops set --user " + userId + " " + pkg + " GET_USAGE_STATS " + origUsageOpMode));
+                assertEquals(origUsageOpMode, queryPackageAppOpMode(userId, pkg, "GET_USAGE_STATS"));
+            }
+        }
+    }
+
+    private String queryPackageAppOpMode(int userId, String pkg, String op) throws Exception {
+        String out = runShellCommand("appops get --user " + userId + " " + pkg + " " + op);
+        assertShellOk(out);
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\b" + op + ":\\s*(allow|ignore|deny|default|foreground)\\b")
+                .matcher(out);
+        if (m.find()) {
+            return m.group(1);
+        }
+        return "default";
+    }
+
+    private static void assertShellOk(String output) {
+        if (output == null) return;
+        String lower = output.toLowerCase(Locale.ROOT);
+        assertFalse("Unexpected shell error output: " + output,
+                lower.contains("exception") || lower.contains("error:") || lower.contains("securityexception"));
+    }
+
+    private String runShellCommand(String command) throws Exception {
+        try (ParcelFileDescriptor pfd = instrumentation.getUiAutomation().executeShellCommand(command);
+             InputStream is = new FileInputStream(pfd.getFileDescriptor())) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 }

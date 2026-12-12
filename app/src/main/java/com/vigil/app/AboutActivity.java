@@ -60,6 +60,7 @@ public class AboutActivity extends AppCompatActivity {
     private int updateRequestGen;
     private UpdateChecker.Result lastUpdateResult;
     private UpdateFlowController updateFlow;
+    DiagnosticLogExportController logExport;
 
     private final UpdateRuntime.Listener updateListener = availableUpdate -> {
         if (isFinishing() || isDestroyed()) return;
@@ -133,6 +134,27 @@ public class AboutActivity extends AppCompatActivity {
         });
         updateFlow.onCreate(state);
 
+        logExport = new DiagnosticLogExportController(this, new DiagnosticLogExportController.Host() {
+            @Override
+            public AnalyticsRuntime.ExportLogSurface analyticsSurface() {
+                return AnalyticsRuntime.ExportLogSurface.ABOUT;
+            }
+
+            @Override
+            public void showMessage(String message, VigilToast.Tone tone) {
+                AboutActivity.this.showMessage(message, tone);
+            }
+
+            @Override
+            public void setExportBusy(boolean busy) {
+                View row = ui(R.id.aboutExportLogRow);
+                if (row != null) {
+                    row.setEnabled(!busy);
+                    row.setAlpha(busy ? 0.5f : 1.0f);
+                }
+            }
+        });
+
         MaterialToolbar toolbar = ui(R.id.aboutToolbar);
         toolbar.setNavigationOnClickListener(v -> finish());
 
@@ -184,6 +206,7 @@ public class AboutActivity extends AppCompatActivity {
         ui(R.id.aboutDocsRow).setOnClickListener(
                 v -> openUrl(UpdateChecker.docsUrlForLanguage(primaryLanguageTag()), "open_docs"));
 
+        ui(R.id.aboutExportLogRow).setOnClickListener(v -> logExport.startExport());
         ui(R.id.aboutCopyEnvRow).setOnClickListener(v -> {
             boolean copied = copyToClipboard(
                     getString(R.string.about_copy_env_title),
@@ -245,12 +268,14 @@ public class AboutActivity extends AppCompatActivity {
         bars.setAppearanceLightStatusBars(!ThemeHelper.isDark(this));
         bars.setAppearanceLightNavigationBars(!ThemeHelper.isDark(this));
         updateFlow.onResume();
+        logExport.onResume();
         maybePresentPendingAutoUpdatePrompt();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        logExport.onPause();
         updateFlow.onPause();
         super.onPause();
     }
@@ -258,6 +283,7 @@ public class AboutActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         UpdateRuntime.removeListener(updateListener);
+        logExport.onStop();
         updateFlow.onStop();
         super.onStop();
     }
@@ -284,6 +310,9 @@ public class AboutActivity extends AppCompatActivity {
     protected void onDestroy() {
         updateRequestGen++;
         UpdateRuntime.removeListener(updateListener);
+        if (logExport != null) {
+            logExport.onDestroy();
+        }
         updateFlow.onDestroy();
         dismissDialog(activeLicensePickerDialog);
         activeLicensePickerDialog = null;
@@ -339,7 +368,7 @@ public class AboutActivity extends AppCompatActivity {
                 if (result.release != null) {
                     statusView.setText(getString(R.string.about_update_available, result.release.tagName));
                     detailsBtn.setVisibility(View.VISIBLE);
-                    if (showDialogIfAvailable) {
+                    if (showDialogIfAvailable && (logExport == null || !logExport.hasActiveDialogOrWork())) {
                         showUpdateDialog(result.release);
                     }
                 } else {
@@ -472,6 +501,7 @@ public class AboutActivity extends AppCompatActivity {
     private boolean canPresentAutoUpdateDialog() {
         if (!resumed || awaitingRecreate || isFinishing() || isDestroyed() || checkingUpdate) return false;
         if (updateFlow != null && updateFlow.hasActiveDialogOrWork()) return false;
+        if (logExport != null && logExport.hasActiveDialogOrWork()) return false;
         return !isDialogShowing(activeLicensePickerDialog)
                 && !isDialogShowing(activeLicenseDialog)
                 && !isDialogShowing(activePrivacyDialog);
