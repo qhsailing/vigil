@@ -4981,7 +4981,7 @@ public class PushDashboardTest {
     activity.batterySettingsLauncher = (ctx, pkg) -> openSucceeds.get();
     activity.selectTab(R.id.nav_apps);
 
-    // 1) Happy path: GMS was listed -> open battery settings -> pause -> GMS drops -> resume -> top toast inside sheet -> Review.
+    // 1) Happy path: GMS was listed -> open battery settings -> pause -> GMS drops -> resume -> bottom toast inside sheet -> Review.
     GmsFreezeGuard.gmsListedOverrideForTest = true;
     activity.showApp(sampleRow);
     activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
@@ -4990,14 +4990,14 @@ public class PushDashboardTest {
     GmsFreezeGuard.gmsListedOverrideForTest = false;
     in.callActivityOnResume(activity);
 
-    assertNotNull("Expected post-battery GMS reset top toast", activity.activePostBatteryGmsToast);
+    assertNotNull("Expected post-battery GMS reset bottom toast", activity.activePostBatteryGmsToast);
     assertTrue(activity.activePostBatteryGmsToast.isShowing());
     assertTrue(activity.activePostBatteryGmsToast.isHostedInDialog());
     assertEquals(VigilToast.Tone.WARNING, activity.activePostBatteryGmsToast.getTone());
     assertEquals(8_000, activity.activePostBatteryGmsToast.getDurationMs());
     TextView toastText = activity.activePostBatteryGmsToast.getView().findViewById(R.id.vigilToastMessage);
     TextView toastAction = activity.activePostBatteryGmsToast.getView().findViewById(R.id.vigilToastAction);
-    assertTrue("Top toast text must allow at least 5 lines on compact/large-font screens",
+    assertTrue("Bottom toast text must allow at least 5 lines on compact/large-font screens",
             toastText.getMaxLines() >= 5);
     assertEquals(c.getString(R.string.gms_guard_reset_alert_message), toastText.getText().toString());
     assertEquals(c.getString(R.string.gms_guard_reset_alert_action), toastAction.getText().toString());
@@ -5059,21 +5059,22 @@ public class PushDashboardTest {
             activity.activePostBatteryGmsToast.isNoAutoTimeout());
     assertEquals(Long.MAX_VALUE, activity.activePostBatteryGmsToast.getRemainingDurationMs());
     View migratedCard = activity.ui(R.id.vigilToastCard);
-    View toolbar = activity.ui(R.id.toolbarContainer);
-    assertNotNull("Migrated top toast must attach to Activity window", migratedCard);
+    View bottomNav = activity.ui(R.id.bottomNav);
+    assertNotNull("Migrated bottom toast must attach to Activity window", migratedCard);
     assertTrue(migratedCard.isShown());
     int[] cardPos = new int[2];
-    int[] toolbarPos = new int[2];
+    int[] navPos = new int[2];
     migratedCard.getLocationInWindow(cardPos);
-    toolbar.getLocationInWindow(toolbarPos);
-    assertTrue("Migrated top toast must sit below toolbarContainer",
-            cardPos[1] >= toolbarPos[1] + toolbar.getHeight());
-    assertTrue("Migrated top toast must stay in upper half of screen",
-            cardPos[1] + migratedCard.getHeight() < activity.getWindow().getDecorView().getHeight() / 2);
+    bottomNav.getLocationInWindow(navPos);
+    assertTrue("Migrated bottom toast must sit above bottomNav",
+            cardPos[1] + migratedCard.getHeight() <= navPos[1]);
+    assertTrue("Migrated bottom toast must stay in lower half of screen",
+            cardPos[1] > activity.getWindow().getDecorView().getHeight() / 2);
     activity.activePostBatteryGmsToast.dismissImmediate();
     activity.activePostBatteryGmsToast = null;
 
-    // 4c) Multi-window focus loss/gain without onPause triggers the alert too.
+    // 4c) Multi-window focus loss/gain without onPause triggers the alert too, and replacing Sheet A with Sheet B
+    //     must clear Sheet A's migration state so closing Sheet B never resurrects Sheet A's alert.
     listedState.set(Boolean.TRUE);
     activity.showApp(sampleRow);
     activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
@@ -5081,12 +5082,21 @@ public class PushDashboardTest {
     listedState.set(Boolean.FALSE);
     activity.onWindowFocusChanged(true);
     assertNotNull("Expected alert on multi-window focus return", activity.activePostBatteryGmsToast);
-    activity.activePostBatteryGmsToast.dismissImmediate();
-    activity.activePostBatteryGmsToast = null;
+    assertTrue(activity.activePostBatteryGmsToast.isHostedInDialog());
+    activity.showApp(sampleRow);
+    activity.activeAppSheet.dismiss();
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertNull("Closing replacement Sheet B must not resurrect Sheet A's post-battery alert",
+            activity.activePostBatteryGmsToast);
+    assertNull("No migrated alert overlay should remain after replacing Sheet A with Sheet B",
+            VigilToast.activeFor(activity));
 
     // 5) No false alarm on non-HyperOS devices.
     GmsFreezeGuard.hyperOsOverrideForTest = false;
     listedState.set(Boolean.TRUE);
+    activity.showApp(sampleRow);
     activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
     in.callActivityOnPause(activity);
     listedState.set(Boolean.FALSE);
@@ -5095,7 +5105,7 @@ public class PushDashboardTest {
     activity.activeAppSheet.dismiss();
    });
 
-   // 6) Armed state survives Activity recreation (onSaveInstanceState -> recreate) and shows Activity-hosted top toast.
+   // 6) Armed state survives Activity recreation (onSaveInstanceState -> recreate) and shows Activity-hosted bottom toast.
    in.runOnMainSync(() -> {
     GmsFreezeGuard.hyperOsOverrideForTest = true;
     GmsFreezeGuard.gmsListedOverrideForTest = true;
@@ -5114,7 +5124,7 @@ public class PushDashboardTest {
     activity = (MainActivity) replacement;
     in.waitForIdleSync();
     in.runOnMainSync(() -> {
-     assertNotNull("Recreated activity must still show top reset alert",
+     assertNotNull("Recreated activity must still show bottom reset alert",
              activity.activePostBatteryGmsToast);
      assertTrue(activity.activePostBatteryGmsToast.isShowing());
      assertFalse(activity.activePostBatteryGmsToast.isHostedInDialog());

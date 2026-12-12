@@ -359,4 +359,6 @@
     <string name="gms_guard_repair_failed_cleanup_warning">未能写入防冻结名单，且辅助进程退出超时；请先停止并重启 Shizuku 后重试</string>
     <string name="gms_guard_reset_alert_message">修改电池设置后，Play 服务已被移出防冻结名单。</string>
     <string name="gms_guard_reset_alert_action">前往补回</string>
+    <string name="toast_tone_warning">警告</string>
+    <string name="toast_tone_error">错误</string>
 </resources>

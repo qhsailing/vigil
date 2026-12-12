@@ -359,4 +359,6 @@
     <string name="gms_guard_repair_failed_cleanup_warning">Could not update unrestricted list and helper cleanup timed out. Stop and restart Shizuku before retrying.</string>
     <string name="gms_guard_reset_alert_message">Play services was removed from the unrestricted list.</string>
     <string name="gms_guard_reset_alert_action">Review</string>
+    <string name="toast_tone_warning">Warning</string>
+    <string name="toast_tone_error">Error</string>
 </resources>

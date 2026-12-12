@@ -359,4 +359,6 @@
     <string name="gms_guard_repair_failed_cleanup_warning">未能寫入防凍結名單，且輔助程序結束逾時；請先停止並重新啟動 Shizuku 後重試</string>
     <string name="gms_guard_reset_alert_message">修改電池設定後，Play 服務已被移出防凍結名單。</string>
     <string name="gms_guard_reset_alert_action">前往補回</string>
+    <string name="toast_tone_warning">警告</string>
+    <string name="toast_tone_error">錯誤</string>
 </resources>

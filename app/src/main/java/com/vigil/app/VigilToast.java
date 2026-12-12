@@ -30,6 +30,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 import androidx.annotation.StringRes;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.graphics.Insets;
 import androidx.core.view.AccessibilityDelegateCompat;
 import androidx.core.view.ViewCompat;
@@ -45,10 +46,11 @@ import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
- * Unified Material 3 top-floating notification capsule for all in-app transient feedback.
- * Supports Activities (anchored below top bar) and Dialogs/BottomSheetDialogs, edge-to-edge
- * system-bar and cutout insets, pass-through outside touches, tap/swipe dismiss, multi-touch
- * safety, reduced-motion, and AccessibilityManager timeouts.
+ * Unified Material 3 bottom-centered soft tonal pill for all in-app transient feedback.
+ * Supports Activities (anchored above bottom navigation) and fullscreen BottomSheetDialogs,
+ * edge-to-edge system-bar/IME/cutout insets, pass-through outside touches, tap/swipe dismiss,
+ * multi-touch safety, reduced-motion, WCAG AA contrast guarantees, and AccessibilityManager
+ * timeouts.
  */
 public final class VigilToast {
     public static final int DURATION_SHORT_MS = 2_500;
@@ -57,6 +59,8 @@ public final class VigilToast {
 
     private static final int LONG_MESSAGE_CHAR_THRESHOLD = 80;
     private static final int MAX_CARD_WIDTH_DP = 520;
+    private static final int ENTER_EXIT_OFFSET_DP = 12;
+    private static final int REPLACE_OFFSET_DP = 8;
     private static final long ENTER_DURATION_MS = 220L;
     private static final long REPLACE_ENTER_DURATION_MS = 150L;
     private static final long EXIT_DURATION_MS = 160L;
@@ -252,7 +256,7 @@ public final class VigilToast {
         private int actionLabelRes;
         private View.OnClickListener actionListener;
         private Callback callback;
-        private View topAnchor;
+        private View bottomAnchor;
         private boolean animateEnter = true;
 
         private Builder(Dialog dialog, Activity fallbackActivity) {
@@ -312,8 +316,8 @@ public final class VigilToast {
             return this;
         }
 
-        public Builder setTopAnchor(View topAnchor) {
-            this.topAnchor = topAnchor;
+        public Builder setBottomAnchor(View bottomAnchor) {
+            this.bottomAnchor = bottomAnchor;
             return this;
         }
 
@@ -361,13 +365,13 @@ public final class VigilToast {
             }
 
             boolean effectiveAnimateEnter = animateEnter && !isTouchExplorationEnabled(themedContext);
-            View effectiveTopAnchor = hostedInDialog ? null : topAnchor;
+            View effectiveBottomAnchor = hostedInDialog ? null : bottomAnchor;
 
             VigilToast toast = new VigilToast(
                     themedContext,
                     host,
                     hostedInDialog,
-                    effectiveTopAnchor,
+                    effectiveBottomAnchor,
                     resolvedMessage,
                     tone,
                     requestedDuration,
@@ -384,7 +388,7 @@ public final class VigilToast {
     private final Context themedContext;
     private final ViewGroup hostContainer;
     private final boolean hostedInDialog;
-    private final View topAnchor;
+    private final View bottomAnchor;
     private final Tone tone;
     private final int requestedDurationMs;
     private final int effectiveDurationMs;
@@ -401,13 +405,13 @@ public final class VigilToast {
     private DismissReason pendingDismissReason;
     private long remainingTimeoutMs;
     private long timeoutDeadlineElapsed;
-    private final Runnable timeoutRunnable = () -> dismissWithAnimation(DismissReason.TIMEOUT, 0f, -dp(24));
+    private final Runnable timeoutRunnable = () -> dismissWithAnimation(DismissReason.TIMEOUT, 0f, dp(ENTER_EXIT_OFFSET_DP));
 
     private VigilToast(
             Context themedContext,
             ViewGroup hostContainer,
             boolean hostedInDialog,
-            View topAnchor,
+            View bottomAnchor,
             CharSequence message,
             Tone tone,
             int requestedDurationMs,
@@ -419,7 +423,7 @@ public final class VigilToast {
         this.themedContext = themedContext;
         this.hostContainer = hostContainer;
         this.hostedInDialog = hostedInDialog;
-        this.topAnchor = topAnchor;
+        this.bottomAnchor = bottomAnchor;
         this.tone = tone;
         this.requestedDurationMs = requestedDurationMs;
         this.effectiveDurationMs = effectiveDurationMs;
@@ -435,89 +439,138 @@ public final class VigilToast {
         bindCard(message, actionLabel, actionListener);
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         overlay.addView(card, cardLp);
+    }
+
+    static final class TonePalette {
+        final int iconRes;
+        final int bgColor;
+        final int textColor;
+        final int accentColor;
+
+        TonePalette(int iconRes, int bgColor, int textColor, int accentColor) {
+            this.iconRes = iconRes;
+            this.bgColor = bgColor;
+            this.textColor = textColor;
+            this.accentColor = accentColor;
+        }
+    }
+
+    static TonePalette resolveTonePalette(Context context, Tone tone) {
+        Tone effectiveTone = tone != null ? tone : Tone.INFO;
+        boolean dark = ThemeHelper.isDark(context);
+        int baseSurface = MaterialColors.getColor(
+                context,
+                com.google.android.material.R.attr.colorSurfaceContainerHighest,
+                dark ? 0xFF2E3138 : 0xFFE2E4EC);
+
+        int iconRes;
+        int semanticContainer;
+        int onSemanticContainer;
+        int toneAccent;
+        float containerRatio;
+        float accentRatio;
+        switch (effectiveTone) {
+            case SUCCESS:
+                iconRes = R.drawable.ic_toast_success;
+                semanticContainer = MaterialColors.harmonizeWithPrimary(
+                        context, ContextCompat.getColor(context, R.color.md_status_ok_container));
+                onSemanticContainer = MaterialColors.harmonizeWithPrimary(
+                        context, ContextCompat.getColor(context, R.color.md_on_status_ok_container));
+                toneAccent = MaterialColors.harmonizeWithPrimary(
+                        context, ContextCompat.getColor(context, R.color.md_status_ok));
+                containerRatio = dark ? 0.42f : 0.55f;
+                accentRatio = 0.50f;
+                break;
+            case WARNING:
+                iconRes = R.drawable.ic_toast_warning;
+                semanticContainer = MaterialColors.harmonizeWithPrimary(
+                        context, ContextCompat.getColor(context, R.color.md_status_warning_container));
+                onSemanticContainer = MaterialColors.harmonizeWithPrimary(
+                        context, ContextCompat.getColor(context, R.color.md_on_status_warning_container));
+                toneAccent = MaterialColors.harmonizeWithPrimary(
+                        context, ContextCompat.getColor(context, R.color.md_status_warning));
+                containerRatio = dark ? 0.45f : 0.60f;
+                accentRatio = dark ? 0.55f : 0.40f;
+                break;
+            case ERROR:
+                iconRes = R.drawable.ic_toast_error;
+                semanticContainer = MaterialColors.getColor(
+                        context,
+                        com.google.android.material.R.attr.colorErrorContainer,
+                        dark ? 0xFF93000A : 0xFFFFDAD6);
+                onSemanticContainer = MaterialColors.getColor(
+                        context,
+                        com.google.android.material.R.attr.colorOnErrorContainer,
+                        dark ? 0xFFFFDAD6 : 0xFF410002);
+                toneAccent = MaterialColors.getColor(
+                        context,
+                        androidx.appcompat.R.attr.colorError,
+                        dark ? 0xFFFFB4AB : 0xFFBA1A1A);
+                containerRatio = dark ? 0.40f : 0.60f;
+                accentRatio = dark ? 0.55f : 0.45f;
+                break;
+            case INFO:
+            default:
+                iconRes = R.drawable.ic_toast_info;
+                semanticContainer = MaterialColors.getColor(
+                        context,
+                        com.google.android.material.R.attr.colorSecondaryContainer,
+                        dark ? 0xFF3E4759 : 0xFFD8E3F8);
+                onSemanticContainer = MaterialColors.getColor(
+                        context,
+                        com.google.android.material.R.attr.colorOnSecondaryContainer,
+                        dark ? 0xFFDCE2F9 : 0xFF101C2B);
+                toneAccent = MaterialColors.getColor(
+                        context,
+                        androidx.appcompat.R.attr.colorPrimary,
+                        dark ? 0xFFA8C7FA : 0xFF0B57D0);
+                containerRatio = dark ? 0.72f : 0.65f;
+                accentRatio = 0.50f;
+                break;
+        }
+
+        int windowSurface = ColorUtils.setAlphaComponent(
+                MaterialColors.getColor(
+                        context,
+                        com.google.android.material.R.attr.colorSurface,
+                        dark ? 0xFF121318 : 0xFFFAF9FC),
+                255);
+        int opaqueBase = ColorUtils.compositeColors(baseSurface, windowSurface);
+        int opaqueSemantic = ColorUtils.compositeColors(semanticContainer, opaqueBase);
+        int bgColor = ColorUtils.setAlphaComponent(
+                MaterialColors.layer(opaqueBase, opaqueSemantic, containerRatio), 255);
+        int textColor = ensureMinContrast(onSemanticContainer, bgColor, onSemanticContainer, 4.5);
+        int rawAccent = MaterialColors.layer(textColor, toneAccent, accentRatio);
+        int accentColor = ensureMinContrast(rawAccent, bgColor, textColor, 4.5);
+        return new TonePalette(iconRes, bgColor, textColor, accentColor);
     }
 
     private void bindCard(
             CharSequence message,
             CharSequence actionLabel,
             View.OnClickListener actionListener) {
-        boolean dark = ThemeHelper.isDark(themedContext);
-        int bgColor = MaterialColors.getColor(
-                themedContext,
-                dark ? com.google.android.material.R.attr.colorSurfaceContainerHighest
-                        : com.google.android.material.R.attr.colorSurfaceContainerLowest,
-                dark ? 0xFF2E3138 : Color.WHITE);
-        int outlineVariant = MaterialColors.getColor(
-                themedContext,
-                com.google.android.material.R.attr.colorOutlineVariant,
-                dark ? 0xFF44474E : 0xFFC4C6D0);
+        TonePalette palette = resolveTonePalette(themedContext, tone);
 
-        int iconRes;
-        int badgeBgColor;
-        int badgeFgColor;
-        int toneAccentColor;
-        float strokeBlendRatio = 0.28f;
-        switch (tone) {
-            case SUCCESS:
-                iconRes = R.drawable.ic_check;
-                badgeBgColor = MaterialColors.harmonizeWithPrimary(
-                        themedContext, ContextCompat.getColor(themedContext, R.color.md_status_ok_container));
-                badgeFgColor = MaterialColors.harmonizeWithPrimary(
-                        themedContext, ContextCompat.getColor(themedContext, R.color.md_on_status_ok_container));
-                toneAccentColor = MaterialColors.harmonizeWithPrimary(
-                        themedContext, ContextCompat.getColor(themedContext, R.color.md_status_ok));
-                break;
-            case WARNING:
-                iconRes = R.drawable.ic_toast_warning;
-                badgeBgColor = MaterialColors.harmonizeWithPrimary(
-                        themedContext, ContextCompat.getColor(themedContext, R.color.md_status_warning_container));
-                badgeFgColor = MaterialColors.harmonizeWithPrimary(
-                        themedContext, ContextCompat.getColor(themedContext, R.color.md_on_status_warning_container));
-                toneAccentColor = MaterialColors.harmonizeWithPrimary(
-                        themedContext, ContextCompat.getColor(themedContext, R.color.md_status_warning));
-                strokeBlendRatio = 0.40f;
-                break;
-            case ERROR:
-                iconRes = R.drawable.ic_toast_error;
-                badgeBgColor = MaterialColors.getColor(
-                        themedContext, com.google.android.material.R.attr.colorErrorContainer, 0xFFFFDAD6);
-                badgeFgColor = MaterialColors.getColor(
-                        themedContext, com.google.android.material.R.attr.colorOnErrorContainer, 0xFF410002);
-                toneAccentColor = MaterialColors.getColor(
-                        themedContext, androidx.appcompat.R.attr.colorError, 0xFFBA1A1A);
-                strokeBlendRatio = 0.40f;
-                break;
-            case INFO:
-            default:
-                iconRes = R.drawable.ic_toast_info;
-                badgeBgColor = MaterialColors.getColor(
-                        themedContext, com.google.android.material.R.attr.colorPrimaryContainer, 0xFFD3E3FD);
-                badgeFgColor = MaterialColors.getColor(
-                        themedContext, com.google.android.material.R.attr.colorOnPrimaryContainer, 0xFF041E49);
-                toneAccentColor = MaterialColors.getColor(
-                        themedContext, androidx.appcompat.R.attr.colorPrimary, 0xFF0B57D0);
-                break;
-        }
-
-        int blendedStroke = MaterialColors.layer(outlineVariant, toneAccentColor, strokeBlendRatio);
-        card.setCardBackgroundColor(bgColor);
-        card.setStrokeColor(blendedStroke);
+        card.setCardBackgroundColor(palette.bgColor);
+        card.setStrokeWidth(0);
 
         ImageView iconView = card.findViewById(R.id.vigilToastIcon);
-        iconView.setImageResource(iconRes);
-        iconView.setBackgroundTintList(ColorStateList.valueOf(badgeBgColor));
-        ImageViewCompat.setImageTintList(iconView, ColorStateList.valueOf(badgeFgColor));
+        iconView.setImageResource(palette.iconRes);
+        ImageViewCompat.setImageTintList(iconView, ColorStateList.valueOf(palette.accentColor));
 
         TextView msgView = card.findViewById(R.id.vigilToastMessage);
         msgView.setText(message);
+        msgView.setTextColor(palette.textColor);
 
         MaterialButton actionBtn = card.findViewById(R.id.vigilToastAction);
         if (!TextUtils.isEmpty(actionLabel)) {
             actionBtn.setText(actionLabel);
+            actionBtn.setTextColor(palette.accentColor);
+            actionBtn.setRippleColor(ColorStateList.valueOf(ColorUtils.setAlphaComponent(palette.accentColor, 31)));
             actionBtn.setVisibility(View.VISIBLE);
             actionBtn.setOnClickListener(v -> {
                 if (dismissed || dismissing) return;
@@ -534,11 +587,17 @@ public final class VigilToast {
         ViewCompat.setScreenReaderFocusable(card, true);
         ViewCompat.setAccessibilityLiveRegion(card, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE);
         final String dismissLabel = themedContext.getString(R.string.about_close_action);
+        final String toneStateLabel = tone == Tone.WARNING
+                ? themedContext.getString(R.string.toast_tone_warning)
+                : (tone == Tone.ERROR ? themedContext.getString(R.string.toast_tone_error) : null);
         ViewCompat.setAccessibilityDelegate(card, new AccessibilityDelegateCompat() {
             @Override
             public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfoCompat info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
                 info.setDismissable(true);
+                if (toneStateLabel != null) {
+                    info.setStateDescription(toneStateLabel);
+                }
                 info.addAction(AccessibilityNodeInfoCompat.ACTION_DISMISS);
                 info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                         AccessibilityNodeInfoCompat.ACTION_CLICK, dismissLabel));
@@ -567,7 +626,7 @@ public final class VigilToast {
         ViewGroup.LayoutParams hostLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP);
+                Gravity.BOTTOM);
         hostContainer.addView(overlay, hostLp);
         overlay.bringToFront();
         overlay.applyCurrentInsets(null);
@@ -577,7 +636,7 @@ public final class VigilToast {
             previous.fireDismissCallback(DismissReason.REPLACED);
         }
         // Re-entrancy guard: if previous's onDismissed callback already replaced or dismissed this toast, stop here.
-        if (dismissed || ACTIVE_BY_HOST.get(hostContainer) != this) {
+        if (dismissed || dismissing || ACTIVE_BY_HOST.get(hostContainer) != this) {
             return;
         }
 
@@ -591,7 +650,7 @@ public final class VigilToast {
 
         card.setAlpha(replacing ? 0.4f : 0f);
         card.setTranslationX(0f);
-        card.setTranslationY(replacing ? -dp(10) : -dp(24));
+        card.setTranslationY(replacing ? dp(REPLACE_OFFSET_DP) : dp(ENTER_EXIT_OFFSET_DP));
         card.animate()
                 .alpha(1f)
                 .translationY(0f)
@@ -656,6 +715,10 @@ public final class VigilToast {
         return !dismissed && overlay.getParent() == hostContainer;
     }
 
+    boolean isDismissingForTest() {
+        return dismissing;
+    }
+
     public boolean isHostedInDialog() {
         return hostedInDialog;
     }
@@ -689,7 +752,7 @@ public final class VigilToast {
     }
 
     public void dismiss() {
-        dismissWithAnimation(DismissReason.MANUAL, 0f, -dp(24));
+        dismissWithAnimation(DismissReason.MANUAL, 0f, dp(ENTER_EXIT_OFFSET_DP));
     }
 
     public void dismissImmediate() {
@@ -810,6 +873,27 @@ public final class VigilToast {
         }
     }
 
+    private static int ensureMinContrast(int candidateFg, int bg, int fallbackOnContainer, double minRatio) {
+        int opaqueBg = ColorUtils.setAlphaComponent(bg, 255);
+        int opaqueCandidate = ColorUtils.compositeColors(candidateFg, opaqueBg);
+        if (ColorUtils.calculateContrast(opaqueCandidate, opaqueBg) >= minRatio) {
+            return opaqueCandidate;
+        }
+        int opaqueFallback = ColorUtils.compositeColors(fallbackOnContainer, opaqueBg);
+        for (int step = 1; step <= 8; step++) {
+            int blended = ColorUtils.blendARGB(opaqueCandidate, opaqueFallback, step / 8f);
+            if (ColorUtils.calculateContrast(blended, opaqueBg) >= minRatio) {
+                return blended;
+            }
+        }
+        if (ColorUtils.calculateContrast(opaqueFallback, opaqueBg) >= minRatio) {
+            return opaqueFallback;
+        }
+        return ColorUtils.calculateContrast(Color.BLACK, opaqueBg)
+                >= ColorUtils.calculateContrast(Color.WHITE, opaqueBg)
+                ? Color.BLACK : Color.WHITE;
+    }
+
     private static int weightedCharLength(CharSequence text) {
         if (text == null) return 0;
         int weight = 0;
@@ -826,16 +910,19 @@ public final class VigilToast {
     private static final class ToastHostLayout extends FrameLayout {
         private static final int AXIS_NONE = 0;
         private static final int AXIS_HORIZONTAL = 1;
-        private static final int AXIS_UP = 2;
+        private static final int AXIS_DOWN = 2;
+        private static final int AXIS_UP_IGNORED = 3;
 
         private final VigilToast owner;
         private final int touchSlop;
         private final int minFlingVelocity;
         private final int maxCardWidthPx;
         private final int sideMarginPx;
-        private final int topGapPx;
-        private final int bottomShadowPadPx;
-        private final int minUpDismissPx;
+        private final int topShadowPadPx;
+        private final int bottomGapPx;
+        private final int minBottomPadPx;
+        private final int minDownDismissPx;
+        private final OnLayoutChangeListener hostLayoutListener;
         private final OnLayoutChangeListener anchorLayoutListener;
 
         private boolean touchActiveOnCard;
@@ -844,6 +931,8 @@ public final class VigilToast {
         private int dragAxis = AXIS_NONE;
         private float downX;
         private float downY;
+        private float dragOffsetX;
+        private float dragOffsetY;
         private VelocityTracker velocityTracker;
 
         ToastHostLayout(Context context, VigilToast owner) {
@@ -855,16 +944,17 @@ public final class VigilToast {
             float density = context.getResources().getDisplayMetrics().density;
             this.maxCardWidthPx = Math.round(MAX_CARD_WIDTH_DP * density);
             this.sideMarginPx = Math.round(16f * density);
-            this.topGapPx = Math.round(8f * density);
-            this.bottomShadowPadPx = Math.round(16f * density);
-            this.minUpDismissPx = Math.round(24f * density);
+            this.topShadowPadPx = Math.round(16f * density);
+            this.bottomGapPx = Math.round(12f * density);
+            this.minBottomPadPx = Math.round(16f * density);
+            this.minDownDismissPx = Math.round(24f * density);
 
             setClickable(false);
             setFocusable(false);
             setClipChildren(false);
             setClipToPadding(false);
             ViewCompat.setTranslationZ(this, 24f * density);
-            setPadding(sideMarginPx, topGapPx, sideMarginPx, bottomShadowPadPx);
+            setPadding(sideMarginPx, topShadowPadPx, sideMarginPx, minBottomPadPx);
 
             ViewCompat.setOnApplyWindowInsetsListener(this, (v, insets) -> {
                 applyCurrentInsets(insets);
@@ -886,11 +976,15 @@ public final class VigilToast {
                     applyCurrentInsets(null);
                 }
             });
-            if (owner.topAnchor != null) {
+            hostLayoutListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                applyCurrentInsets(null);
+            };
+            owner.hostContainer.addOnLayoutChangeListener(hostLayoutListener);
+            if (owner.bottomAnchor != null) {
                 anchorLayoutListener = (v, l, t, r, b, ol, ot, or, ob) -> {
                     if (t != ot || b != ob) applyCurrentInsets(null);
                 };
-                owner.topAnchor.addOnLayoutChangeListener(anchorLayoutListener);
+                owner.bottomAnchor.addOnLayoutChangeListener(anchorLayoutListener);
             } else {
                 anchorLayoutListener = null;
             }
@@ -898,83 +992,103 @@ public final class VigilToast {
 
         void cleanupListenersAndTracker() {
             recycleVelocityTracker();
-            if (owner.topAnchor != null && anchorLayoutListener != null) {
-                owner.topAnchor.removeOnLayoutChangeListener(anchorLayoutListener);
+            owner.hostContainer.removeOnLayoutChangeListener(hostLayoutListener);
+            if (owner.bottomAnchor != null && anchorLayoutListener != null) {
+                owner.bottomAnchor.removeOnLayoutChangeListener(anchorLayoutListener);
             }
         }
 
         void applyCurrentInsets(WindowInsetsCompat incoming) {
-            int mask = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout();
+            int mask = WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.ime()
+                    | WindowInsetsCompat.Type.displayCutout();
             Insets dispatched = incoming != null ? incoming.getInsets(mask) : Insets.NONE;
             WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(owner.hostContainer);
             Insets rootSafe = rootInsets != null ? rootInsets.getInsets(mask) : dispatched;
 
-            int hostTopInWin = 0;
             int hostLeftInWin = 0;
             int hostRightGapInWin = 0;
+            int hostBottomGapInWin = 0;
             View rootView = owner.hostContainer.getRootView();
-            if (rootView != null && rootView.getWidth() > 0
-                    && owner.hostContainer.isLaidOut() && owner.hostContainer.getWidth() > 0) {
+            boolean hostMeasurable = rootView != null && rootView.getWidth() > 0 && rootView.getHeight() > 0
+                    && owner.hostContainer.isAttachedToWindow()
+                    && owner.hostContainer.getWidth() > 0
+                    && owner.hostContainer.getHeight() > 0;
+            if (hostMeasurable) {
                 int[] hostLoc = new int[2];
                 int[] rootLoc = new int[2];
                 owner.hostContainer.getLocationInWindow(hostLoc);
                 rootView.getLocationInWindow(rootLoc);
-                hostTopInWin = Math.max(0, hostLoc[1] - rootLoc[1]);
-                hostLeftInWin = Math.max(0, hostLoc[0] - rootLoc[0]);
-                hostRightGapInWin = Math.max(0,
-                        (rootLoc[0] + rootView.getWidth()) - (hostLoc[0] + owner.hostContainer.getWidth()));
+                int contentLeftInWin = hostLoc[0] + owner.hostContainer.getPaddingLeft();
+                int contentRightInWin = hostLoc[0] + owner.hostContainer.getWidth() - owner.hostContainer.getPaddingRight();
+                int contentBottomInWin = hostLoc[1] + owner.hostContainer.getHeight() - owner.hostContainer.getPaddingBottom();
+                hostLeftInWin = Math.max(0, contentLeftInWin - rootLoc[0]);
+                hostRightGapInWin = Math.max(0, (rootLoc[0] + rootView.getWidth()) - contentRightInWin);
+                hostBottomGapInWin = Math.max(0, (rootLoc[1] + rootView.getHeight()) - contentBottomInWin);
             }
 
             Insets baseSafe;
-            if (rootInsets != null && rootView != null && rootView.getWidth() > 0
-                    && owner.hostContainer.isLaidOut() && owner.hostContainer.getWidth() > 0) {
+            if (rootInsets != null && hostMeasurable) {
                 baseSafe = rootSafe;
             } else {
                 baseSafe = incoming != null ? dispatched : rootSafe;
-                hostTopInWin = 0;
                 hostLeftInWin = 0;
                 hostRightGapInWin = 0;
+                hostBottomGapInWin = 0;
             }
 
-            int safeTop = Math.max(0, baseSafe.top - hostTopInWin);
             int safeLeft = Math.max(0, baseSafe.left - hostLeftInWin);
             int safeRight = Math.max(0, baseSafe.right - hostRightGapInWin);
+            int safeBottom = Math.max(0, baseSafe.bottom - hostBottomGapInWin);
 
-            if (owner.topAnchor != null
+            if (owner.bottomAnchor != null
                     && !owner.hostedInDialog
-                    && owner.topAnchor.isShown()
-                    && owner.topAnchor.getHeight() > 0
-                    && owner.topAnchor.getWindowToken() != null
-                    && owner.topAnchor.getWindowToken() == owner.hostContainer.getWindowToken()) {
+                    && owner.bottomAnchor.isShown()
+                    && owner.bottomAnchor.getHeight() > 0
+                    && owner.hostContainer.getHeight() > 0
+                    && owner.bottomAnchor.getWindowToken() != null
+                    && owner.bottomAnchor.getWindowToken() == owner.hostContainer.getWindowToken()) {
                 int[] anchorLoc = new int[2];
                 int[] hostLoc = new int[2];
-                owner.topAnchor.getLocationInWindow(anchorLoc);
+                owner.bottomAnchor.getLocationInWindow(anchorLoc);
                 owner.hostContainer.getLocationInWindow(hostLoc);
-                int anchorBottomInHost = Math.max(0, (anchorLoc[1] + owner.topAnchor.getHeight()) - hostLoc[1]);
-                safeTop = Math.max(safeTop, anchorBottomInHost);
+                int hostContentBottomInWin = hostLoc[1]
+                        + owner.hostContainer.getHeight() - owner.hostContainer.getPaddingBottom();
+                int anchorClearance = Math.max(0, hostContentBottomInWin - anchorLoc[1]);
+                safeBottom = Math.max(safeBottom, anchorClearance);
             }
 
             int nextLeft = safeLeft + sideMarginPx;
-            int nextTop = safeTop + topGapPx;
             int nextRight = safeRight + sideMarginPx;
-            if (getPaddingLeft() != nextLeft || getPaddingTop() != nextTop
-                    || getPaddingRight() != nextRight || getPaddingBottom() != bottomShadowPadPx) {
-                setPadding(nextLeft, nextTop, nextRight, bottomShadowPadPx);
+            int nextBottom = Math.max(safeBottom + bottomGapPx, minBottomPadPx);
+            if (getPaddingLeft() != nextLeft || getPaddingTop() != topShadowPadPx
+                    || getPaddingRight() != nextRight || getPaddingBottom() != nextBottom) {
+                setPadding(nextLeft, topShadowPadPx, nextRight, nextBottom);
             }
         }
 
         @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
-                int avail = Math.max(0, MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight());
-                int desiredCardWidth = avail > maxCardWidthPx ? maxCardWidthPx : ViewGroup.LayoutParams.MATCH_PARENT;
-                ViewGroup.LayoutParams lp = owner.card.getLayoutParams();
-                if (lp != null && lp.width != desiredCardWidth) {
-                    lp.width = desiredCardWidth;
-                    owner.card.setLayoutParams(lp);
-                }
+        protected void measureChildWithMargins(
+                View child,
+                int parentWidthMeasureSpec,
+                int widthUsed,
+                int parentHeightMeasureSpec,
+                int heightUsed) {
+            if (child == owner.card && MeasureSpec.getMode(parentWidthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                MarginLayoutParams lp = (MarginLayoutParams) child.getLayoutParams();
+                int avail = Math.max(0, MeasureSpec.getSize(parentWidthMeasureSpec)
+                        - getPaddingLeft() - getPaddingRight()
+                        - lp.leftMargin - lp.rightMargin - widthUsed);
+                int cappedAvail = Math.min(avail, maxCardWidthPx);
+                int childWidthSpec = MeasureSpec.makeMeasureSpec(cappedAvail, MeasureSpec.AT_MOST);
+                int childHeightSpec = getChildMeasureSpec(
+                        parentHeightMeasureSpec,
+                        getPaddingTop() + getPaddingBottom() + lp.topMargin + lp.bottomMargin + heightUsed,
+                        lp.height);
+                child.measure(childWidthSpec, childHeightSpec);
+                return;
             }
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            super.measureChildWithMargins(child, parentWidthMeasureSpec, widthUsed, parentHeightMeasureSpec, heightUsed);
         }
 
         private boolean isPointInsideCard(float x, float y) {
@@ -1019,6 +1133,8 @@ public final class VigilToast {
             int action = ev.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
                 dragAxis = AXIS_NONE;
+                dragOffsetX = 0f;
+                dragOffsetY = 0f;
                 activePointerId = ev.getPointerId(0);
                 downX = ev.getX(0);
                 downY = ev.getY(0);
@@ -1041,9 +1157,14 @@ public final class VigilToast {
                     cancelCardAnimatorForDrag();
                     return true;
                 }
-                if (dy < -touchSlop && Math.abs(dy) >= Math.abs(dx)) {
-                    dragAxis = AXIS_UP;
+                if (dy > touchSlop && Math.abs(dy) >= Math.abs(dx)) {
+                    dragAxis = AXIS_DOWN;
                     cancelCardAnimatorForDrag();
+                    return true;
+                }
+                if (dy < -touchSlop && Math.abs(dy) >= Math.abs(dx)) {
+                    // Intercept upward swipe so child action buttons receive ACTION_CANCEL instead of false click.
+                    dragAxis = AXIS_UP_IGNORED;
                     return true;
                 }
             }
@@ -1084,23 +1205,29 @@ public final class VigilToast {
                         if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy)) {
                             dragAxis = AXIS_HORIZONTAL;
                             cancelCardAnimatorForDrag();
-                        } else if (dy < -touchSlop && Math.abs(dy) >= Math.abs(dx)) {
-                            dragAxis = AXIS_UP;
+                        } else if (dy > touchSlop && Math.abs(dy) >= Math.abs(dx)) {
+                            dragAxis = AXIS_DOWN;
                             cancelCardAnimatorForDrag();
+                        } else if (dy < -touchSlop && Math.abs(dy) >= Math.abs(dx)) {
+                            dragAxis = AXIS_UP_IGNORED;
                         }
                     }
                     if (dragAxis == AXIS_HORIZONTAL) {
+                        dragOffsetX = dx;
+                        dragOffsetY = 0f;
                         owner.card.setTranslationX(dx);
                         owner.card.setTranslationY(0f);
                         float width = Math.max(1f, owner.card.getWidth());
                         float progress = Math.min(1f, Math.abs(dx) / (width * 0.7f));
                         owner.card.setAlpha(Math.max(0.15f, 1f - progress * 0.85f));
-                    } else if (dragAxis == AXIS_UP) {
-                        float clampedDy = Math.min(0f, dy);
+                    } else if (dragAxis == AXIS_DOWN) {
+                        float clampedDy = Math.max(0f, dy);
+                        dragOffsetX = 0f;
+                        dragOffsetY = clampedDy;
                         owner.card.setTranslationX(0f);
                         owner.card.setTranslationY(clampedDy);
-                        float height = Math.max(minUpDismissPx * 2f, owner.card.getHeight());
-                        float progress = Math.min(1f, Math.abs(clampedDy) / height);
+                        float height = Math.max(minDownDismissPx * 2f, owner.card.getHeight());
+                        float progress = Math.min(1f, clampedDy / height);
                         owner.card.setAlpha(Math.max(0.15f, 1f - progress * 0.85f));
                     }
                     return true;
@@ -1122,6 +1249,8 @@ public final class VigilToast {
                     recycleVelocityTracker();
                     int finishedAxis = dragAxis;
                     dragAxis = AXIS_NONE;
+                    dragOffsetX = 0f;
+                    dragOffsetY = 0f;
                     activePointerId = MotionEvent.INVALID_POINTER_ID;
 
                     if (action == MotionEvent.ACTION_UP && finishedAxis == AXIS_HORIZONTAL) {
@@ -1135,12 +1264,12 @@ public final class VigilToast {
                             owner.dismissWithAnimation(DismissReason.SWIPE, targetX, 0f);
                             return true;
                         }
-                    } else if (action == MotionEvent.ACTION_UP && finishedAxis == AXIS_UP) {
-                        float threshold = Math.max(minUpDismissPx, owner.card.getHeight() * 0.30f);
-                        boolean farEnough = dy <= -threshold;
-                        boolean fastEnough = dy < -touchSlop && vy <= -minFlingVelocity;
+                    } else if (action == MotionEvent.ACTION_UP && finishedAxis == AXIS_DOWN) {
+                        float threshold = Math.max(minDownDismissPx, owner.card.getHeight() * 0.30f);
+                        boolean farEnough = dy >= threshold;
+                        boolean fastEnough = dy > touchSlop && vy >= minFlingVelocity;
                         if (farEnough || fastEnough) {
-                            float targetY = -Math.max(minUpDismissPx * 2f, owner.card.getHeight());
+                            float targetY = Math.max(minDownDismissPx * 2f, owner.card.getHeight());
                             owner.dismissWithAnimation(DismissReason.SWIPE, 0f, targetY);
                             return true;
                         }
@@ -1156,7 +1285,7 @@ public final class VigilToast {
                         return true;
                     }
 
-                    if (finishedAxis != AXIS_NONE) {
+                    if (finishedAxis == AXIS_HORIZONTAL || finishedAxis == AXIS_DOWN) {
                         settleCardBack();
                     }
                     owner.onTouchHoldEnd();
@@ -1174,8 +1303,12 @@ public final class VigilToast {
             int newIndex = liftedIndex == 0 ? 1 : 0;
             if (newIndex < ev.getPointerCount()) {
                 activePointerId = ev.getPointerId(newIndex);
-                downX = ev.getX(newIndex) - owner.card.getTranslationX();
-                downY = ev.getY(newIndex) - owner.card.getTranslationY();
+                downX = dragAxis == AXIS_HORIZONTAL
+                        ? (ev.getX(newIndex) - dragOffsetX)
+                        : ev.getX(newIndex);
+                downY = dragAxis == AXIS_DOWN
+                        ? (ev.getY(newIndex) - dragOffsetY)
+                        : ev.getY(newIndex);
                 if (velocityTracker != null) {
                     velocityTracker.clear();
                 }

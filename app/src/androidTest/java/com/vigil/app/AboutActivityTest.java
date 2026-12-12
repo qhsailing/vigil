@@ -230,18 +230,39 @@ public class AboutActivityTest {
             assertTrue(versionCopied.contains(BuildConfig.VERSION_NAME));
             assertTrue(versionCopied.contains(String.valueOf(BuildConfig.VERSION_CODE)));
             VigilToast versionToast = VigilToast.activeFor(about);
-            assertNotNull("Copying version must show top VigilToast", versionToast);
+            assertNotNull("Copying version must show bottom VigilToast", versionToast);
             assertEquals(VigilToast.Tone.SUCCESS, versionToast.getTone());
             assertEquals(context.getString(R.string.about_version_copied),
                     ((TextView) versionToast.getView().findViewById(R.id.vigilToastMessage)).getText().toString());
+        });
+        instrumentation.waitForIdleSync();
+        instrumentation.runOnMainSync(() -> {
+            VigilToast versionToast = VigilToast.activeFor(about);
+            assertNotNull(versionToast);
+            View versionCard = versionToast.getView();
+            View overlay = about.findViewById(R.id.vigilToastOverlay);
+            assertNotNull(overlay);
+            float density = about.getResources().getDisplayMetrics().density;
+            int[] versionPos = new int[2];
+            versionCard.getLocationInWindow(versionPos);
+            assertTrue("Short About toast must sit in lower half of window",
+                    versionPos[1] > about.getWindow().getDecorView().getHeight() / 2);
+            assertTrue("Short About toast must wrap into a compact pill rather than full width",
+                    versionCard.getWidth() < overlay.getWidth() - Math.round(48f * density));
+            float cardCenterX = versionCard.getLeft() + versionCard.getWidth() / 2f;
+            float safeCenterX = overlay.getPaddingLeft()
+                    + (overlay.getWidth() - overlay.getPaddingLeft() - overlay.getPaddingRight()) / 2f;
+            assertTrue("Short About toast must be horizontally centered", Math.abs(cardCenterX - safeCenterX) <= 2f);
 
             about.ui(R.id.aboutCopyEnvRow).performClick();
+            ClipboardManager clipboard = about.getSystemService(ClipboardManager.class);
+            assertNotNull(clipboard);
             ClipData envClip = clipboard.getPrimaryClip();
             assertNotNull(envClip);
             assertTrue(envClip.getItemCount() > 0);
             String envCopied = envClip.getItemAt(0).getText().toString();
             VigilToast envToast = VigilToast.activeFor(about);
-            assertNotNull("Copying diagnostic environment must replace top VigilToast", envToast);
+            assertNotNull("Copying diagnostic environment must replace bottom VigilToast", envToast);
             assertNotSame(versionToast, envToast);
             assertFalse(versionToast.isShowing());
             assertEquals(VigilToast.Tone.SUCCESS, envToast.getTone());
@@ -252,7 +273,7 @@ public class AboutActivityTest {
             for (int i = 0; i < content.getChildCount(); i++) {
                 if (content.getChildAt(i).getId() == R.id.vigilToastOverlay) overlayCount++;
             }
-            assertEquals("Only a single top toast overlay may exist in host", 1, overlayCount);
+            assertEquals("Only a single bottom toast overlay may exist in host", 1, overlayCount);
             assertTrue(envCopied.contains(BuildConfig.VERSION_NAME));
             assertTrue(envCopied.contains(String.valueOf(BuildConfig.VERSION_CODE)));
             assertTrue(envCopied.contains(context.getPackageName()));
@@ -270,6 +291,15 @@ public class AboutActivityTest {
             if (Build.MODEL != null && !Build.MODEL.trim().isEmpty()) {
                 assertTrue(envCopied.contains(Build.MODEL.trim()));
             }
+        });
+        instrumentation.waitForIdleSync();
+        instrumentation.runOnMainSync(() -> {
+            VigilToast envToast = VigilToast.activeFor(about);
+            assertNotNull(envToast);
+            int[] envPos = new int[2];
+            envToast.getView().getLocationInWindow(envPos);
+            assertTrue("Replaced About toast must sit in lower half of window",
+                    envPos[1] > about.getWindow().getDecorView().getHeight() / 2);
         });
     }
 

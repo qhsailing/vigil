@@ -132,7 +132,7 @@ public class MainActivity extends AppCompatActivity {
     private long postBatteryRetryUntilElapsed;
     private long postBatteryToastRemainingMs;
     private boolean postBatteryToastNoAutoTimeout;
-    private boolean postBatteryToastInsideSheet;
+    private BottomSheetDialog postBatteryToastSheet;
     private boolean postBatteryToastActionConsumed;
     VigilToast activePostBatteryGmsToast;
     BottomSheetDialog activeAppSheet;
@@ -881,7 +881,7 @@ public class MainActivity extends AppCompatActivity {
         clearPostBatteryGmsWatch();
         cancelDetailEvidenceExpiry();
         cancelListEvidenceExpiry();
-        postBatteryToastInsideSheet = false;
+        postBatteryToastSheet = null;
         postBatteryToastRemainingMs = 0L;
         postBatteryToastNoAutoTimeout = false;
         if (activePostBatteryGmsToast != null) {
@@ -3210,7 +3210,14 @@ public class MainActivity extends AppCompatActivity {
 
     void showApp(AppDiagnostics row) {
         if (row == null || isFinishing() || isDestroyed()) return;
-        if (activeAppSheet != null && activeAppSheet.isShowing()) activeAppSheet.dismiss();
+        if (activeAppSheet != null) {
+            if (postBatteryToastSheet == activeAppSheet) {
+                postBatteryToastSheet = null;
+                postBatteryToastRemainingMs = 0L;
+                postBatteryToastNoAutoTimeout = false;
+            }
+            if (activeAppSheet.isShowing()) activeAppSheet.dismiss();
+        }
         AppDiagnostics existingRow = findRowByPackage(row.app.packageName);
         AppDiagnostics targetRow = existingRow != null ? existingRow : row;
         BottomSheetDialog dialog = new BottomSheetDialog(this);
@@ -3274,7 +3281,26 @@ public class MainActivity extends AppCompatActivity {
 
         dialog.setOnDismissListener(d -> {
             VigilToast.dismissFor(dialog);
-            if (activeAppSheet == dialog) {
+            boolean isActiveSheet = activeAppSheet == dialog;
+            boolean ownedToast = postBatteryToastSheet == dialog;
+            if (ownedToast) {
+                final long remainingMs = postBatteryToastRemainingMs;
+                final boolean noAutoTimeout = postBatteryToastNoAutoTimeout;
+                postBatteryToastSheet = null;
+                postBatteryToastRemainingMs = 0L;
+                postBatteryToastNoAutoTimeout = false;
+                if (isActiveSheet && !postBatteryToastActionConsumed
+                        && resumed && !isFinishing() && !isDestroyed()
+                        && (noAutoTimeout || remainingMs >= POST_BATTERY_MIGRATE_MIN_REMAINING_MS)) {
+                    connectionHandler.post(() -> {
+                        if (resumed && !isFinishing() && !isDestroyed()
+                                && !postBatteryToastActionConsumed && activeAppSheet == null) {
+                            showPostBatteryGmsResetToast(remainingMs, noAutoTimeout, true, true, false);
+                        }
+                    });
+                }
+            }
+            if (isActiveSheet) {
                 cancelDetailEvidenceExpiry();
                 activeAppSheet = null;
                 activeSheetPackage = null;
@@ -3282,22 +3308,6 @@ public class MainActivity extends AppCompatActivity {
                 activeSheetFromScannedRows = false;
                 activeSheetInitiallyWatched = false;
                 activeSheetBaselineAppPolicy = null;
-                if (postBatteryToastInsideSheet && !postBatteryToastActionConsumed) {
-                    final long remainingMs = postBatteryToastRemainingMs;
-                    final boolean noAutoTimeout = postBatteryToastNoAutoTimeout;
-                    postBatteryToastInsideSheet = false;
-                    postBatteryToastRemainingMs = 0L;
-                    postBatteryToastNoAutoTimeout = false;
-                    if (resumed && !isFinishing() && !isDestroyed()
-                            && (noAutoTimeout || remainingMs >= POST_BATTERY_MIGRATE_MIN_REMAINING_MS)) {
-                        connectionHandler.post(() -> {
-                            if (resumed && !isFinishing() && !isDestroyed()
-                                    && !postBatteryToastActionConsumed && activeAppSheet == null) {
-                                showPostBatteryGmsResetToast(remainingMs, noAutoTimeout, true, true, false);
-                            }
-                        });
-                    }
-                }
             }
         });
         dialog.show();
@@ -3525,7 +3535,7 @@ public class MainActivity extends AppCompatActivity {
         VigilToast.builder(activeAppSheet, this)
                 .setMessage(text)
                 .setTone(tone)
-                .setTopAnchor(ui(R.id.toolbarContainer))
+                .setBottomAnchor(ui(R.id.bottomNav))
                 .show();
     }
 
@@ -3577,15 +3587,16 @@ public class MainActivity extends AppCompatActivity {
             activePostBatteryGmsToast.dismissImmediate();
             activePostBatteryGmsToast = null;
         }
+        final BottomSheetDialog targetSheet = forceRoot ? null : activeAppSheet;
         final VigilToast[] holder = {null};
-        VigilToast.Builder builder = VigilToast.builder(forceRoot ? null : activeAppSheet, this)
+        VigilToast.Builder builder = VigilToast.builder(targetSheet, this)
                 .setMessage(R.string.gms_guard_reset_alert_message)
                 .setTone(VigilToast.Tone.WARNING)
-                .setTopAnchor(ui(R.id.toolbarContainer))
+                .setBottomAnchor(ui(R.id.bottomNav))
                 .setAnimateEnter(animateEnter)
                 .setAction(R.string.gms_guard_reset_alert_action, v -> {
                     postBatteryToastActionConsumed = true;
-                    postBatteryToastInsideSheet = false;
+                    postBatteryToastSheet = null;
                     postBatteryToastRemainingMs = 0L;
                     postBatteryToastNoAutoTimeout = false;
                     if (activePostBatteryGmsToast == holder[0]) {
@@ -3608,7 +3619,7 @@ public class MainActivity extends AppCompatActivity {
                                 postBatteryToastRemainingMs = dismissedToast.getRemainingDurationMs();
                                 postBatteryToastNoAutoTimeout = dismissedToast.isNoAutoTimeout();
                             } else {
-                                postBatteryToastInsideSheet = false;
+                                postBatteryToastSheet = null;
                                 postBatteryToastRemainingMs = 0L;
                                 postBatteryToastNoAutoTimeout = false;
                             }
@@ -3624,7 +3635,7 @@ public class MainActivity extends AppCompatActivity {
         if (toast == null) return;
         holder[0] = toast;
         activePostBatteryGmsToast = toast;
-        postBatteryToastInsideSheet = toast.isHostedInDialog();
+        postBatteryToastSheet = toast.isHostedInDialog() ? targetSheet : null;
         postBatteryToastActionConsumed = false;
         postBatteryToastRemainingMs = toast.getRemainingDurationMs();
         postBatteryToastNoAutoTimeout = toast.isNoAutoTimeout();
@@ -4359,7 +4370,7 @@ public class MainActivity extends AppCompatActivity {
         VigilToast.builder(topFullScreenDialog(), this)
                 .setMessage(message)
                 .setTone(tone)
-                .setTopAnchor(ui(R.id.toolbarContainer))
+                .setBottomAnchor(ui(R.id.bottomNav))
                 .show();
     }
 }

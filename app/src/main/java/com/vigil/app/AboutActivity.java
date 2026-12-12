@@ -710,7 +710,6 @@ public class AboutActivity extends AppCompatActivity {
         VigilToast.builder(this)
                 .setMessage(message)
                 .setTone(tone)
-                .setTopAnchor(ui(R.id.aboutToolbarContainer))
                 .show();
     }
 
