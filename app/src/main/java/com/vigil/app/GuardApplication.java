@@ -17,6 +17,7 @@ public final class GuardApplication extends Application {
                     });
         } catch (RuntimeException ignored) { /* Resuming or expanding the tile still rechecks access. */ }
         GmsFreezeGuard.cleanupLegacyState(this);
+        DiagnosticLogStore.cleanupStaleLogsIfPresentAsync(this);
         UpdateRuntime.initialize(this);
         AnalyticsRuntime.initialize(this);
     }

@@ -363,6 +363,48 @@
                         android:textAppearance="@style/SectionLabel" />
 
                     <LinearLayout
+                        android:id="@+id/aboutExportLogRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        style="@style/VigilListRow">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/aboutExportLogTitle"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="@string/export_log_title"
+                                android:textAppearance="@style/VigilListRowTitle" />
+
+                            <TextView
+                                android:id="@+id/aboutExportLogSummary"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="@string/about_export_log_summary"
+                                android:textAppearance="@style/BodyText" />
+                        </LinearLayout>
+
+                        <ImageView
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:layout_marginStart="12dp"
+                            android:contentDescription="@null"
+                            android:importantForAccessibility="no"
+                            style="@style/VigilListRowChevron" />
+                    </LinearLayout>
+
+                    <com.google.android.material.divider.MaterialDivider
+                        style="@style/VigilInsetDivider"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+
+                    <LinearLayout
                         android:id="@+id/aboutCopyEnvRow"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

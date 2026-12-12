@@ -2,16 +2,20 @@ package com.vigil.app;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.LocaleList;
+import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 import android.text.Layout;
 import android.text.Spanned;
@@ -34,12 +38,18 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.time.ZoneId;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -58,9 +68,14 @@ public class AboutActivityTest {
     @After
     public void tearDown() {
         AboutActivity.canRequestInstallsOverrideForTest = null;
+        DiagnosticLogCollector.dumpRunnerOverrideForTest = null;
+        DiagnosticLogCollector.grantReadyOverrideForTest = null;
+        DiagnosticLogCollector.networkProbeOverrideForTest = null;
+        DiagnosticLogExportController.shareLauncherOverrideForTest = null;
         GmsFreezeGuard.hyperOsOverrideForTest = null;
         GmsFreezeGuard.gmsAvailableOverrideForTest = null;
         GmsFreezeGuard.gmsListedOverrideForTest = null;
+        DiagnosticPreferences.selected(context, Collections.emptySet());
         UpdateRuntime.resetForTest(context);
         if (aboutActivity != null) {
             AboutActivity target = aboutActivity;
@@ -1445,6 +1460,385 @@ public class AboutActivityTest {
             Rect visible = new Rect();
             assertTrue("Dialog button should be visible on screen", button.getGlobalVisibleRect(visible));
             assertEquals("Dialog button must not be clipped vertically", button.getHeight(), visible.height());
+        }
+    }
+
+    @Test
+    public void exportLogFromAboutGeneratesRedactedReportCopiesAndSharesTxtViaFileProvider() throws Exception {
+        DiagnosticLogCollector.grantReadyOverrideForTest = false;
+        DiagnosticLogCollector.networkProbeOverrideForTest = () -> NetworkProbe.State.REACHABLE;
+        AtomicReference<Intent> capturedChooser = new AtomicReference<>();
+        AtomicBoolean failShare = new AtomicBoolean(false);
+        DiagnosticLogExportController.shareLauncherOverrideForTest = (act, chooserIntent) -> {
+            if (failShare.get()) {
+                throw new ActivityNotFoundException("No share target");
+            }
+            capturedChooser.set(chooserIntent);
+        };
+
+        AboutActivity activity = launchAbout();
+        instrumentation.runOnMainSync(() -> {
+            View row = activity.ui(R.id.aboutExportLogRow);
+            assertNotNull(row);
+            row.performClick();
+            // Duplicate tap while active must be ignored.
+            row.performClick();
+        });
+
+        awaitDialogLaidOut(() -> activity.logExport.activeResultDialog, DialogInterface.BUTTON_NEGATIVE);
+
+        AtomicReference<String> previewRef = new AtomicReference<>();
+        instrumentation.runOnMainSync(() -> {
+            androidx.appcompat.app.AlertDialog dialog = activity.logExport.activeResultDialog;
+            assertNotNull(dialog);
+            assertDialogButtonsUnclipped(dialog, DialogInterface.BUTTON_NEGATIVE);
+            Button pos = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+            Button neu = dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+            assertTrue("AlertDialog button bar should only show Close", pos == null || !pos.isShown());
+            assertTrue("AlertDialog button bar should only show Close", neu == null || !neu.isShown());
+
+            Button shareBtn = dialog.findViewById(R.id.exportLogShareBtn);
+            Button copyBtn = dialog.findViewById(R.id.exportLogCopyBtn);
+            TextView feedback = dialog.findViewById(R.id.exportLogFeedbackText);
+            TextView preview = dialog.findViewById(R.id.exportLogPreviewText);
+            assertNotNull(shareBtn);
+            assertNotNull(copyBtn);
+            assertNotNull(feedback);
+            assertNotNull(preview);
+            assertEquals(View.GONE, feedback.getVisibility());
+
+            String text = preview.getText().toString();
+            previewRef.set(text);
+            assertTrue(text.contains("=== VIGIL DIAGNOSTIC LOG (v1) ==="));
+            assertTrue(text.contains("[SUMMARY / QUICK FLAGS]"));
+            assertTrue(text.contains("overview: "));
+            assertTrue(text.contains("user_notes: "));
+            assertTrue(text.contains("[WATCHED APPS]"));
+
+            // Trigger share via FileProvider (keeps dialog open).
+            shareBtn.performClick();
+            assertTrue("Dialog should stay open after launching share sheet", dialog.isShowing());
+        });
+
+        Intent chooser = capturedChooser.get();
+        assertNotNull("Expected chooser intent to be launched", chooser);
+        assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
+        assertTrue("Chooser must carry FLAG_GRANT_READ_URI_PERMISSION",
+                (chooser.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+        assertNotNull("Chooser must carry ClipData for Android 14+ URI grant propagation", chooser.getClipData());
+        Intent send = IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent.class);
+        assertNotNull(send);
+        assertEquals(Intent.ACTION_SEND, send.getAction());
+        assertEquals("text/plain", send.getType());
+        assertTrue((send.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+        assertNotNull("Send intent must carry ClipData", send.getClipData());
+        Uri uri = IntentCompat.getParcelableExtra(send, Intent.EXTRA_STREAM, Uri.class);
+        assertNotNull(uri);
+        assertEquals(context.getPackageName() + ".fileprovider", uri.getAuthority());
+        assertTrue(uri.toString().contains("/logs/vigil-diagnostic-log-"));
+
+        // Verify FileProvider stream content matches preview text.
+        try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+            assertNotNull(is);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            assertEquals(previewRef.get(), new String(baos.toByteArray(), StandardCharsets.UTF_8));
+        }
+
+        // Verify missing share target shows inline error feedback while keeping dialog open,
+        // and copy shows inline confirmation while keeping dialog open until explicitly closed.
+        failShare.set(true);
+        instrumentation.runOnMainSync(() -> {
+            androidx.appcompat.app.AlertDialog dialog = activity.logExport.activeResultDialog;
+            assertNotNull(dialog);
+            Button shareBtn = dialog.findViewById(R.id.exportLogShareBtn);
+            Button copyBtn = dialog.findViewById(R.id.exportLogCopyBtn);
+            TextView feedback = dialog.findViewById(R.id.exportLogFeedbackText);
+            assertNotNull(shareBtn);
+            assertNotNull(copyBtn);
+            assertNotNull(feedback);
+
+            shareBtn.performClick();
+            assertTrue("Dialog should stay open on share fallback", dialog.isShowing());
+            assertEquals(View.VISIBLE, feedback.getVisibility());
+            assertEquals(context.getString(R.string.export_log_share_unavailable), feedback.getText().toString());
+
+            copyBtn.performClick();
+            assertTrue("Dialog should stay open after copy so user can inspect feedback or share", dialog.isShowing());
+            assertEquals(View.VISIBLE, feedback.getVisibility());
+            assertEquals(context.getString(R.string.export_log_copied), feedback.getText().toString());
+
+            ClipboardManager cm = context.getSystemService(ClipboardManager.class);
+            assertNotNull(cm);
+            ClipData clip = cm.getPrimaryClip();
+            assertNotNull(clip);
+            assertTrue(clip.getItemCount() > 0);
+            assertEquals(previewRef.get(), clip.getItemAt(0).getText().toString());
+
+            dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+        });
+        instrumentation.waitForIdleSync();
+        instrumentation.runOnMainSync(() ->
+                assertNull("Dialog should clear after Close click", activity.logExport.activeResultDialog));
+    }
+
+    @Test
+    public void exportLogFromSettingsWorksWithoutGrantsCancelsOnStopAndFitsCompact320dp() throws Exception {
+        DiagnosticLogCollector.grantReadyOverrideForTest = false;
+        DiagnosticLogCollector.networkProbeOverrideForTest = () -> NetworkProbe.State.REACHABLE;
+        MainActivity main = (MainActivity) instrumentation.startActivitySync(
+                new Intent(context, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        instrumentation.waitForIdleSync();
+        try {
+            instrumentation.runOnMainSync(() -> {
+                BottomNavigationView nav = main.ui(R.id.bottomNav);
+                nav.setSelectedItemId(R.id.nav_settings);
+                View exportBtn = main.ui(R.id.settingsExportLogBtn);
+                assertNotNull(exportBtn);
+                exportBtn.performClick();
+            });
+
+            awaitDialogLaidOut(() -> main.logExport.activeResultDialog, DialogInterface.BUTTON_NEGATIVE);
+
+            instrumentation.runOnMainSync(() -> {
+                androidx.appcompat.app.AlertDialog dialog = main.logExport.activeResultDialog;
+                assertNotNull(dialog);
+                TextView tip = dialog.findViewById(R.id.exportLogWatchTipText);
+                assertNotNull(tip);
+                String tipText = tip.getText().toString();
+                assertEquals("Ungranted + 0 watched must show combined diagnostic access & watched tip",
+                        context.getString(R.string.export_log_ungranted_empty_tip), tipText);
+                TextView preview = dialog.findViewById(R.id.exportLogPreviewText);
+                assertNotNull(preview);
+                String text = preview.getText().toString();
+                assertTrue(text.contains("DIAGNOSTIC_ACCESS_NOT_GRANTED"));
+                assertTrue(text.contains("gcm_dump_status: not_granted"));
+                assertDialogButtonsUnclipped(dialog, DialogInterface.BUTTON_NEGATIVE);
+                dialog.dismiss();
+            });
+
+            // Verify in-flight dump cancels cleanly on stop without leaving dialogs behind.
+            CountDownLatch dumpStarted = new CountDownLatch(1);
+            CountDownLatch cancelledObserved = new CountDownLatch(1);
+            DiagnosticLogCollector.grantReadyOverrideForTest = true;
+            DiagnosticLogCollector.dumpRunnerOverrideForTest = new DiagnosticLogCollector.DumpRunner() {
+                private <T> DiagnosticLogFormatter.SourceResult<T> blockUntilCancel(
+                        BoundedDumpProcess.CancelSignal cancel) {
+                    dumpStarted.countDown();
+                    long deadline = android.os.SystemClock.elapsedRealtime() + 4000L;
+                    while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                        if (cancel.isCancelled() || Thread.currentThread().isInterrupted()) {
+                            cancelledObserved.countDown();
+                            return DiagnosticLogFormatter.SourceResult.of(
+                                    DiagnosticLogFormatter.SourceStatus.CANCELLED, null, 0L);
+                        }
+                        android.os.SystemClock.sleep(20L);
+                    }
+                    return DiagnosticLogFormatter.SourceResult.of(
+                            DiagnosticLogFormatter.SourceStatus.TIMEOUT, null, 4000L);
+                }
+
+                @Override public DiagnosticLogFormatter.SourceResult<GcmDiagnosticDumpParser.Report> dumpGcm(
+                        int userId, Set<String> watched, long now, ZoneId zone, BoundedDumpProcess.CancelSignal c) {
+                    return blockUntilCancel(c);
+                }
+                @Override public DiagnosticLogFormatter.SourceResult<ConnectivityDumpParser.Report> dumpConnectivity(
+                        BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+                @Override public DiagnosticLogFormatter.SourceResult<ContentSyncDumpParser.Report> dumpContent(
+                        int userId, Set<String> watched, BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+                @Override public DiagnosticLogFormatter.SourceResult<NotificationDumpParser.Report> dumpNotification(
+                        int userId, Set<String> watched, BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+                @Override public DiagnosticLogFormatter.SourceResult<NetPolicyDumpParser.Report> dumpNetPolicy(
+                        Set<Integer> targetUids, BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+                @Override public DiagnosticLogFormatter.SourceResult<GreezerParser.MultiUidReport> dumpGreezer(
+                        Set<Integer> targetUids, long now, ZoneId zone, boolean isHyperOs, BoundedDumpProcess.CancelSignal c) {
+                    return blockUntilCancel(c);
+                }
+                @Override public DiagnosticLogFormatter.SourceResult<DeviceIdleParser.DeepDozeInfo> dumpDeviceIdle(
+                        BoundedDumpProcess.CancelSignal c) { return blockUntilCancel(c); }
+            };
+
+            instrumentation.runOnMainSync(() -> main.ui(R.id.settingsExportLogBtn).performClick());
+            assertTrue("Expected blocking dump runner to start", dumpStarted.await(3, TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> main.logExport.onStop());
+            assertTrue("Expected cancel signal to propagate onStop", cancelledObserved.await(3, TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> {
+                assertFalse("Controller must not remain busy after stop", main.logExport.hasActiveDialogOrWork());
+                assertTrue("Export button must be re-enabled after cancel",
+                        main.ui(R.id.settingsExportLogBtn).isEnabled());
+            });
+
+            // Verify 320dp + 1.3x compact layout for export dialog in English, zh-CN, zh-TW.
+            for (Locale locale : new Locale[]{Locale.US, Locale.SIMPLIFIED_CHINESE, Locale.TRADITIONAL_CHINESE}) {
+                Configuration config = new Configuration(context.getResources().getConfiguration());
+                config.setLocale(locale);
+                config.fontScale = 1.3f;
+                config.screenWidthDp = 320;
+                Context compactCtx = context.createConfigurationContext(config);
+                compactCtx.setTheme(R.style.AppTheme);
+                int widthSpec = View.MeasureSpec.makeMeasureSpec(
+                        Math.round(320 * compactCtx.getResources().getDisplayMetrics().density),
+                        View.MeasureSpec.EXACTLY);
+                int heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+
+                View dialogView = LayoutInflater.from(compactCtx).inflate(R.layout.dialog_export_log, null);
+                TextView notice = dialogView.findViewById(R.id.exportLogNoticeText);
+                TextView tip = dialogView.findViewById(R.id.exportLogWatchTipText);
+                Button shareBtn = dialogView.findViewById(R.id.exportLogShareBtn);
+                Button copyBtn = dialogView.findViewById(R.id.exportLogCopyBtn);
+                TextView feedback = dialogView.findViewById(R.id.exportLogFeedbackText);
+                notice.setText(compactCtx.getString(R.string.export_log_redaction_notice));
+                tip.setText(compactCtx.getString(R.string.export_log_ungranted_empty_tip));
+                feedback.setText(compactCtx.getString(R.string.export_log_share_unavailable));
+                feedback.setVisibility(View.VISIBLE);
+                dialogView.measure(widthSpec, heightSpec);
+                dialogView.layout(0, 0, dialogView.getMeasuredWidth(), dialogView.getMeasuredHeight());
+                assertNoEllipsis(notice);
+                assertNoEllipsis(tip);
+                assertNoEllipsis(shareBtn);
+                assertNoEllipsis(copyBtn);
+                assertNoEllipsis(feedback);
+            }
+        } finally {
+            instrumentation.runOnMainSync(() -> {
+                if (!main.isFinishing() && !main.isDestroyed()) {
+                    main.finish();
+                }
+            });
+            instrumentation.waitForIdleSync();
+        }
+    }
+
+    @Test
+    public void exportLogWithRealDeviceDumpGrantProducesCleanStructuredSectionsWithoutRawLeaks() throws Exception {
+        String pkg = context.getPackageName();
+        int uid = android.os.Process.myUid();
+        int userId = uid / 100000;
+        boolean hadDump = context.checkSelfPermission("android.permission.DUMP")
+                == PackageManager.PERMISSION_GRANTED;
+        boolean hadUsagePerm = context.checkSelfPermission("android.permission.PACKAGE_USAGE_STATS")
+                == PackageManager.PERMISSION_GRANTED;
+        String origUsageOpMode = queryPackageAppOpMode(userId, pkg, "GET_USAGE_STATS");
+        boolean grantedDump = false;
+        boolean grantedUsagePerm = false;
+        boolean changedUsageOp = false;
+        try {
+            if (!hadDump) {
+                assertShellOk(runShellCommand("pm grant --user " + userId + " " + pkg + " android.permission.DUMP"));
+                grantedDump = true;
+            }
+            if (!hadUsagePerm) {
+                assertShellOk(runShellCommand("pm grant --user " + userId + " " + pkg + " android.permission.PACKAGE_USAGE_STATS"));
+                grantedUsagePerm = true;
+            }
+            if (!"allow".equals(origUsageOpMode)) {
+                assertShellOk(runShellCommand("appops set --user " + userId + " " + pkg + " GET_USAGE_STATS allow"));
+                changedUsageOp = true;
+                assertEquals("allow", queryPackageAppOpMode(userId, pkg, "GET_USAGE_STATS"));
+            }
+
+            DiagnosticLogCollector.grantReadyOverrideForTest = null;
+            DiagnosticLogCollector.dumpRunnerOverrideForTest = null;
+            DiagnosticLogCollector.networkProbeOverrideForTest = () -> NetworkProbe.State.REACHABLE;
+            DiagnosticLogCollector.CollectionOutput output = DiagnosticLogCollector.collect(
+                    context, new BoundedDumpProcess.CancelSignal());
+            assertFalse("Collection should not be cancelled", output.cancelled());
+            assertNotNull(output.report());
+            String text = output.formattedText();
+            assertNotNull(text);
+            assertTrue(text.contains("=== VIGIL DIAGNOSTIC LOG (v1) ==="));
+            assertTrue(text.contains("[SUMMARY / QUICK FLAGS]"));
+            assertTrue(text.contains("overview: "));
+            assertTrue(text.contains("[DEVICE & VIGIL]"));
+            assertTrue(text.contains("diagnostic_access: READY"));
+            assertTrue(text.contains("[WATCHED APPS]"));
+            assertTrue(text.contains("[FCM CONNECTION & 24H TELEMETRY]"));
+            assertTrue(text.contains("[NETWORK & VPN ROUTING]"));
+            assertTrue(text.contains("[ACCOUNT SYNC]"));
+            assertTrue(text.contains("[HYPEROS FREEZE & DOZE]"));
+            assertTrue(text.contains("[NOTIFICATION & DND]"));
+            assertFalse("Must not report not_granted when real grants are active",
+                    text.contains("DIAGNOSTIC_ACCESS_NOT_GRANTED"));
+
+            // Verify real app-UID dumpsys sources actually succeeded instead of silently failing.
+            assertTrue("Expected connectivity dump ok:\n" + text, text.contains("connectivity_dump_status: ok"));
+            assertTrue("Expected content dump ok:\n" + text, text.contains("content_dump_status: ok"));
+            assertTrue("Expected notification dump ok:\n" + text, text.contains("notification_dump_status: ok"));
+            assertTrue("Expected netpolicy dump ok:\n" + text, text.contains("netpolicy_dump_status: ok"));
+            assertTrue("Expected deviceidle dump ok:\n" + text, text.contains("deviceidle_dump_status: ok"));
+            boolean gmsInstalled;
+            try {
+                context.getPackageManager().getPackageInfo("com.google.android.gms", 0);
+                gmsInstalled = true;
+            } catch (PackageManager.NameNotFoundException ignored) {
+                gmsInstalled = false;
+            }
+            if (gmsInstalled) {
+                assertTrue("Expected gcm dump ok when GMS is installed:\n" + text,
+                        text.contains("gcm_dump_status: ok"));
+                assertTrue("Expected fcm_verdict when GMS is installed:\n" + text,
+                        text.contains("fcm_verdict: "));
+            } else {
+                assertTrue("Expected service_not_found when GMS is absent:\n" + text,
+                        text.contains("gcm_dump_status: service_not_found"));
+            }
+
+            // Strict zero-leak assertions against real emulator dumpsys outputs.
+            assertFalse("DeviceID must never leak", text.contains("DeviceID:"));
+            assertFalse("Emulator SSID must never leak", text.contains("AndroidWifi"));
+            assertFalse("Raw emulator MAC must never leak", text.contains("02:15:b2:00:00"));
+            assertFalse("Raw notification content must never leak", text.contains("NotificationRecord("));
+            assertFalse("Raw notification channel records must never leak", text.contains("NotificationChannel{"));
+        } finally {
+            if (grantedDump) {
+                assertShellOk(runShellCommand("pm revoke --user " + userId + " " + pkg + " android.permission.DUMP"));
+                assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission("android.permission.DUMP"));
+            }
+            if (grantedUsagePerm) {
+                assertShellOk(runShellCommand("pm revoke --user " + userId + " " + pkg + " android.permission.PACKAGE_USAGE_STATS"));
+                assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission("android.permission.PACKAGE_USAGE_STATS"));
+            }
+            if (changedUsageOp) {
+                assertShellOk(runShellCommand("appops set --user " + userId + " " + pkg + " GET_USAGE_STATS " + origUsageOpMode));
+                assertEquals(origUsageOpMode, queryPackageAppOpMode(userId, pkg, "GET_USAGE_STATS"));
+            }
+        }
+    }
+
+    private String queryPackageAppOpMode(int userId, String pkg, String op) throws Exception {
+        String out = runShellCommand("appops get --user " + userId + " " + pkg + " " + op);
+        assertShellOk(out);
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\b" + op + ":\\s*(allow|ignore|deny|default|foreground)\\b")
+                .matcher(out);
+        if (m.find()) {
+            return m.group(1);
+        }
+        return "default";
+    }
+
+    private static void assertShellOk(String output) {
+        if (output == null) return;
+        String lower = output.toLowerCase(Locale.ROOT);
+        assertFalse("Unexpected shell error output: " + output,
+                lower.contains("exception") || lower.contains("error:") || lower.contains("securityexception"));
+    }
+
+    private String runShellCommand(String command) throws Exception {
+        try (ParcelFileDescriptor pfd = instrumentation.getUiAutomation().executeShellCommand(command);
+             InputStream is = new FileInputStream(pfd.getFileDescriptor())) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 }

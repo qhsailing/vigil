@@ -583,4 +583,37 @@ public class GreezerParserTest {
         assertTrue(headerTrunc.currentlyFrozenUids().isEmpty());
         assertEquals(1, headerTrunc.freezeCount());
     }
+
+    @Test
+    public void parseMultiUidTracksMultipleTargetUidsInSinglePass() throws IOException {
+        long now = Instant.parse("2026-12-10T04:00:00Z").toEpochMilli();
+        String dump = "Settings:\n"
+                + "  enable=true\n"
+                + "Frozen processes:[5100]\n"
+                + "Greezer History :\n"
+                + "  2026-12-10T02:00:00.000000 - FZ uid = 10228 pid = [ 4000 ] resCtrl:NET_SOCKET\n"
+                + "  2026-12-10T02:05:00.000000 - THAW uid = 10228 pid = [ 4000 ] reason : binder\n"
+                + "  2026-12-10T03:00:00.000000 - FZ uid = 10294 pid = [ 5100 ] reason : tobg\n"
+                + "  2026-12-10T03:10:00.000000 - THAW uid = 10294 pid = [ 5100 ] reason : broadcast\n"
+                + "  2026-12-10T03:20:00.000000 - FZ uid = 10294 pid = [ 5100 ] resCtrl:NET_CHAIN\n";
+
+        GreezerParser.MultiUidReport multi = GreezerParser.parseMultiUid(
+                new StringReader(dump),
+                new HashSet<>(Arrays.asList(10228, 10294, 10183)),
+                now,
+                UTC);
+        assertNotNull(multi);
+        assertEquals(1, multi.statsForUid(10228).freezeCount());
+        assertEquals(Long.valueOf(300_000L), multi.statsForUid(10228).maxFreezeDurationMs());
+        assertTrue(multi.statsForUid(10228).netFreezeObserved());
+        assertFalse(multi.isUidCurrentlyFrozen(10228));
+
+        assertEquals(2, multi.statsForUid(10294).freezeCount());
+        assertEquals(Long.valueOf(600_000L), multi.statsForUid(10294).maxFreezeDurationMs());
+        assertTrue(multi.statsForUid(10294).netFreezeObserved());
+        assertTrue(multi.isUidCurrentlyFrozen(10294));
+
+        assertEquals(0, multi.statsForUid(10183).freezeCount());
+        assertFalse(multi.isUidCurrentlyFrozen(10183));
+    }
 }
