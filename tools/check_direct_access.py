@@ -30,6 +30,35 @@ def adb(*args, timeout=30):
     return run_adb(*args, timeout=timeout)
 
 
+def run_raw_device_shell(device_command, timeout=30):
+    """Execute a pre-validated remote device shell command verbatim (same argv as `adb shell "<cmd>"`)."""
+    return subprocess.check_output(
+        ['adb', 'shell', device_command],
+        text=True,
+        stderr=subprocess.STDOUT,
+        timeout=timeout,
+    ).strip()
+
+
+def extract_single_line_adb_grant_device_command(raw_text, user_id=0):
+    """Validate the displayed in-app ADB grant command and return its inner remote shell command."""
+    if not isinstance(raw_text, str):
+        raise AssertionError('ADB grant command text must be a string')
+    text = raw_text.strip()
+    if '\n' in text or '\r' in text:
+        raise AssertionError(f'ADB grant command must be single-line: {text!r}')
+    expected_inner = (
+        f'pm grant --user {user_id} {PACKAGE} {DUMP}'
+        f' && pm grant --user {user_id} {PACKAGE} {USAGE}'
+        f' && (cmd appops set --user {user_id} {PACKAGE} ACCESS_RESTRICTED_SETTINGS allow || true)'
+        f' && cmd appops set --user {user_id} {PACKAGE} GET_USAGE_STATS allow'
+    )
+    expected_full = f'adb shell "{expected_inner}"'
+    if text != expected_full:
+        raise AssertionError(f'Unexpected ADB grant command:\n  got:  {text!r}\n  want: {expected_full!r}')
+    return expected_inner
+
+
 def log(message):
     lines.append(message)
     print(message, flush=True)
@@ -46,7 +75,7 @@ def nodes(retries=3):
 
 
 def wait_for(probe, description, timeout=60):
-    wait_until(
+    return wait_until(
         probe,
         description,
         timeout=timeout,
@@ -168,6 +197,69 @@ def dashboard(state, direct=True, relaunch_state=None):
     return False
 
 
+def verify_in_app_single_line_adb_grant():
+    """Open the in-app ADB grant dialog via the ungranted hero hint, validate and execute its command."""
+    main()
+    current = ensure_connection_tab()
+    hint = next(
+        (n for n in current
+         if n.get('resource-id') == PACKAGE + ':id/connectionSource'
+         and n.get('text', '') == CONNECTION_ACCESS_HINT),
+        None,
+    )
+    if hint is not None:
+        tap(hint)
+    else:
+        settings_tab = next((n for n in current if n.get('resource-id') == PACKAGE + ':id/nav_settings'), None)
+        assert settings_tab is not None, 'Unable to reach Settings tab from ungranted Connection tab'
+        tap(settings_tab)
+
+    found_btn = [None]
+
+    def find_adb_grant_btn():
+        ui = nodes()
+        if dismiss_system_anr(adb, ui):
+            return False
+        btn = next((n for n in ui if n.get('resource-id') == PACKAGE + ':id/adbGrantBtn'), None)
+        if btn is not None:
+            found_btn[0] = btn
+            return True
+        settings_tab = next((n for n in ui if n.get('resource-id') == PACKAGE + ':id/nav_settings'), None)
+        if settings_tab is not None and settings_tab.get('selected') != 'true':
+            tap(settings_tab)
+        else:
+            swipe_small()
+        return False
+
+    wait_for(find_adb_grant_btn, 'Locate in-app ADB grant button', timeout=30)
+    tap(found_btn[0])
+
+    def read_dialog_command():
+        ui = nodes()
+        if dismiss_system_anr(adb, ui):
+            return ''
+        return _node_text(ui, 'adbGrantCommands')
+
+    displayed_command = wait_for(read_dialog_command, 'Read in-app single-line ADB command', timeout=20)
+    device_cmd = extract_single_line_adb_grant_device_command(displayed_command, user_id=0)
+    adb('shell', 'input', 'keyevent', '4')
+    run_raw_device_shell(device_cmd)
+
+    pkg_dump = adb('shell', 'dumpsys', 'package', PACKAGE)
+    assert f'{DUMP}: granted=true' in pkg_dump, 'Single-line ADB grant did not grant DUMP'
+    assert f'{USAGE}: granted=true' in pkg_dump, 'Single-line ADB grant did not grant PACKAGE_USAGE_STATS'
+    appops_out = adb('shell', 'cmd', 'appops', 'get', '--user', '0', PACKAGE, 'GET_USAGE_STATS')
+    assert 'allow' in appops_out.lower(), f'Single-line ADB grant did not allow GET_USAGE_STATS: {appops_out!r}'
+
+    main()
+    relaunch_state = {'last': time.monotonic()}
+    wait_for(
+        lambda: dashboard('Connected', True, relaunch_state),
+        'In-app single-line ADB grant yields Connected',
+        timeout=60,
+    )
+
+
 def unknown(label):
     main()
     relaunch_state = {'last': time.monotonic()}
@@ -257,6 +349,11 @@ def run():
         tail = ','.join(item for item in tail.split(',') if item != spec)
         adb('shell', 'settings', 'put', 'secure', 'sysui_qs_tiles', spec + ',' + tail)
         unknown('No grants cannot claim Connected')
+        verify_in_app_single_line_adb_grant()
+        adb('shell', 'pm', 'revoke', '--user', '0', PACKAGE, DUMP)
+        adb('shell', 'pm', 'revoke', '--user', '0', PACKAGE, USAGE)
+        adb('shell', 'cmd', 'appops', 'set', '--user', '0', PACKAGE, 'GET_USAGE_STATS', 'default')
+        unknown('Revoked after in-app single-line ADB grant')
         adb('shell', 'pm', 'grant', '--user', '0', PACKAGE, DUMP)
         unknown('DUMP alone cannot claim Connected')
         adb('shell', 'pm', 'grant', '--user', '0', PACKAGE, USAGE)

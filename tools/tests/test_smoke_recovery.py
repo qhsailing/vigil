@@ -407,6 +407,86 @@ class SmokeRecoveryTests(unittest.TestCase):
         self.assertFalse(_smoke_common.dismiss_system_anr(fake_adb, vigil_anr))
         self.assertEqual(taps, [])
 
+    def test_extract_single_line_adb_grant_device_command_validates_exact_contract(self):
+        expected_inner = (
+            'pm grant --user 0 com.vigil.app android.permission.DUMP'
+            ' && pm grant --user 0 com.vigil.app android.permission.PACKAGE_USAGE_STATS'
+            ' && (cmd appops set --user 0 com.vigil.app ACCESS_RESTRICTED_SETTINGS allow || true)'
+            ' && cmd appops set --user 0 com.vigil.app GET_USAGE_STATS allow'
+        )
+        valid_cmd = f'adb shell "{expected_inner}"'
+        self.assertEqual(
+            check_direct_access.extract_single_line_adb_grant_device_command(valid_cmd, user_id=0),
+            expected_inner,
+        )
+        for bad in (
+            valid_cmd + '\necho injected',
+            valid_cmd.replace('--user 0', '--user 10'),
+            valid_cmd.replace('com.vigil.app', 'com.other.app'),
+            'adb shell "pm grant --user 0 com.vigil.app android.permission.DUMP"',
+            '',
+        ):
+            with self.assertRaises(AssertionError):
+                check_direct_access.extract_single_line_adb_grant_device_command(bad, user_id=0)
+
+    def test_verify_in_app_single_line_adb_grant_navigates_validates_and_executes(self):
+        expected_inner = (
+            'pm grant --user 0 com.vigil.app android.permission.DUMP'
+            ' && pm grant --user 0 com.vigil.app android.permission.PACKAGE_USAGE_STATS'
+            ' && (cmd appops set --user 0 com.vigil.app ACCESS_RESTRICTED_SETTINGS allow || true)'
+            ' && cmd appops set --user 0 com.vigil.app GET_USAGE_STATS allow'
+        )
+        valid_cmd = f'adb shell "{expected_inner}"'
+        raw_shell_calls = []
+
+        def fake_adb(*args, **kwargs):
+            if args == ('shell', 'dumpsys', 'package', 'com.vigil.app'):
+                return (
+                    'android.permission.DUMP: granted=true\n'
+                    'android.permission.PACKAGE_USAGE_STATS: granted=true\n'
+                )
+            if args == ('shell', 'cmd', 'appops', 'get', '--user', '0', 'com.vigil.app', 'GET_USAGE_STATS'):
+                return 'Uid mode: allow'
+            return ''
+
+        ungranted_conn = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: unknown'},
+            {
+                'package': 'com.vigil.app',
+                'resource-id': 'com.vigil.app:id/connectionSource',
+                'text': _smoke_common.CONNECTION_ACCESS_HINT,
+                'bounds': '[40,200][1000,320]',
+            },
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/diagBtn', 'text': 'Open FCM diagnostics'},
+        )
+        settings_ui = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/adbGrantBtn', 'text': 'Grant via ADB on a computer', 'bounds': '[40,600][1000,720]'},
+        )
+        dialog_ui = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/adbGrantCommands', 'text': valid_cmd},
+        )
+        connected_conn = make_nodes(
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/statusHeadline', 'text': 'FCM connection: Connected'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/connectionSource', 'text': 'Last checked: 12/8/26, 1:19 AM'},
+            {'package': 'com.vigil.app', 'resource-id': 'com.vigil.app:id/diagBtn', 'text': 'Open FCM diagnostics'},
+        )
+        node_seq = [
+            ungranted_conn,  # main() -> ensure_connection_tab()
+            ungranted_conn,  # verify -> ensure_connection_tab()
+            settings_ui,     # find_adb_grant_btn
+            dialog_ui,       # read_dialog_command
+            connected_conn,  # main() -> ensure_connection_tab()
+            connected_conn,  # dashboard('Connected', True)
+        ]
+
+        with mock.patch.object(check_direct_access, 'adb', side_effect=fake_adb), \
+             mock.patch.object(check_direct_access, 'run_raw_device_shell', side_effect=lambda cmd: raw_shell_calls.append(cmd) or ''), \
+             mock.patch.object(check_direct_access, 'nodes', side_effect=node_seq), \
+             mock.patch.object(_smoke_common.time, 'sleep'):
+            check_direct_access.verify_in_app_single_line_adb_grant()
+
+        self.assertEqual(raw_shell_calls, [expected_inner])
+
 
 class GradleRetryTests(unittest.TestCase):
     def test_retries_only_transient_dependency_errors(self):

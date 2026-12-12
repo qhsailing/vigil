@@ -1185,10 +1185,15 @@ public class PushDashboardTest {
      assertSame(backgroundContainer, detailDozeHint.getParent());
      int autostartIndex = backgroundContainer.indexOfChild(detailAutostart);
      assertEquals(autostartIndex + 1, backgroundContainer.indexOfChild(detailStopped));
-     assertEquals(autostartIndex + 2, backgroundContainer.indexOfChild(detailLocked));
-     assertEquals(autostartIndex + 3, backgroundContainer.indexOfChild(detailList));
-     assertEquals(autostartIndex + 4, backgroundContainer.indexOfChild(detailDoze));
-     assertEquals(autostartIndex + 5, backgroundContainer.indexOfChild(detailDozeHint));
+     View detailStoppedOpenAppBtn = detailRoot.findViewById(R.id.detailStoppedOpenAppBtn);
+     assertNotNull(detailStoppedOpenAppBtn);
+     assertSame(backgroundContainer, detailStoppedOpenAppBtn.getParent());
+     assertEquals(autostartIndex + 2, backgroundContainer.indexOfChild(detailStoppedOpenAppBtn));
+     assertEquals(View.GONE, detailStoppedOpenAppBtn.getVisibility());
+     assertEquals(autostartIndex + 3, backgroundContainer.indexOfChild(detailLocked));
+     assertEquals(autostartIndex + 4, backgroundContainer.indexOfChild(detailList));
+     assertEquals(autostartIndex + 5, backgroundContainer.indexOfChild(detailDoze));
+     assertEquals(autostartIndex + 6, backgroundContainer.indexOfChild(detailDozeHint));
      assertEquals(backgroundContainer.getChildCount() - 1, backgroundContainer.indexOfChild(detailDozeHint));
 
      int titleColor = com.google.android.material.color.MaterialColors.getColor(
@@ -1490,6 +1495,7 @@ public class PushDashboardTest {
    activity.selectTab(R.id.nav_apps);
    activity.ui(R.id.showAllBtn).performClick();
   });
+  awaitApps(activity);
   in.waitForIdleSync();
   in.runOnMainSync(() -> {
    int target = Math.max(0, activity.appAdapter.getItemCount() - 1);
@@ -2507,6 +2513,10 @@ public class PushDashboardTest {
   in.runOnMainSync(() -> {
    DiagnosticPreferences.selected(c, Collections.singleton(realPkg));
    activity.renderApps();
+  });
+  awaitApps(activity);
+  in.waitForIdleSync();
+  in.runOnMainSync(() -> {
    assertEquals(1, activity.appAdapter.getItemCount());
    activity.showApp(activity.appAdapter.row(0));
    assertNotNull(activity.activeAppSheet);
@@ -4593,5 +4603,623 @@ public class PushDashboardTest {
   } finally {
    in.removeMonitor(monitor);
   }
+ }
+
+ @Test public void appsListRowsRenderCalmRuntimeEvidenceBadgesExpireAndClearOnRevocation() throws Exception {
+  Boolean originalHyperOs = GmsFreezeGuard.hyperOsOverrideForTest;
+  PushRuntime.PolicySnapshot originalPolicy = PushRuntime.policySnapshot;
+  java.util.function.BooleanSupplier originalAccessChecker = activity.envAccessChecker;
+  int userId = android.os.Process.myUid() / 100000;
+  String originalUsageModeRaw = readShellCommand(
+          "cmd appops get --user " + userId + " " + c.getPackageName() + " GET_USAGE_STATS")
+          .toLowerCase(java.util.Locale.ROOT);
+  String originalUsageMode = originalUsageModeRaw.contains("allow") ? "allow"
+          : originalUsageModeRaw.contains("ignore") ? "ignore"
+          : originalUsageModeRaw.contains("deny") ? "deny" : "default";
+  final String pkgListedFrozen = "com.example.badge.listed";
+  final String pkgBoth = "com.example.badge.both";
+  final String pkgUnacked = "com.example.badge.unacked";
+  final String pkgClean = "com.example.badge.clean";
+  final int uidListed = 10410;
+  final int uidBoth = 10411;
+  final int uidUnacked = 10412;
+  final int uidClean = 10413;
+  try {
+   readShellCommand("cmd appops set --user " + userId + " " + c.getPackageName() + " GET_USAGE_STATS allow");
+   in.waitForIdleSync();
+
+   EnhancedRuntime.periodicRefreshPausedForTest = true;
+   EnhancedRuntime.accessReadyForTest = true;
+   EnhancedRuntime.queryRunnerForTest = () -> new GmsConnectionState.QueryResult(
+           EnhancedStatus.Result.CONNECTED,
+           GmsConnectionState.Stability.NONE,
+           new HashSet<>(Arrays.asList(pkgBoth, pkgUnacked)));
+   int seq = EnhancedRuntime.request(c, true);
+   waitForExplicitEnhancedCompletion(seq);
+
+   Set<Integer> frozenUids = new HashSet<>(Arrays.asList(uidListed, uidBoth));
+   long now = android.os.SystemClock.elapsedRealtime();
+   long gen = SystemPushDiagnostics.currentGeneration();
+   SystemPushPolicy freezePolicy = SystemPushPolicy.evaluate(
+           Boolean.TRUE,
+           Boolean.TRUE,
+           Boolean.TRUE,
+           new GreezerParser.Report(2, 6_000L, false, frozenUids),
+           null);
+   PushRuntime.PolicySnapshot freshSnap = new PushRuntime.PolicySnapshot(
+           originalPolicy.appPolicy(),
+           freezePolicy,
+           originalPolicy.revision() + 1,
+           now,
+           gen);
+
+   List<AppDiagnostics> customRows = Arrays.asList(
+           // Needs attention (autostart DISABLED, stopped FALSE) + UNLISTED_FROZEN_AND_FCM_UNACKED -> both badges coexist.
+           new AppDiagnostics(
+                   new FcmAppScanner.AppEntry(pkgBoth, "Both Evidence App", true),
+                   uidBoth, AutostartStatusReader.Status.DISABLED, Boolean.FALSE,
+                   Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false),
+           // Healthy watched + LISTED_STILL_FROZEN -> Watched + Still frozen badges, must NOT trigger needsAttention.
+           new AppDiagnostics(
+                   new FcmAppScanner.AppEntry(pkgListedFrozen, "Listed Frozen App", true),
+                   uidListed, AutostartStatusReader.Status.ENABLED, Boolean.TRUE,
+                   Boolean.TRUE, Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, false),
+           // Healthy watched + UNLISTED_FCM_UNACKED_ONLY -> Watched + FCM unacknowledged badge.
+           new AppDiagnostics(
+                   new FcmAppScanner.AppEntry(pkgUnacked, "Unacked Only App", true),
+                   uidUnacked, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+                   Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false),
+           // Healthy watched with no evidence -> evidence badge GONE.
+           new AppDiagnostics(
+                   new FcmAppScanner.AppEntry(pkgClean, "Clean App", true),
+                   uidClean, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+                   Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false)
+   );
+   DiagnosticPreferences.selected(c, new HashSet<>(Arrays.asList(
+           pkgBoth, pkgListedFrozen, pkgUnacked, pkgClean)));
+
+   in.runOnMainSync(() -> {
+    GmsFreezeGuard.hyperOsOverrideForTest = true;
+    activity.envAccessChecker = () -> true;
+    PushRuntime.policySnapshot = freshSnap;
+    activity.selectTab(R.id.nav_apps);
+    try {
+     Field rowsField = MainActivity.class.getDeclaredField("rows");
+     rowsField.setAccessible(true);
+     rowsField.set(activity, customRows);
+     Field loadedField = MainActivity.class.getDeclaredField("appsLoaded");
+     loadedField.setAccessible(true);
+     loadedField.setBoolean(activity, true);
+    } catch (Exception e) { throw new AssertionError(e); }
+    activity.renderApps();
+   });
+   in.waitForIdleSync();
+
+   in.runOnMainSync(() -> {
+    // Only pkgBoth has needsAttention()==true; calm evidence must never inflate watched attention count.
+    assertEquals(
+            c.getString(R.string.watched_summary_join,
+                    c.getString(R.string.watched_count_label, 4),
+                    c.getString(R.string.watched_attention_one)),
+            ((TextView) activity.ui(R.id.appsSummaryBody)).getText().toString());
+   });
+
+   scrollAndMountAppRow(pkgBoth);
+   in.runOnMainSync(() -> {
+    androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+    int expectedCalmBg = com.google.android.material.color.MaterialColors.getColor(
+            recycler, com.google.android.material.R.attr.colorTertiaryContainer);
+    int watchedBg = com.google.android.material.color.MaterialColors.getColor(
+            recycler, com.google.android.material.R.attr.colorSecondaryContainer);
+    int errorBg = com.google.android.material.color.MaterialColors.getColor(
+            recycler, com.google.android.material.R.attr.colorErrorContainer);
+
+    View bothRow = recycler.findViewWithTag("app:" + pkgBoth);
+    assertNotNull(bothRow);
+    TextView bothPrimary = bothRow.findViewById(R.id.appAttentionBadge);
+    TextView bothEvidence = bothRow.findViewById(R.id.appEvidenceBadge);
+    assertEquals(View.VISIBLE, bothPrimary.getVisibility());
+    assertEquals(c.getString(R.string.badge_needs_attention), bothPrimary.getText().toString());
+    assertEquals(View.VISIBLE, bothEvidence.getVisibility());
+    assertEquals(c.getString(R.string.badge_evidence_frozen_fcm_pending), bothEvidence.getText().toString());
+    assertEquals(expectedCalmBg, bothEvidence.getBackgroundTintList().getDefaultColor());
+    assertNotEquals(errorBg, bothEvidence.getBackgroundTintList().getDefaultColor());
+    assertNotEquals(watchedBg, bothEvidence.getBackgroundTintList().getDefaultColor());
+    assertTrue("Badge row must use ActionRowLayout for narrow-screen wrapping",
+            bothRow.findViewById(R.id.appBadgeRow) instanceof ActionRowLayout);
+    if (bothEvidence.getLayout() != null) {
+     for (int line = 0; line < bothEvidence.getLayout().getLineCount(); line++) {
+      assertEquals(0, bothEvidence.getLayout().getEllipsisCount(line));
+     }
+    }
+   });
+
+   scrollAndMountAppRow(pkgListedFrozen);
+   in.runOnMainSync(() -> {
+    androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+    View listedRow = recycler.findViewWithTag("app:" + pkgListedFrozen);
+    assertNotNull(listedRow);
+    TextView listedPrimary = listedRow.findViewById(R.id.appAttentionBadge);
+    TextView listedEvidence = listedRow.findViewById(R.id.appEvidenceBadge);
+    assertEquals(c.getString(R.string.badge_watched), listedPrimary.getText().toString());
+    assertEquals(View.VISIBLE, listedEvidence.getVisibility());
+    assertEquals(c.getString(R.string.badge_evidence_frozen), listedEvidence.getText().toString());
+   });
+
+   scrollAndMountAppRow(pkgUnacked);
+   in.runOnMainSync(() -> {
+    androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+    View unackedRow = recycler.findViewWithTag("app:" + pkgUnacked);
+    assertNotNull(unackedRow);
+    TextView unackedEvidence = unackedRow.findViewById(R.id.appEvidenceBadge);
+    assertEquals(View.VISIBLE, unackedEvidence.getVisibility());
+    assertEquals(c.getString(R.string.badge_evidence_fcm_pending), unackedEvidence.getText().toString());
+   });
+
+   scrollAndMountAppRow(pkgClean);
+   in.runOnMainSync(() -> {
+    androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+    View cleanRow = recycler.findViewWithTag("app:" + pkgClean);
+    assertNotNull(cleanRow);
+    assertEquals(View.GONE, cleanRow.findViewById(R.id.appEvidenceBadge).getVisibility());
+
+    // Simulate freeze snapshot close to TTL expiry: list badge for pkgListedFrozen expires automatically on Apps tab.
+    long soonMeasured = Math.max(1L, android.os.SystemClock.elapsedRealtime()
+            - SystemPushDiagnostics.GREEZER_CACHE_TTL_MS + 250L);
+    PushRuntime.policySnapshot = new PushRuntime.PolicySnapshot(
+            freshSnap.appPolicy(),
+            freezePolicy,
+            freshSnap.revision() + 1,
+            soonMeasured,
+            gen);
+    activity.renderConnection();
+   });
+   scrollAndMountAppRow(pkgListedFrozen);
+   waitUntilCondition(() -> {
+    androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+    View listedRow = recycler.findViewWithTag("app:" + pkgListedFrozen);
+    return listedRow != null
+            && listedRow.findViewById(R.id.appEvidenceBadge).getVisibility() == View.GONE;
+   }, 3000L);
+   scrollAndMountAppRow(pkgBoth);
+   waitUntilCondition(() -> {
+    androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+    View bothRow = recycler.findViewWithTag("app:" + pkgBoth);
+    return bothRow != null
+            && c.getString(R.string.badge_evidence_fcm_pending)
+                    .equals(((TextView) bothRow.findViewById(R.id.appEvidenceBadge)).getText().toString());
+   }, 3000L);
+
+   // Revoking GET_USAGE_STATS via real AppOps while staying on Apps tab foreground immediately clears
+   // remaining broadcast evidence badges without any manual renderConnection() call.
+   in.runOnMainSync(() -> {
+    assertEquals(R.id.nav_apps, activity.currentTab());
+    EnhancedRuntime.accessReadyForTest = false;
+    activity.envAccessChecker = () -> false;
+   });
+   readShellCommand("cmd appops set --user " + userId + " " + c.getPackageName() + " GET_USAGE_STATS ignore");
+   waitUntilCondition(() -> {
+    androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+    View bothRow = recycler.findViewWithTag("app:" + pkgBoth);
+    return bothRow != null
+            && bothRow.findViewById(R.id.appEvidenceBadge).getVisibility() == View.GONE;
+   }, 3000L);
+   for (String pkg : new String[]{pkgBoth, pkgListedFrozen, pkgUnacked, pkgClean}) {
+    scrollAndMountAppRow(pkg);
+    in.runOnMainSync(() -> {
+     androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+     View rowView = recycler.findViewWithTag("app:" + pkg);
+     assertNotNull(rowView);
+     assertEquals(View.GONE, rowView.findViewById(R.id.appEvidenceBadge).getVisibility());
+    });
+   }
+  } finally {
+   try {
+    readShellCommand("cmd appops set --user " + userId + " " + c.getPackageName() + " GET_USAGE_STATS " + originalUsageMode);
+   } catch (Exception ignored) { }
+   GmsFreezeGuard.hyperOsOverrideForTest = originalHyperOs;
+   PushRuntime.policySnapshot = originalPolicy;
+   in.runOnMainSync(() -> activity.envAccessChecker = originalAccessChecker);
+   EnhancedRuntime.resetForTest();
+  }
+ }
+
+ private void scrollAndMountAppRow(String pkg) {
+  final String tag = "app:" + pkg;
+  final int[] count = {0};
+  in.runOnMainSync(() -> count[0] = activity.appAdapter.getItemCount());
+  for (int pos = 0; pos < count[0]; pos++) {
+   final int target = pos;
+   final boolean[] found = {false};
+   in.runOnMainSync(() -> {
+    androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+    if (recycler.findViewWithTag(tag) != null) {
+     found[0] = true;
+    } else {
+     recycler.scrollToPosition(target);
+    }
+   });
+   if (found[0]) return;
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
+    found[0] = recycler.findViewWithTag(tag) != null;
+   });
+   if (found[0]) return;
+  }
+  throw new AssertionError("App row did not mount: " + tag);
+ }
+
+ @Test public void forceStoppedAppDetailsSheetExposesOpenAppActionAndHidesWhenNonLaunchableOrRunning() {
+  MainActivity.AppLauncher originalLauncher = activity.appLauncher;
+  FcmAppScanner.AppEntry entry = new FcmAppScanner.AppEntry("com.example.stopped.app", "Stopped App", true);
+  try {
+   java.util.concurrent.atomic.AtomicInteger launchCalls = new java.util.concurrent.atomic.AtomicInteger();
+   java.util.concurrent.atomic.AtomicBoolean canLaunchFlag = new java.util.concurrent.atomic.AtomicBoolean(true);
+   java.util.concurrent.atomic.AtomicBoolean launchSucceeds = new java.util.concurrent.atomic.AtomicBoolean(true);
+   in.runOnMainSync(() -> {
+    activity.appLauncher = new MainActivity.AppLauncher() {
+     @Override public boolean canLaunch(Context ctx, String packageName) { return canLaunchFlag.get(); }
+     @Override public boolean launch(Context ctx, String packageName) {
+      launchCalls.incrementAndGet();
+      return launchSucceeds.get();
+     }
+    };
+
+    // 1) Force-stopped + launchable -> button visible, click launches target app.
+    AppDiagnostics stoppedRow = new AppDiagnostics(
+            entry, 10501, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+            Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, Boolean.FALSE, false);
+    activity.showApp(stoppedRow);
+    View root = activity.activeAppSheet.findViewById(R.id.detailContentRoot);
+    TextView openBtn = root.findViewById(R.id.detailStoppedOpenAppBtn);
+    assertEquals(View.VISIBLE, openBtn.getVisibility());
+    assertEquals(c.getString(R.string.detail_evidence_open_app), openBtn.getText().toString());
+    assertEquals(View.GONE, root.findViewById(R.id.detailRuntimeEvidenceCard).getVisibility());
+    openBtn.performClick();
+    assertEquals(1, launchCalls.get());
+
+    // 2) Launch failure displays in-sheet error Snackbar without crashing.
+    launchSucceeds.set(false);
+    openBtn.performClick();
+    assertEquals(2, launchCalls.get());
+   });
+   waitUntilCondition(() -> {
+    if (activity.activeAppSheet == null || activity.activeAppSheet.getWindow() == null) return false;
+    TextView snack = activity.activeAppSheet.getWindow().getDecorView()
+            .findViewById(com.google.android.material.R.id.snackbar_text);
+    return snack != null && c.getString(R.string.detail_evidence_open_app_failed).equals(snack.getText().toString());
+   }, 3000L);
+
+   in.runOnMainSync(() -> {
+    activity.activeAppSheet.dismiss();
+
+    // 3) Force-stopped + non-launchable -> button hidden.
+    canLaunchFlag.set(false);
+    AppDiagnostics stoppedNonLaunchable = new AppDiagnostics(
+            entry, 10501, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+            Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, Boolean.FALSE, false);
+    activity.showApp(stoppedNonLaunchable);
+    assertEquals(View.GONE,
+            activity.activeAppSheet.findViewById(R.id.detailStoppedOpenAppBtn).getVisibility());
+    activity.activeAppSheet.dismiss();
+
+    // 4) Running (stopped == FALSE) or unknown (stopped == null) -> button hidden even when launchable.
+    canLaunchFlag.set(true);
+    for (Boolean stoppedState : new Boolean[]{Boolean.FALSE, null}) {
+     AppDiagnostics row = new AppDiagnostics(
+             entry, 10501, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+             Boolean.TRUE, Boolean.FALSE, stoppedState, Boolean.FALSE, false);
+     activity.showApp(row);
+     assertEquals(View.GONE,
+             activity.activeAppSheet.findViewById(R.id.detailStoppedOpenAppBtn).getVisibility());
+     activity.activeAppSheet.dismiss();
+    }
+   });
+  } finally {
+   in.runOnMainSync(() -> {
+    activity.appLauncher = originalLauncher;
+    if (activity.activeAppSheet != null && activity.activeAppSheet.isShowing()) {
+     activity.activeAppSheet.dismiss();
+    }
+   });
+  }
+ }
+
+ @Test public void returningFromBatterySettingsAlertsWhenHyperOsGmsDropsFromUnrestrictedList() {
+  Boolean originalHyperOs = GmsFreezeGuard.hyperOsOverrideForTest;
+  Boolean originalGmsAvail = GmsFreezeGuard.gmsAvailableOverrideForTest;
+  Boolean originalGmsListed = GmsFreezeGuard.gmsListedOverrideForTest;
+  MainActivity.BatterySettingsLauncher originalBatteryLauncher = activity.batterySettingsLauncher;
+  java.util.function.Supplier<Boolean> originalListedReader = activity.gmsListedReader;
+  java.util.function.Supplier<Boolean> originalAvailableReader = activity.gmsAvailableReader;
+  FcmAppScanner.AppEntry entry = new FcmAppScanner.AppEntry("com.example.battery.app", "Battery App", true);
+  AppDiagnostics sampleRow = new AppDiagnostics(
+          entry, 10502, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+          Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+  try {
+   java.util.concurrent.atomic.AtomicReference<Boolean> listedState = new java.util.concurrent.atomic.AtomicReference<>(Boolean.TRUE);
+   java.util.concurrent.atomic.AtomicBoolean openSucceeds = new java.util.concurrent.atomic.AtomicBoolean(true);
+   in.runOnMainSync(() -> {
+    GmsFreezeGuard.hyperOsOverrideForTest = true;
+    GmsFreezeGuard.gmsAvailableOverrideForTest = true;
+    activity.gmsAvailableReader = () -> Boolean.TRUE;
+    activity.gmsListedReader = listedState::get;
+    activity.batterySettingsLauncher = (ctx, pkg) -> openSucceeds.get();
+    activity.selectTab(R.id.nav_apps);
+
+    // 1) Happy path: GMS was listed -> open battery settings -> pause -> GMS drops -> resume -> Snackbar inside sheet -> Restore.
+    GmsFreezeGuard.gmsListedOverrideForTest = true;
+    activity.showApp(sampleRow);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    listedState.set(Boolean.FALSE);
+    GmsFreezeGuard.gmsListedOverrideForTest = false;
+    in.callActivityOnResume(activity);
+
+    assertNotNull("Expected post-battery GMS reset Snackbar", activity.activePostBatteryGmsSnackbar);
+    assertTrue(activity.activePostBatteryGmsSnackbar.isShownOrQueued());
+    assertEquals(8_000, activity.activePostBatteryGmsSnackbar.getDuration());
+    TextView snackText = activity.activePostBatteryGmsSnackbar.getView()
+            .findViewById(com.google.android.material.R.id.snackbar_text);
+    TextView snackAction = activity.activePostBatteryGmsSnackbar.getView()
+            .findViewById(com.google.android.material.R.id.snackbar_action);
+    assertTrue("Snackbar text must allow at least 4 lines on compact/large-font screens",
+            snackText.getMaxLines() >= 4);
+    assertEquals(c.getString(R.string.gms_guard_reset_alert_message), snackText.getText().toString());
+    assertEquals(c.getString(R.string.gms_guard_reset_alert_action), snackAction.getText().toString());
+    snackAction.performClick();
+    assertFalse("Sheet must dismiss when jumping to Settings",
+            activity.activeAppSheet != null && activity.activeAppSheet.isShowing());
+    assertEquals(R.id.nav_settings, activity.currentTab());
+    assertEquals(View.VISIBLE, activity.ui(R.id.gmsGuardCard).getVisibility());
+
+    // 2) Single-shot consumption: another pause/resume without re-arming must not alert again.
+    in.callActivityOnPause(activity);
+    in.callActivityOnResume(activity);
+    assertNull("Alert must not repeat after being consumed", activity.activePostBatteryGmsSnackbar);
+
+    // 3) No false alarm when GMS was already unlisted before opening battery settings.
+    activity.selectTab(R.id.nav_apps);
+    listedState.set(Boolean.FALSE);
+    activity.showApp(sampleRow);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    in.callActivityOnResume(activity);
+    assertNull("Must not alert when GMS was already unlisted", activity.activePostBatteryGmsSnackbar);
+
+    // 4) Transient null read on return does not false-alarm, and catches definitive FALSE within retry window.
+    listedState.set(Boolean.TRUE);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    listedState.set(null);
+    in.callActivityOnResume(activity);
+    assertNull("Must not alert when list read returns null", activity.activePostBatteryGmsSnackbar);
+    listedState.set(Boolean.FALSE);
+    activity.renderConnection();
+    assertNotNull("Expected alert once list read settles to FALSE within retry window",
+            activity.activePostBatteryGmsSnackbar);
+    assertTrue(activity.activePostBatteryGmsSnackbar.isShownOrQueued());
+
+    // 4b) Dismissing the detail sheet while the alert is still active migrates the Snackbar to the Activity root.
+    activity.activeAppSheet.dismiss();
+   });
+   waitUntilCondition(() -> activity.activeAppSheet == null
+           && activity.activePostBatteryGmsSnackbar != null
+           && activity.activePostBatteryGmsSnackbar.isShownOrQueued(), 3000L);
+   in.runOnMainSync(() -> {
+    assertSame("Migrated Snackbar must anchor above bottomNav",
+            activity.ui(R.id.bottomNav), activity.activePostBatteryGmsSnackbar.getAnchorView());
+    activity.activePostBatteryGmsSnackbar.dismiss();
+    activity.activePostBatteryGmsSnackbar = null;
+
+    // 4c) Multi-window focus loss/gain without onPause triggers the alert too.
+    listedState.set(Boolean.TRUE);
+    activity.showApp(sampleRow);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    activity.onWindowFocusChanged(false);
+    listedState.set(Boolean.FALSE);
+    activity.onWindowFocusChanged(true);
+    assertNotNull("Expected alert on multi-window focus return", activity.activePostBatteryGmsSnackbar);
+    activity.activePostBatteryGmsSnackbar.dismiss();
+    activity.activePostBatteryGmsSnackbar = null;
+
+    // 5) No false alarm on non-HyperOS devices.
+    GmsFreezeGuard.hyperOsOverrideForTest = false;
+    listedState.set(Boolean.TRUE);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    listedState.set(Boolean.FALSE);
+    in.callActivityOnResume(activity);
+    assertNull("Must not alert on non-HyperOS devices", activity.activePostBatteryGmsSnackbar);
+    activity.activeAppSheet.dismiss();
+   });
+
+   // 6) Armed state survives Activity recreation (onSaveInstanceState -> recreate) and shows root-anchored Snackbar.
+   in.runOnMainSync(() -> {
+    GmsFreezeGuard.hyperOsOverrideForTest = true;
+    GmsFreezeGuard.gmsListedOverrideForTest = true;
+    listedState.set(Boolean.TRUE);
+    activity.selectTab(R.id.nav_apps);
+    activity.showApp(sampleRow);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    GmsFreezeGuard.gmsListedOverrideForTest = false;
+   });
+   Instrumentation.ActivityMonitor monitor = in.addMonitor(MainActivity.class.getName(), null, false);
+   try {
+    in.runOnMainSync(activity::recreate);
+    Activity replacement = in.waitForMonitorWithTimeout(monitor, 10000);
+    assertTrue("Expected recreated MainActivity", replacement instanceof MainActivity);
+    activity = (MainActivity) replacement;
+    in.waitForIdleSync();
+    in.runOnMainSync(() -> {
+     assertNotNull("Recreated activity must still show root-anchored reset alert",
+             activity.activePostBatteryGmsSnackbar);
+     assertTrue(activity.activePostBatteryGmsSnackbar.isShownOrQueued());
+     activity.activePostBatteryGmsSnackbar.dismiss();
+    });
+   } finally {
+    in.removeMonitor(monitor);
+   }
+  } finally {
+   GmsFreezeGuard.hyperOsOverrideForTest = originalHyperOs;
+   GmsFreezeGuard.gmsAvailableOverrideForTest = originalGmsAvail;
+   GmsFreezeGuard.gmsListedOverrideForTest = originalGmsListed;
+   in.runOnMainSync(() -> {
+    activity.batterySettingsLauncher = originalBatteryLauncher;
+    activity.gmsListedReader = originalListedReader;
+    activity.gmsAvailableReader = originalAvailableReader;
+    if (activity.activeAppSheet != null && activity.activeAppSheet.isShowing()) {
+     activity.activeAppSheet.dismiss();
+    }
+    if (activity.activePostBatteryGmsSnackbar != null) {
+     activity.activePostBatteryGmsSnackbar.dismiss();
+     activity.activePostBatteryGmsSnackbar = null;
+    }
+   });
+  }
+ }
+
+ @Test public void lazyAppRefreshScansOnlyWatchedScopeByDefaultAndUpgradesCleanlyToShowAll() throws Exception {
+  // Verify exact full-catalog count preservation deterministically (independent of stripped ATD preinstalls).
+  FcmAppScanner.AppEntry syntheticWatched = new FcmAppScanner.AppEntry("com.example.lazy.one", "Lazy One", true);
+  FcmAppScanner.AppEntry syntheticOther = new FcmAppScanner.AppEntry("com.example.lazy.two", "Lazy Two", true);
+  AppDiagnostics syntheticRow = new AppDiagnostics(
+          syntheticWatched, 10601, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+          Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+  AppsTabPolicy.Evaluation syntheticEval = AppsTabPolicy.evaluate(
+          Arrays.asList(syntheticWatched, syntheticOther),
+          Collections.singletonList(syntheticRow),
+          Collections.singleton(syntheticWatched.packageName),
+          false,
+          false,
+          true);
+  assertEquals(2, syntheticEval.scannedCount());
+  assertEquals(2, syntheticEval.fcmCount());
+  assertEquals(1, syntheticEval.watchedInCatalogCount());
+  assertEquals(1, syntheticEval.visibleRows().size());
+
+  List<FcmAppScanner.AppEntry> fullCatalog = FcmAppScanner.scanAll(c);
+  if (fullCatalog.isEmpty()) return;
+  String watchedPkg = fullCatalog.get(0).packageName;
+  int expectedFcmCount = AppPickerFilter.countFcm(fullCatalog);
+
+  DiagnosticPreferences.selected(c, Collections.singleton(watchedPkg));
+  in.runOnMainSync(() -> {
+   activity.selectTab(R.id.nav_apps);
+   activity.ui(R.id.scanFcmAppsBtn).performClick();
+  });
+  awaitApps(activity);
+  in.waitForIdleSync();
+
+  final AppDiagnostics[] watchedRowRef = {null};
+  in.runOnMainSync(() -> {
+   try {
+    Field rowsField = MainActivity.class.getDeclaredField("rows");
+    rowsField.setAccessible(true);
+    @SuppressWarnings("unchecked")
+    List<AppDiagnostics> scannedRows = (List<AppDiagnostics>) rowsField.get(activity);
+    assertEquals("Default watched scope should only build AppDiagnostics for watched packages",
+            1, scannedRows.size());
+    AppDiagnostics watchedRow = scannedRows.get(0);
+    watchedRowRef[0] = watchedRow;
+    assertEquals(1, activity.appAdapter.getItemCount());
+    int en = watchedRow.autostart == AutostartStatusReader.Status.ENABLED ? 1 : 0;
+    int dis = watchedRow.autostart == AutostartStatusReader.Status.DISABLED ? 1 : 0;
+    int par = watchedRow.autostart == AutostartStatusReader.Status.PARTIAL ? 1 : 0;
+    int unk = (en + dis + par) == 0 ? 1 : 0;
+    assertEquals(
+            c.getString(R.string.apps_counts, fullCatalog.size(), expectedFcmCount, 1, en, dis, par, unk),
+            ((TextView) activity.ui(R.id.fcmAppsStatusText)).getText().toString());
+   } catch (Exception e) { throw new AssertionError(e); }
+  });
+
+  // Unwatching an app while its detail sheet is open and rescanning in watched-only scope must keep the sheet open.
+  in.runOnMainSync(() -> {
+   activity.showApp(watchedRowRef[0]);
+   assertNotNull(activity.activeAppSheet);
+   activity.activeAppSheet.findViewById(R.id.detailWatchBtn).performClick();
+   activity.ui(R.id.scanFcmAppsBtn).performClick();
+  });
+  awaitApps(activity);
+  in.waitForIdleSync();
+  in.runOnMainSync(() -> {
+   assertTrue("Still-installed unwatched app sheet must stay open after watched-only rescan",
+           activity.activeAppSheet != null && activity.activeAppSheet.isShowing());
+   activity.activeAppSheet.dismiss();
+
+   // With 0 watched apps, switching to Show all shows Checking... while upgrading to full catalog.
+   activity.ui(R.id.showAllBtn).performClick();
+   assertEquals(c.getString(R.string.checking),
+           ((TextView) activity.ui(R.id.fcmAppsStatusText)).getText().toString());
+  });
+  awaitApps(activity);
+  in.waitForIdleSync();
+
+  in.runOnMainSync(() -> {
+   try {
+    Field rowsField = MainActivity.class.getDeclaredField("rows");
+    rowsField.setAccessible(true);
+    List<?> fullRows = (List<?>) rowsField.get(activity);
+    assertEquals("Show all must upgrade to full catalog diagnostics", fullCatalog.size(), fullRows.size());
+    assertEquals(fullCatalog.size(), activity.appAdapter.getItemCount());
+   } catch (Exception e) { throw new AssertionError(e); }
+  });
+ }
+
+ @Test public void ungrantedHeroConnectionSourceNavigatesToDiagnosticAccessSettingsAndBecomesInertWhenReady() {
+  in.runOnMainSync(() -> {
+   activity.selectTab(R.id.nav_connection);
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+           EnhancedStatus.Access.NOT_GRANTED, EnhancedStatus.Result.NOT_CHECKED, 0));
+  });
+  in.waitForIdleSync();
+
+  in.runOnMainSync(() -> {
+   TextView source = activity.ui(R.id.connectionSource);
+   assertEquals(View.VISIBLE, source.getVisibility());
+   // Preserve the exact Android 17 smoke-contract text.
+   assertEquals(c.getString(R.string.connection_access_hint), source.getText().toString());
+   assertTrue("Ungranted connectionSource must be clickable", source.isClickable());
+   assertTrue("Ungranted connectionSource must be focusable", source.isFocusable());
+   int minTouchPx = Math.round(48f * activity.getResources().getDisplayMetrics().density);
+   assertTrue("Ungranted connectionSource must meet 48dp touch height", source.getHeight() >= minTouchPx);
+   assertNotNull("Ungranted connectionSource should show end chevron",
+           source.getCompoundDrawablesRelative()[2]);
+   androidx.core.view.accessibility.AccessibilityNodeInfoCompat nodeInfo =
+           androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+   try {
+    androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(source, nodeInfo);
+    assertEquals(android.widget.Button.class.getName(), nodeInfo.getClassName().toString());
+   } finally {
+    nodeInfo.recycle();
+   }
+
+   // Tap connectionSource to verify navigation lands on Diagnostic access card in Settings.
+   source.performClick();
+   assertEquals(R.id.nav_settings, activity.currentTab());
+   assertEquals(View.VISIBLE, activity.ui(R.id.settingsAccessCard).getVisibility());
+
+   // Verify ADB grant dialog renders single-line command cleanly without embedded newlines.
+   activity.ui(R.id.adbGrantBtn).performClick();
+   assertNotNull(activity.activeAdbGrantDialog);
+   TextView adbCommands = activity.activeAdbGrantDialog.findViewById(R.id.adbGrantCommands);
+   assertNotNull(adbCommands);
+   String displayed = adbCommands.getText().toString();
+   assertFalse("Displayed ADB command must be single-line", displayed.contains("\n") || displayed.contains("\r"));
+   assertEquals(DiagnosticGrantTarget.adbGrantCommands(android.os.Process.myUid() / 100000), displayed);
+   activity.activeAdbGrantDialog.dismiss();
+
+   // Once diagnostic access is READY, connectionSource resets cleanly to inert static text.
+   activity.selectTab(R.id.nav_connection);
+   long now = android.os.SystemClock.elapsedRealtime();
+   activity.renderEnhanced(new EnhancedStatus.Snapshot(
+           EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, System.currentTimeMillis(), now));
+   assertFalse("Ready connectionSource must not be clickable", source.isClickable());
+   assertFalse("Ready connectionSource must not be focusable", source.isFocusable());
+   assertNull("Ready connectionSource must clear end chevron", source.getCompoundDrawablesRelative()[2]);
+   assertNull("Ready connectionSource must clear clickable background", source.getBackground());
+  });
  }
 }

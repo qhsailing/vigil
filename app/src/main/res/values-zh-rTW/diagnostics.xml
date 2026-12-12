@@ -209,7 +209,7 @@
     <string name="direct_grant_missing">未授權 · 透過 Shizuku 或電腦 ADB 授權一次，即可自動檢測 FCM 連線、系統休眠／凍結與最近任務鎖定狀態</string>
     <string name="direct_grant_missing_no_shizuku">未授權 · 未偵測到 Shizuku；可透過電腦 ADB 授權一次，或先安裝 Shizuku，以自動檢測 FCM、休眠與最近任務鎖定狀態</string>
     <string name="adb_grant_title">透過電腦 ADB 授權</string>
-    <string name="adb_grant_guide">無需安裝 Shizuku。將手機連線至電腦並開啟 USB 偵錯，在終端機執行以下命令。授權後即可關閉偵錯，重新啟動或同簽章更新後通常會保留。</string>
+    <string name="adb_grant_guide">無需安裝 Shizuku。將手機連線至電腦並開啟 USB 偵錯，建議點「複製命令」後在終端機貼上執行（避免手動抄寫）。授權後即可關閉偵錯，重新啟動或同簽章更新後通常會保留。</string>
     <string name="adb_grant_copy">複製命令</string>
     <string name="adb_grant_share">分享</string>
     <string name="adb_grant_copied">已複製 ADB 授權命令</string>
@@ -240,6 +240,9 @@
     <string name="unwatch_this_app">取消關注</string>
     <string name="badge_needs_attention">待檢查</string>
     <string name="badge_watched">已關注</string>
+    <string name="badge_evidence_frozen">仍處凍結</string>
+    <string name="badge_evidence_frozen_fcm_pending">已凍結 · FCM 未回應</string>
+    <string name="badge_evidence_fcm_pending">FCM 廣播未回應</string>
     <string name="nav_connection_title">連線</string>
     <string name="nav_apps_title">應用程式</string>
     <string name="nav_settings_title">設定</string>
@@ -354,4 +357,6 @@
     <string name="gms_guard_already_listed_cleanup_warning">Play 服務已在名單中，但輔助程序結束逾時；請手動停止 Shizuku。</string>
     <string name="gms_guard_repair_failed">未能寫入防凍結名單，請檢查 Shizuku 狀態後重試</string>
     <string name="gms_guard_repair_failed_cleanup_warning">未能寫入防凍結名單，且輔助程序結束逾時；請先停止並重新啟動 Shizuku 後重試</string>
+    <string name="gms_guard_reset_alert_message">修改電池設定後，Play 服務已被移出防凍結名單。</string>
+    <string name="gms_guard_reset_alert_action">前往補回</string>
 </resources>

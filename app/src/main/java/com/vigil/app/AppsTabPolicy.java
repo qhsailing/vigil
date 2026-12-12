@@ -85,6 +85,16 @@ final class AppsTabPolicy {
             boolean showAll,
             boolean attentionOnly,
             boolean appsLoaded) {
+        return evaluate(null, rawRows, rawChosen, showAll, attentionOnly, appsLoaded);
+    }
+
+    static Evaluation evaluate(
+            List<FcmAppScanner.AppEntry> rawCatalog,
+            List<AppDiagnostics> rawRows,
+            Set<String> rawChosen,
+            boolean showAll,
+            boolean attentionOnly,
+            boolean appsLoaded) {
         Set<String> chosen = rawChosen == null ? Collections.emptySet() : rawChosen;
         List<AppDiagnostics> source = rawRows == null ? Collections.emptyList() : rawRows;
         if (!appsLoaded && source.isEmpty()) {
@@ -98,16 +108,30 @@ final class AppsTabPolicy {
         int watchedInCatalog = 0;
         int watchedAttention = 0;
 
+        boolean hasExternalCatalog = rawCatalog != null;
+        if (hasExternalCatalog) {
+            Set<String> seenCatalog = new HashSet<>();
+            for (FcmAppScanner.AppEntry entry : rawCatalog) {
+                if (entry == null || entry.packageName == null) continue;
+                if (!seenCatalog.add(entry.packageName)) continue;
+                scanned++;
+                if (entry.declaresFcm) fcm++;
+                if (chosen.contains(entry.packageName)) watchedInCatalog++;
+            }
+        }
+
         for (AppDiagnostics row : source) {
             if (row == null || row.app == null || row.app.packageName == null) continue;
             if (!seenPackages.add(row.app.packageName)) continue;
-            scanned++;
-            if (row.app.declaresFcm) fcm++;
             boolean isWatched = chosen.contains(row.app.packageName);
             boolean attention = row.needsAttention();
-            if (isWatched) {
-                watchedInCatalog++;
-                if (attention) watchedAttention++;
+            if (!hasExternalCatalog) {
+                scanned++;
+                if (row.app.declaresFcm) fcm++;
+                if (isWatched) watchedInCatalog++;
+            }
+            if (isWatched && attention) {
+                watchedAttention++;
             }
             if ((showAll || isWatched) && (!attentionOnly || attention)) {
                 visible.add(row);
@@ -130,6 +154,8 @@ final class AppsTabPolicy {
         EmptyKind emptyKind;
         if (!visible.isEmpty()) {
             emptyKind = EmptyKind.NONE;
+        } else if (!appsLoaded) {
+            emptyKind = EmptyKind.LOADING;
         } else if (!showAll) {
             if (chosen.isEmpty()) {
                 emptyKind = EmptyKind.NO_WATCHED_APPS;

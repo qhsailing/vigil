@@ -8,6 +8,9 @@
     <color name="md_on_secondary">#FFFFFF</color>
     <color name="md_secondary_container">#D8E3F8</color>
     <color name="md_on_secondary_container">#101C2B</color>
+    <color name="md_tertiary">#6B5778</color>
+    <color name="md_tertiary_container">#F3DAFF</color>
+    <color name="md_on_tertiary_container">#251431</color>
     <color name="md_surface">#FAF9FC</color>
     <color name="md_on_surface">#1B1B1F</color>
     <color name="md_on_surface_variant">#44474E</color>

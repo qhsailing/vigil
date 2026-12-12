@@ -43,22 +43,22 @@ final class DiagnosticGrantTarget {
     static String adbGrantCommands(int userId) {
         if (userId < 0) throw new IllegalArgumentException("Invalid user");
         String user = Integer.toString(userId);
-        StringBuilder commands = new StringBuilder();
-        appendAdbShellCommand(commands, grantPermissionCommand(user, DirectGmsAccess.DUMP)).append('\n');
-        appendAdbShellCommand(commands, grantPermissionCommand(user, DirectGmsAccess.USAGE)).append('\n');
-        appendAdbShellCommand(commands, restrictedSettingsCommand(user)).append('\n');
-        appendAdbShellCommand(commands, usageStatsCommand(user));
+        StringBuilder commands = new StringBuilder("adb shell \"");
+        appendDeviceCommand(commands, grantPermissionCommand(user, DirectGmsAccess.DUMP)).append(" && ");
+        appendDeviceCommand(commands, grantPermissionCommand(user, DirectGmsAccess.USAGE)).append(" && (");
+        appendDeviceCommand(commands, restrictedSettingsCommand(user)).append(" || true) && ");
+        appendDeviceCommand(commands, usageStatsCommand(user)).append('"');
         return commands.toString();
     }
 
-    private static StringBuilder appendAdbShellCommand(StringBuilder out, String[] command) {
-        out.append("adb shell");
+    private static StringBuilder appendDeviceCommand(StringBuilder out, String[] command) {
         for (int i = 0; i < command.length; i++) {
             String part = command[i];
             if (i == 0 && part.startsWith("/system/bin/")) {
                 part = part.substring("/system/bin/".length());
             }
-            out.append(' ').append(part);
+            if (i > 0) out.append(' ');
+            out.append(part);
         }
         return out;
     }

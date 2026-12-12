@@ -48,18 +48,29 @@ public class DiagnosticGrantTargetTest {
                 new String[]{"/system/bin/pm", "grant", "--user", "0",
                         BuildConfig.APPLICATION_ID, DirectGmsAccess.DUMP},
                 DiagnosticGrantTarget.grantPermissionCommand("0", DirectGmsAccess.DUMP));
+        String cmd0 = DiagnosticGrantTarget.adbGrantCommands(0);
         assertEquals(
-                "adb shell pm grant --user 0 " + BuildConfig.APPLICATION_ID + " android.permission.DUMP\n"
-                        + "adb shell pm grant --user 0 " + BuildConfig.APPLICATION_ID + " android.permission.PACKAGE_USAGE_STATS\n"
-                        + "adb shell cmd appops set --user 0 " + BuildConfig.APPLICATION_ID + " ACCESS_RESTRICTED_SETTINGS allow\n"
-                        + "adb shell cmd appops set --user 0 " + BuildConfig.APPLICATION_ID + " GET_USAGE_STATS allow",
-                DiagnosticGrantTarget.adbGrantCommands(0));
+                "adb shell \"pm grant --user 0 " + BuildConfig.APPLICATION_ID + " android.permission.DUMP"
+                        + " && pm grant --user 0 " + BuildConfig.APPLICATION_ID + " android.permission.PACKAGE_USAGE_STATS"
+                        + " && (cmd appops set --user 0 " + BuildConfig.APPLICATION_ID + " ACCESS_RESTRICTED_SETTINGS allow || true)"
+                        + " && cmd appops set --user 0 " + BuildConfig.APPLICATION_ID + " GET_USAGE_STATS allow\"",
+                cmd0);
+        String cmd999 = DiagnosticGrantTarget.adbGrantCommands(999);
         assertEquals(
-                "adb shell pm grant --user 999 " + BuildConfig.APPLICATION_ID + " android.permission.DUMP\n"
-                        + "adb shell pm grant --user 999 " + BuildConfig.APPLICATION_ID + " android.permission.PACKAGE_USAGE_STATS\n"
-                        + "adb shell cmd appops set --user 999 " + BuildConfig.APPLICATION_ID + " ACCESS_RESTRICTED_SETTINGS allow\n"
-                        + "adb shell cmd appops set --user 999 " + BuildConfig.APPLICATION_ID + " GET_USAGE_STATS allow",
-                DiagnosticGrantTarget.adbGrantCommands(999));
+                "adb shell \"pm grant --user 999 " + BuildConfig.APPLICATION_ID + " android.permission.DUMP"
+                        + " && pm grant --user 999 " + BuildConfig.APPLICATION_ID + " android.permission.PACKAGE_USAGE_STATS"
+                        + " && (cmd appops set --user 999 " + BuildConfig.APPLICATION_ID + " ACCESS_RESTRICTED_SETTINGS allow || true)"
+                        + " && cmd appops set --user 999 " + BuildConfig.APPLICATION_ID + " GET_USAGE_STATS allow\"",
+                cmd999);
+        for (String cmd : new String[]{cmd0, cmd999}) {
+            assertFalse("ADB command must be a single line", cmd.contains("\n") || cmd.contains("\r"));
+            assertFalse("Must not contain host-shell special chars",
+                    cmd.contains("$") || cmd.contains("`") || cmd.contains("'") || cmd.contains("\\") || cmd.contains("%"));
+            int restrictedIdx = cmd.indexOf("ACCESS_RESTRICTED_SETTINGS allow || true)");
+            int usageIdx = cmd.indexOf("GET_USAGE_STATS allow");
+            assertTrue("ACCESS_RESTRICTED_SETTINGS must be best-effort and precede GET_USAGE_STATS",
+                    restrictedIdx > 0 && usageIdx > restrictedIdx);
+        }
         try {
             DiagnosticGrantTarget.adbGrantCommands(-1);
             fail("Accepted negative user ID");

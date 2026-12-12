@@ -42,15 +42,15 @@ Vigil 的官方签名发布版内置了零第三方 SDK、严格仅限前台运�
 | `grant_flow_start` | 点击「通过 Shizuku 授权」或「通过电脑 ADB 授权」 | `method`, `trigger`, `shizuku_state`, `restricted_fix_only` |
 | `grant_flow_result` | 授权闭环结果（Shizuku 成功/失败/取消/拒绝、ADB 复制/分享、外部 ADB 首次就绪跃迁） | `method`, `outcome` |
 | `grant_degraded` | 状态跃迁检测：已就绪权限被系统回退，或首次出现侧载「受限设置」拦截告警 | `degrade_kind`, `has_dump`, `has_usage_perm`, `usage_appop_allowed`, `restricted_settings_denied` |
-| `diagnostic_snapshot` | 每前台会话最多 1 次（诊断结果收敛后或 8 秒兜底） | `grant_ready`, `fcm_status`, `network_state`, `gms_available`, `auto_sync`, `gms_doze_exempt`, `gms_unrestricted_state`, `env_badge`, `drops_24h_bucket`, `max_delay_24h_bucket`, `dominant_disconnect_reason`, `disconnect_guidance`, `freezes_24h_bucket`, `freeze_net_suspended`, `deep_doze_state`, `watched_apps_bucket`, `watched_attention_bucket` |
+| `diagnostic_snapshot` | 每前台会话最多 1 次（诊断结果收敛后或 8 秒兜底；若兜底触发时已关注应用尚未扫全，则 `watched_attention_bucket` 记为 `unknown`） | `grant_ready`, `fcm_status`, `network_state`, `gms_available`, `auto_sync`, `gms_doze_exempt`, `gms_unrestricted_state`, `env_badge`, `drops_24h_bucket`, `max_delay_24h_bucket`, `dominant_disconnect_reason`, `disconnect_guidance`, `freezes_24h_bucket`, `freeze_net_suspended`, `deep_doze_state`, `watched_apps_bucket`, `watched_attention_bucket` |
 | `disconnect_guidance_view` | 连接页真实处于可见视口且展示 24 小时断连排查提示时（同会话同一种提示仅记录 1 次） | `guidance_kind`, `drops_24h_bucket`, `max_delay_24h_bucket`, `fcm_status` |
 | `gms_unrestricted_action` | HyperOS Play 服务一次性加入防冻结名单流程结果 | `stage` (`precheck`/`consent`/`execute`), `outcome` |
-| `tab_view` | 切换底部导航或页面跳转（同会话停留在同一 Tab 不重复记录） | `tab`, `source` |
+| `tab_view` | 切换底部导航或页面跳转（同会话停留在同一 Tab 不重复记录） | `tab`, `source`（含 `initial` / `bottom_nav` / `watched_summary` / `env_shortcut` / `connection_hero_grant_hint` / `post_battery_gms_alert` 等） |
 | `app_filter_action` | 应用页「仅看待检查」/范围切换，以及选择关注应用页的筛选 Chip、800ms 防抖搜索（**绝不含搜索原始输入**）与清除搜索 | `surface`, `action`, `scope`, `attention_only`, `picker_mode`, `has_query`, `query_len_bucket`, `query_has_dot`, `result_bucket` |
 | `app_unwatch` | 在应用详情或选择关注应用页实际取消关注应用（**绝不含包名**） | `surface`, `declares_fcm`, `needs_attention`, `was_preexisting_watch`, `remaining_watched_bucket` |
 | `tile_action` | 添加、移除或点击快捷设置磁贴（兼容 API 33 `onClick` 与 API 34+ `setActivityLaunchForClick`） | `action`, `tile_fcm_state`, `keyguard_locked` |
 | `reconnect_click` | 点击「尝试重连」或通过磁贴触发重连（只读检测是否命中 60s 限频） | `source`, `fcm_status_before`, `network_online`, `rate_limited` |
-| `settings_shortcut_click` | 点击连接页、运行环境、应用详情或关于页的系统设置直达按钮（**绝不含包名**） | `target`, `surface`, `is_watched`, `declares_fcm` |
+| `settings_shortcut_click` | 点击连接页、运行环境、应用详情、电池设置返回提示或关于页的直达按钮（**绝不含包名**） | `target`（含系统设置入口、`thaw_open_app`、`force_stopped_open_app`、`diagnostic_access_card`、`gms_unrestricted_card` 等）, `surface`（含 `connection_hero` / `environment` / `app_detail` / `post_battery_snackbar` / `about` 等）, `is_watched`, `declares_fcm` |
 | `about_action` | 关于页工具、外链与弹窗交互（**绝不含剪贴板文本**；`succeeded` 对分享与外链表示系统面板或浏览器成功拉起） | `action` (`copy_env` / `copy_version` / `share_app` / `open_repo` / `open_releases` / `open_issues` / `open_docs` / `open_upstream` / `open_privacy` / `open_licenses`), `succeeded` |
 | `update_check_result` | 前台自动或手动检查 GitHub Releases 更新完成 | `trigger`, `status`, `used_fallback`, `in_app_downloadable`, `target_version` |
 | `update_install_start` | 点击应用内「下载并安装」或失败后重试 | `target_version`, `from_fallback`, `surface`, `auto_prompt`, `is_retry`, `can_install_packages` |
@@ -141,7 +141,7 @@ Each foreground flush sends either one regular batch **or** one single-app signa
 ### Event Catalog
 
 - **Regular events** (`$lib`, `$lib_version`, `app_version_code`, `channel`, `android_api`, `rom_family`, `device_model`, `rom_version`, `rom_region`):
-  - `app_open`, `grant_flow_start`, `grant_flow_result`, `grant_degraded`, `diagnostic_snapshot` (includes `disconnect_guidance`), `gms_unrestricted_action`, `tab_view`, `tile_action`, `reconnect_click`, `settings_shortcut_click`, `update_check_result`, `update_install_start`.
+  - `app_open`, `grant_flow_start`, `grant_flow_result`, `grant_degraded`, `diagnostic_snapshot` (includes `disconnect_guidance`; records `watched_attention_bucket: "unknown"` if the 8s fallback fires before watched rows finish scanning), `gms_unrestricted_action`, `tab_view` (`source` includes `initial` / `bottom_nav` / `watched_summary` / `env_shortcut` / `connection_hero_grant_hint` / `post_battery_gms_alert`), `tile_action`, `reconnect_click`, `settings_shortcut_click` (targets include system settings, `thaw_open_app`, `force_stopped_open_app`, `diagnostic_access_card` on `connection_hero`, and `gms_unrestricted_card` on `environment` / `post_battery_snackbar`), `update_check_result`, `update_install_start`.
   - `disconnect_guidance_view` (`guidance_kind`, `drops_24h_bucket`, `max_delay_24h_bucket`, `fcm_status`; fired once per session/kind when actually visible in the viewport).
   - `app_filter_action` (`surface`, `action`, `scope`, `attention_only`, `picker_mode`, `has_query`, `query_len_bucket`, `query_has_dot`, `result_bucket`; raw search text is never collected).
   - `app_unwatch` (`surface`, `declares_fcm`, `needs_attention`, `was_preexisting_watch`, `remaining_watched_bucket`; no package name).
