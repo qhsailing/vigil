@@ -309,12 +309,15 @@ final class DiagnosticLogExportController {
             int watchedCount = report.watchedApps() != null ? report.watchedApps().size() : 0;
             if (!grantReady && watchedCount == 0) {
                 watchTip.setText(R.string.export_log_ungranted_empty_tip);
+                watchTip.setVisibility(View.VISIBLE);
             } else if (!grantReady) {
                 watchTip.setText(R.string.export_log_ungranted_tip);
+                watchTip.setVisibility(View.VISIBLE);
             } else if (watchedCount == 0) {
                 watchTip.setText(R.string.export_log_empty_watched_tip);
+                watchTip.setVisibility(View.VISIBLE);
             } else {
-                watchTip.setText(R.string.export_log_watched_tip);
+                watchTip.setVisibility(View.GONE);
             }
             watchTip.setTextColor(resolveThemeColor(com.google.android.material.R.attr.colorOnSurfaceVariant));
         }
