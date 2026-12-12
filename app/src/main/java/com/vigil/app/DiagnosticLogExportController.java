@@ -25,9 +25,12 @@ import com.google.android.material.progressindicator.LinearProgressIndicator;
 import java.io.File;
 import java.io.IOException;
 import java.time.ZoneId;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Shared UI controller for the "Export logs" flow used by both {@link MainActivity} (Settings tab)
@@ -48,11 +51,36 @@ final class DiagnosticLogExportController {
         void launch(AppCompatActivity activity, Intent chooserIntent);
     }
 
+    interface DownloadsSaver {
+        DiagnosticLogStore.SavedDownload save(
+                Context appContext, String logText, long exportedAtMs, ZoneId zone) throws IOException;
+    }
+
     private static final ShareLauncher DEFAULT_SHARE_LAUNCHER =
             (activity, chooserIntent) -> activity.startActivity(chooserIntent);
 
+    private static final DownloadsSaver DEFAULT_DOWNLOADS_SAVER = DiagnosticLogStore::saveLogToDownloads;
+
+    /**
+     * Detached single-thread daemon executor for user-initiated Downloads writes so saving
+     * completes cleanly across Activity teardown and never blocks a subsequent log collection.
+     */
+    private static final ExecutorService SAVE_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "vigil-log-save");
+        t.setDaemon(true);
+        return t;
+    });
+
     /** Optional test hook for deterministic share/no-share-target testing; null in production. */
     static volatile ShareLauncher shareLauncherOverrideForTest;
+
+    /** Optional test hook for deterministic Download save testing; null in production. */
+    static volatile DownloadsSaver downloadsSaverOverrideForTest;
+
+    static void awaitPendingSavesForTest()
+            throws InterruptedException, ExecutionException, TimeoutException {
+        SAVE_EXECUTOR.submit(() -> { }).get(3, TimeUnit.SECONDS);
+    }
 
     private record PendingResult(
             long generation,
@@ -298,6 +326,7 @@ final class DiagnosticLogExportController {
         TextView feedback = root != null ? root.findViewById(R.id.exportLogFeedbackText) : null;
         MaterialButton closeBtn = root != null ? root.findViewById(R.id.exportLogCloseBtn) : null;
         MaterialButton shareBtn = root != null ? root.findViewById(R.id.exportLogShareBtn) : null;
+        MaterialButton saveBtn = root != null ? root.findViewById(R.id.exportLogSaveBtn) : null;
         MaterialButton copyBtn = root != null ? root.findViewById(R.id.exportLogCopyBtn) : null;
         TextView preview = root != null ? root.findViewById(R.id.exportLogPreviewText) : null;
         View footer = root != null ? root.findViewById(R.id.exportLogFooter) : null;
@@ -334,11 +363,16 @@ final class DiagnosticLogExportController {
         }
 
         final File[] currentFile = { initialLogFile };
+        final boolean[] savingToDownloads = { false };
         if (closeBtn != null) {
             closeBtn.setOnClickListener(v -> sheet.dismiss());
         }
         if (shareBtn != null) {
             shareBtn.setOnClickListener(v -> shareLogFile(report, logText, currentFile, grantReady, feedback));
+        }
+        if (saveBtn != null) {
+            saveBtn.setOnClickListener(v -> saveLogToDownloads(
+                    sheet, report, logText, grantReady, saveBtn, feedback, savingToDownloads));
         }
         if (copyBtn != null) {
             copyBtn.setOnClickListener(v -> copyLogText(logText, grantReady, feedback));
@@ -418,6 +452,67 @@ final class DiagnosticLogExportController {
                     host.analyticsSurface(), grantReady, false);
             showInlineFeedback(feedback, activity.getString(R.string.export_log_share_unavailable), true);
         }
+    }
+
+    private void saveLogToDownloads(
+            BottomSheetDialog sheet,
+            DiagnosticLogFormatter.DiagnosticLogReport report,
+            String logText,
+            boolean grantReady,
+            MaterialButton saveBtn,
+            TextView feedback,
+            boolean[] savingHolder) {
+        if (savingHolder[0]
+                || activeResultSheet != sheet
+                || !sheet.isShowing()
+                || activity.isFinishing()
+                || activity.isDestroyed()) {
+            return;
+        }
+        savingHolder[0] = true;
+        saveBtn.setEnabled(false);
+
+        final Context appContext = activity.getApplicationContext();
+        final long exportedAtMs = report != null ? report.exportedAtMs() : System.currentTimeMillis();
+        final ZoneId zone = report != null && report.zone() != null ? report.zone() : ZoneId.systemDefault();
+        final DownloadsSaver saver = downloadsSaverOverrideForTest != null
+                ? downloadsSaverOverrideForTest : DEFAULT_DOWNLOADS_SAVER;
+        final AnalyticsRuntime.ExportLogSurface surface = host.analyticsSurface();
+
+        SAVE_EXECUTOR.execute(() -> {
+            DiagnosticLogStore.SavedDownload saved = null;
+            try {
+                saved = saver.save(appContext, logText, exportedAtMs, zone);
+            } catch (IOException | RuntimeException ignored) {
+                saved = null;
+            }
+            final DiagnosticLogStore.SavedDownload finalSaved = saved;
+            mainHandler.post(() -> {
+                savingHolder[0] = false;
+                boolean succeeded = finalSaved != null && finalSaved.uri() != null;
+                String displayName = finalSaved != null && finalSaved.displayName() != null
+                        ? finalSaved.displayName().trim() : "";
+                AnalyticsRuntime.recordExportLogAction(
+                        appContext, AnalyticsRuntime.ExportLogAction.EXPORT_LOG_SAVE,
+                        surface, grantReady, succeeded);
+                if (activeResultSheet != sheet || !sheet.isShowing()
+                        || activity.isFinishing() || activity.isDestroyed()) {
+                    return;
+                }
+                saveBtn.setEnabled(true);
+                if (succeeded) {
+                    String message = !displayName.isEmpty()
+                            ? activity.getString(R.string.export_log_saved, displayName)
+                            : activity.getString(R.string.export_log_saved_generic);
+                    showInlineFeedback(feedback, message, false);
+                } else {
+                    showInlineFeedback(
+                            feedback,
+                            activity.getString(R.string.export_log_save_failed),
+                            true);
+                }
+            });
+        });
     }
 
     private void copyLogText(String logText, boolean grantReady, TextView feedback) {

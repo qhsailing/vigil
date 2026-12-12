@@ -1,13 +1,21 @@
 package com.vigil.app;
 
 import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.system.ErrnoException;
+import android.system.OsConstants;
 import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -41,6 +49,10 @@ final class DiagnosticLogStore {
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT);
     static final Pattern VALID_LOG_FILENAME =
             Pattern.compile("^vigil-diagnostic-log-\\d{8}-\\d{6}-[0-9a-f]{6}\\.txt$");
+    static final Pattern VALID_DOWNLOAD_FILENAME =
+            Pattern.compile("^vigil-log-\\d{8}-\\d{6}\\.txt$");
+
+    record SavedDownload(Uri uri, String displayName) { }
 
     private static final Object STORE_LOCK = new Object();
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -337,6 +349,121 @@ final class DiagnosticLogStore {
         chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         chooser.setClipData(ClipData.newRawUri(logFile.getName(), uri));
         return chooser;
+    }
+
+    static String buildDownloadFilename(long nowMs, ZoneId zone) {
+        ZoneId effectiveZone = zone != null ? zone : ZoneId.systemDefault();
+        String ts = FILENAME_TIME_FORMAT.format(Instant.ofEpochMilli(nowMs).atZone(effectiveZone));
+        return "vigil-log-" + ts + ".txt";
+    }
+
+    /**
+     * Saves the redacted diagnostic log directly into the public Downloads collection via
+     * {@link MediaStore.Downloads} (no storage permission required on API 33+). Publishes
+     * atomically via {@code IS_PENDING} and deletes any unfinished row on failure.
+     */
+    static SavedDownload saveLogToDownloads(
+            Context context, String logText, long nowMs, ZoneId zone) throws IOException {
+        if (context == null) {
+            throw new IOException("Context is null");
+        }
+        if (logText == null || logText.isEmpty()) {
+            throw new IOException("Diagnostic log is empty");
+        }
+        Context appContext = context.getApplicationContext();
+        ContentResolver resolver = (appContext != null ? appContext : context).getContentResolver();
+        if (resolver == null) {
+            throw new IOException("ContentResolver is null");
+        }
+
+        String requestedName = buildDownloadFilename(nowMs, zone);
+        Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, requestedName);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+        Uri uri;
+        try {
+            uri = resolver.insert(collection, values);
+        } catch (RuntimeException e) {
+            throw new IOException("MediaStore insert failed", e);
+        }
+        if (uri == null) {
+            throw new IOException("MediaStore insert returned null");
+        }
+
+        boolean published = false;
+        try {
+            byte[] bytes = logText.getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = resolver.openOutputStream(uri, "wt")) {
+                if (os == null) {
+                    throw new IOException("MediaStore openOutputStream returned null");
+                }
+                os.write(bytes);
+                os.flush();
+                if (os instanceof FileOutputStream fos) {
+                    try {
+                        fos.getFD().sync();
+                    } catch (IOException e) {
+                        if (!isUnsupportedSyncError(e)) {
+                            throw e;
+                        }
+                    }
+                }
+            }
+            ContentValues publish = new ContentValues();
+            publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            int updated = resolver.update(uri, publish, null, null);
+            if (updated <= 0) {
+                throw new IOException("MediaStore failed to publish download");
+            }
+            published = true;
+            String actualName = queryDisplayName(resolver, uri);
+            return new SavedDownload(uri, actualName);
+        } catch (RuntimeException e) {
+            throw new IOException("MediaStore write failed", e);
+        } finally {
+            if (!published) {
+                try {
+                    resolver.delete(uri, null, null);
+                } catch (RuntimeException ignored) { }
+            }
+        }
+    }
+
+    static boolean isUnsupportedSyncError(IOException e) {
+        Throwable cause = e;
+        while (cause != null) {
+            if (cause instanceof ErrnoException errnoEx) {
+                int err = errnoEx.errno;
+                return err == OsConstants.EINVAL
+                        || err == OsConstants.EOPNOTSUPP
+                        || err == OsConstants.ENOSYS;
+            }
+            cause = cause.getCause();
+        }
+        return false;
+    }
+
+    private static String queryDisplayName(ContentResolver resolver, Uri uri) {
+        try (Cursor cursor = resolver.query(
+                uri, new String[] { MediaStore.MediaColumns.DISPLAY_NAME }, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null) {
+                        String trimmed = name.trim();
+                        if (!trimmed.isEmpty()) {
+                            return trimmed;
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) { }
+        return null;
     }
 
     static List<File> listLogFilesForTest(File logsDir) {
