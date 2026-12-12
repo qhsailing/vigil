@@ -10,9 +10,15 @@ import android.os.Looper;
 import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
@@ -73,7 +79,7 @@ final class DiagnosticLogExportController {
     private File leasedFile;
 
     AlertDialog activeProgressDialog;
-    AlertDialog activeResultDialog;
+    BottomSheetDialog activeResultSheet;
 
     DiagnosticLogExportController(AppCompatActivity activity, Host host) {
         this.activity = activity;
@@ -84,7 +90,7 @@ final class DiagnosticLogExportController {
         return collecting
                 || pendingResult != null
                 || (activeProgressDialog != null && activeProgressDialog.isShowing())
-                || (activeResultDialog != null && activeResultDialog.isShowing());
+                || (activeResultSheet != null && activeResultSheet.isShowing());
     }
 
     void onResume() {
@@ -282,13 +288,19 @@ final class DiagnosticLogExportController {
         dismissResultDialog();
         leasedFile = initialLogFile;
 
-        View content = LayoutInflater.from(activity).inflate(R.layout.dialog_export_log, null);
-        TextView notice = content.findViewById(R.id.exportLogNoticeText);
-        TextView watchTip = content.findViewById(R.id.exportLogWatchTipText);
-        TextView feedback = content.findViewById(R.id.exportLogFeedbackText);
-        MaterialButton shareBtn = content.findViewById(R.id.exportLogShareBtn);
-        MaterialButton copyBtn = content.findViewById(R.id.exportLogCopyBtn);
-        TextView preview = content.findViewById(R.id.exportLogPreviewText);
+        BottomSheetDialog sheet = new BottomSheetDialog(activity);
+        sheet.setContentView(R.layout.bottom_sheet_export_log);
+        sheet.setDismissWithAnimation(true);
+
+        View root = sheet.findViewById(R.id.exportLogSheetRoot);
+        TextView notice = root != null ? root.findViewById(R.id.exportLogNoticeText) : null;
+        TextView watchTip = root != null ? root.findViewById(R.id.exportLogWatchTipText) : null;
+        TextView feedback = root != null ? root.findViewById(R.id.exportLogFeedbackText) : null;
+        MaterialButton closeBtn = root != null ? root.findViewById(R.id.exportLogCloseBtn) : null;
+        MaterialButton shareBtn = root != null ? root.findViewById(R.id.exportLogShareBtn) : null;
+        MaterialButton copyBtn = root != null ? root.findViewById(R.id.exportLogCopyBtn) : null;
+        TextView preview = root != null ? root.findViewById(R.id.exportLogPreviewText) : null;
+        View footer = root != null ? root.findViewById(R.id.exportLogFooter) : null;
 
         if (notice != null) {
             notice.setText(R.string.export_log_redaction_notice);
@@ -309,8 +321,19 @@ final class DiagnosticLogExportController {
         if (preview != null) {
             preview.setText(logText);
         }
+        if (footer != null) {
+            final int baseBottom = footer.getPaddingBottom();
+            ViewCompat.setOnApplyWindowInsetsListener(footer, (v, insets) -> {
+                Insets nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), baseBottom + nav.bottom);
+                return insets;
+            });
+        }
 
         final File[] currentFile = { initialLogFile };
+        if (closeBtn != null) {
+            closeBtn.setOnClickListener(v -> sheet.dismiss());
+        }
         if (shareBtn != null) {
             shareBtn.setOnClickListener(v -> shareLogFile(report, logText, currentFile, grantReady, feedback));
         }
@@ -318,20 +341,26 @@ final class DiagnosticLogExportController {
             copyBtn.setOnClickListener(v -> copyLogText(logText, grantReady, feedback));
         }
 
-        AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
-                .setTitle(R.string.export_log_ready_title)
-                .setView(content)
-                .setNegativeButton(R.string.about_close_action, null)
-                .create();
-        dialog.setOnDismissListener(d -> {
-            if (activeResultDialog == dialog) {
-                activeResultDialog = null;
+        BottomSheetBehavior<FrameLayout> behavior = sheet.getBehavior();
+        behavior.setSkipCollapsed(true);
+        int maxHeight = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.88f);
+        if (maxHeight > 0) {
+            behavior.setMaxHeight(maxHeight);
+        }
+        behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
+        sheet.setOnShowListener(d -> {
+            if (footer != null) {
+                ViewCompat.requestApplyInsets(footer);
+            }
+        });
+        sheet.setOnDismissListener(d -> {
+            if (activeResultSheet == sheet) {
+                activeResultSheet = null;
                 releaseLeasedFile();
             }
         });
-        activeResultDialog = dialog;
-        dialog.show();
-        UpdateFlowController.ensureDialogButtonsVisible(dialog);
+        activeResultSheet = sheet;
+        sheet.show();
     }
 
     private void shareLogFile(
@@ -427,9 +456,9 @@ final class DiagnosticLogExportController {
     }
 
     private void dismissResultDialog() {
-        AlertDialog dialog = activeResultDialog;
-        activeResultDialog = null;
-        dismissDialog(dialog);
+        BottomSheetDialog sheet = activeResultSheet;
+        activeResultSheet = null;
+        dismissDialog(sheet);
         releaseLeasedFile();
     }
 
@@ -447,7 +476,7 @@ final class DiagnosticLogExportController {
         return tv.data;
     }
 
-    private static void dismissDialog(AlertDialog dialog) {
+    private static void dismissDialog(android.app.Dialog dialog) {
         if (dialog != null) {
             dialog.setOnDismissListener(null);
             if (dialog.isShowing()) {

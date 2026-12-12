@@ -1144,12 +1144,12 @@ public class AnalyticsInstrumentationTest {
         in.waitForIdleSync();
         try {
             in.runOnMainSync(() -> about.ui(R.id.aboutExportLogRow).performClick());
-            awaitCondition(() -> about.logExport.activeResultDialog != null
-                    && about.logExport.activeResultDialog.isShowing());
+            awaitCondition(() -> about.logExport.activeResultSheet != null
+                    && about.logExport.activeResultSheet.isShowing());
             in.runOnMainSync(() -> {
-                about.logExport.activeResultDialog.findViewById(R.id.exportLogShareBtn).performClick();
-                about.logExport.activeResultDialog.findViewById(R.id.exportLogCopyBtn).performClick();
-                about.logExport.activeResultDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogShareBtn).performClick();
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogCopyBtn).performClick();
+                about.logExport.activeResultSheet.findViewById(R.id.exportLogCloseBtn).performClick();
             });
             in.waitForIdleSync();
 

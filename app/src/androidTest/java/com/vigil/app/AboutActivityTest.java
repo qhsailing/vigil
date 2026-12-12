@@ -1485,27 +1485,45 @@ public class AboutActivityTest {
             row.performClick();
         });
 
-        awaitDialogLaidOut(() -> activity.logExport.activeResultDialog, DialogInterface.BUTTON_NEGATIVE);
+        awaitCondition(() -> {
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            if (sheet == null || !sheet.isShowing()) return false;
+            Button shareBtn = sheet.findViewById(R.id.exportLogShareBtn);
+            Button copyBtn = sheet.findViewById(R.id.exportLogCopyBtn);
+            View closeBtn = sheet.findViewById(R.id.exportLogCloseBtn);
+            return shareBtn != null && shareBtn.isShown() && shareBtn.getWidth() > 0 && shareBtn.getHeight() > 0
+                    && copyBtn != null && copyBtn.isShown() && copyBtn.getWidth() > 0 && copyBtn.getHeight() > 0
+                    && closeBtn != null && closeBtn.isShown() && closeBtn.getWidth() > 0;
+        });
 
         AtomicReference<String> previewRef = new AtomicReference<>();
         instrumentation.runOnMainSync(() -> {
-            androidx.appcompat.app.AlertDialog dialog = activity.logExport.activeResultDialog;
-            assertNotNull(dialog);
-            assertDialogButtonsUnclipped(dialog, DialogInterface.BUTTON_NEGATIVE);
-            Button pos = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
-            Button neu = dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
-            assertTrue("AlertDialog button bar should only show Close", pos == null || !pos.isShown());
-            assertTrue("AlertDialog button bar should only show Close", neu == null || !neu.isShown());
-
-            Button shareBtn = dialog.findViewById(R.id.exportLogShareBtn);
-            Button copyBtn = dialog.findViewById(R.id.exportLogCopyBtn);
-            TextView feedback = dialog.findViewById(R.id.exportLogFeedbackText);
-            TextView preview = dialog.findViewById(R.id.exportLogPreviewText);
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            assertNotNull(sheet);
+            View dragHandle = sheet.findViewById(R.id.exportLogDragHandle);
+            TextView title = sheet.findViewById(R.id.exportLogSheetTitle);
+            Button shareBtn = sheet.findViewById(R.id.exportLogShareBtn);
+            Button copyBtn = sheet.findViewById(R.id.exportLogCopyBtn);
+            View closeBtn = sheet.findViewById(R.id.exportLogCloseBtn);
+            TextView feedback = sheet.findViewById(R.id.exportLogFeedbackText);
+            TextView preview = sheet.findViewById(R.id.exportLogPreviewText);
+            assertNotNull(dragHandle);
+            assertNotNull(title);
             assertNotNull(shareBtn);
             assertNotNull(copyBtn);
+            assertNotNull(closeBtn);
             assertNotNull(feedback);
             assertNotNull(preview);
+            assertTrue("Drag handle should be shown", dragHandle.isShown());
+            assertEquals(context.getString(R.string.export_log_ready_title), title.getText().toString());
             assertEquals(View.GONE, feedback.getVisibility());
+
+            Rect visibleShare = new Rect();
+            Rect visibleCopy = new Rect();
+            assertTrue("Share button should be visible on screen", shareBtn.getGlobalVisibleRect(visibleShare));
+            assertEquals("Share button must not be clipped vertically", shareBtn.getHeight(), visibleShare.height());
+            assertTrue("Copy button should be visible on screen", copyBtn.getGlobalVisibleRect(visibleCopy));
+            assertEquals("Copy button must not be clipped vertically", copyBtn.getHeight(), visibleCopy.height());
 
             String text = preview.getText().toString();
             previewRef.set(text);
@@ -1515,9 +1533,9 @@ public class AboutActivityTest {
             assertTrue(text.contains("user_notes: "));
             assertTrue(text.contains("[WATCHED APPS]"));
 
-            // Trigger share via FileProvider (keeps dialog open).
+            // Trigger share via FileProvider (keeps sheet open).
             shareBtn.performClick();
-            assertTrue("Dialog should stay open after launching share sheet", dialog.isShowing());
+            assertTrue("Sheet should stay open after launching share sheet", sheet.isShowing());
         });
 
         Intent chooser = capturedChooser.get();
@@ -1549,26 +1567,28 @@ public class AboutActivityTest {
             assertEquals(previewRef.get(), new String(baos.toByteArray(), StandardCharsets.UTF_8));
         }
 
-        // Verify missing share target shows inline error feedback while keeping dialog open,
-        // and copy shows inline confirmation while keeping dialog open until explicitly closed.
+        // Verify missing share target shows inline error feedback while keeping sheet open,
+        // and copy shows inline confirmation while keeping sheet open until explicitly closed.
         failShare.set(true);
         instrumentation.runOnMainSync(() -> {
-            androidx.appcompat.app.AlertDialog dialog = activity.logExport.activeResultDialog;
-            assertNotNull(dialog);
-            Button shareBtn = dialog.findViewById(R.id.exportLogShareBtn);
-            Button copyBtn = dialog.findViewById(R.id.exportLogCopyBtn);
-            TextView feedback = dialog.findViewById(R.id.exportLogFeedbackText);
+            com.google.android.material.bottomsheet.BottomSheetDialog sheet = activity.logExport.activeResultSheet;
+            assertNotNull(sheet);
+            Button shareBtn = sheet.findViewById(R.id.exportLogShareBtn);
+            Button copyBtn = sheet.findViewById(R.id.exportLogCopyBtn);
+            View closeBtn = sheet.findViewById(R.id.exportLogCloseBtn);
+            TextView feedback = sheet.findViewById(R.id.exportLogFeedbackText);
             assertNotNull(shareBtn);
             assertNotNull(copyBtn);
+            assertNotNull(closeBtn);
             assertNotNull(feedback);
 
             shareBtn.performClick();
-            assertTrue("Dialog should stay open on share fallback", dialog.isShowing());
+            assertTrue("Sheet should stay open on share fallback", sheet.isShowing());
             assertEquals(View.VISIBLE, feedback.getVisibility());
             assertEquals(context.getString(R.string.export_log_share_unavailable), feedback.getText().toString());
 
             copyBtn.performClick();
-            assertTrue("Dialog should stay open after copy so user can inspect feedback or share", dialog.isShowing());
+            assertTrue("Sheet should stay open after copy so user can inspect feedback or share", sheet.isShowing());
             assertEquals(View.VISIBLE, feedback.getVisibility());
             assertEquals(context.getString(R.string.export_log_copied), feedback.getText().toString());
 
@@ -1579,11 +1599,9 @@ public class AboutActivityTest {
             assertTrue(clip.getItemCount() > 0);
             assertEquals(previewRef.get(), clip.getItemAt(0).getText().toString());
 
-            dialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+            closeBtn.performClick();
         });
-        instrumentation.waitForIdleSync();
-        instrumentation.runOnMainSync(() ->
-                assertNull("Dialog should clear after Close click", activity.logExport.activeResultDialog));
+        awaitCondition(() -> activity.logExport.activeResultSheet == null);
     }
 
     @Test
@@ -1603,23 +1621,27 @@ public class AboutActivityTest {
                 exportBtn.performClick();
             });
 
-            awaitDialogLaidOut(() -> main.logExport.activeResultDialog, DialogInterface.BUTTON_NEGATIVE);
+            awaitCondition(() -> {
+                com.google.android.material.bottomsheet.BottomSheetDialog sheet = main.logExport.activeResultSheet;
+                if (sheet == null || !sheet.isShowing()) return false;
+                Button shareBtn = sheet.findViewById(R.id.exportLogShareBtn);
+                return shareBtn != null && shareBtn.isShown() && shareBtn.getWidth() > 0;
+            });
 
             instrumentation.runOnMainSync(() -> {
-                androidx.appcompat.app.AlertDialog dialog = main.logExport.activeResultDialog;
-                assertNotNull(dialog);
-                TextView tip = dialog.findViewById(R.id.exportLogWatchTipText);
+                com.google.android.material.bottomsheet.BottomSheetDialog sheet = main.logExport.activeResultSheet;
+                assertNotNull(sheet);
+                TextView tip = sheet.findViewById(R.id.exportLogWatchTipText);
                 assertNotNull(tip);
                 String tipText = tip.getText().toString();
                 assertEquals("Ungranted + 0 watched must show combined diagnostic access & watched tip",
                         context.getString(R.string.export_log_ungranted_empty_tip), tipText);
-                TextView preview = dialog.findViewById(R.id.exportLogPreviewText);
+                TextView preview = sheet.findViewById(R.id.exportLogPreviewText);
                 assertNotNull(preview);
                 String text = preview.getText().toString();
                 assertTrue(text.contains("DIAGNOSTIC_ACCESS_NOT_GRANTED"));
                 assertTrue(text.contains("gcm_dump_status: not_granted"));
-                assertDialogButtonsUnclipped(dialog, DialogInterface.BUTTON_NEGATIVE);
-                dialog.dismiss();
+                sheet.dismiss();
             });
 
             // Verify in-flight dump cancels cleanly on stop without leaving dialogs behind.
@@ -1673,7 +1695,7 @@ public class AboutActivityTest {
                         main.ui(R.id.settingsExportLogBtn).isEnabled());
             });
 
-            // Verify 320dp + 1.3x compact layout for export dialog in English, zh-CN, zh-TW.
+            // Verify 320dp + 1.3x compact layout for export bottom sheet in English, zh-CN, zh-TW.
             for (Locale locale : new Locale[]{Locale.US, Locale.SIMPLIFIED_CHINESE, Locale.TRADITIONAL_CHINESE}) {
                 Configuration config = new Configuration(context.getResources().getConfiguration());
                 config.setLocale(locale);
@@ -1681,28 +1703,33 @@ public class AboutActivityTest {
                 config.screenWidthDp = 320;
                 Context compactCtx = context.createConfigurationContext(config);
                 compactCtx.setTheme(R.style.AppTheme);
-                int widthSpec = View.MeasureSpec.makeMeasureSpec(
-                        Math.round(320 * compactCtx.getResources().getDisplayMetrics().density),
-                        View.MeasureSpec.EXACTLY);
-                int heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+                float density = compactCtx.getResources().getDisplayMetrics().density;
+                int widthSpec = View.MeasureSpec.makeMeasureSpec(Math.round(320 * density), View.MeasureSpec.EXACTLY);
+                int heightSpec = View.MeasureSpec.makeMeasureSpec(Math.round(520 * density), View.MeasureSpec.AT_MOST);
 
-                View dialogView = LayoutInflater.from(compactCtx).inflate(R.layout.dialog_export_log, null);
-                TextView notice = dialogView.findViewById(R.id.exportLogNoticeText);
-                TextView tip = dialogView.findViewById(R.id.exportLogWatchTipText);
-                Button shareBtn = dialogView.findViewById(R.id.exportLogShareBtn);
-                Button copyBtn = dialogView.findViewById(R.id.exportLogCopyBtn);
-                TextView feedback = dialogView.findViewById(R.id.exportLogFeedbackText);
+                View sheetView = LayoutInflater.from(compactCtx).inflate(R.layout.bottom_sheet_export_log, null);
+                TextView title = sheetView.findViewById(R.id.exportLogSheetTitle);
+                TextView notice = sheetView.findViewById(R.id.exportLogNoticeText);
+                TextView tip = sheetView.findViewById(R.id.exportLogWatchTipText);
+                TextView preview = sheetView.findViewById(R.id.exportLogPreviewText);
+                Button shareBtn = sheetView.findViewById(R.id.exportLogShareBtn);
+                Button copyBtn = sheetView.findViewById(R.id.exportLogCopyBtn);
+                TextView feedback = sheetView.findViewById(R.id.exportLogFeedbackText);
                 notice.setText(compactCtx.getString(R.string.export_log_redaction_notice));
                 tip.setText(compactCtx.getString(R.string.export_log_ungranted_empty_tip));
+                preview.setText("=== VIGIL DIAGNOSTIC LOG (v1) ===\nline1\nline2\nline3\nline4\nline5");
                 feedback.setText(compactCtx.getString(R.string.export_log_share_unavailable));
                 feedback.setVisibility(View.VISIBLE);
-                dialogView.measure(widthSpec, heightSpec);
-                dialogView.layout(0, 0, dialogView.getMeasuredWidth(), dialogView.getMeasuredHeight());
+                sheetView.measure(widthSpec, heightSpec);
+                sheetView.layout(0, 0, sheetView.getMeasuredWidth(), sheetView.getMeasuredHeight());
+                assertNoEllipsis(title);
                 assertNoEllipsis(notice);
                 assertNoEllipsis(tip);
                 assertNoEllipsis(shareBtn);
                 assertNoEllipsis(copyBtn);
                 assertNoEllipsis(feedback);
+                assertTrue("Scrollable preview region must keep positive height on compact screen",
+                        sheetView.findViewById(R.id.exportLogScroll).getHeight() > 0);
             }
         } finally {
             instrumentation.runOnMainSync(() -> {
