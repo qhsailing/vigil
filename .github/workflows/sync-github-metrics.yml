@@ -1,0 +1,41 @@
+name: Sync GitHub metrics to PostHog
+
+on:
+  schedule:
+    # Every 6 hours at :15 UTC (02:15, 08:15, 14:15, 20:15 UTC+8).
+    # Adjust this standard 5-field UTC cron expression to any schedule you prefer.
+    - cron: '15 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Fetch and print metrics summary without sending to PostHog'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-github-metrics
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sync GitHub release downloads and repository metrics
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          METRICS_GITHUB_TOKEN: ${{ secrets.METRICS_GITHUB_TOKEN }}
+          VIGIL_POSTHOG_ENDPOINT: ${{ secrets.VIGIL_POSTHOG_ENDPOINT }}
+          VIGIL_POSTHOG_API_KEY: ${{ secrets.VIGIL_POSTHOG_API_KEY }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            python3 tools/sync_github_metrics.py --dry-run
+          else
+            python3 tools/sync_github_metrics.py --skip-if-unconfigured
+          fi
