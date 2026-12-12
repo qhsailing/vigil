@@ -679,6 +679,7 @@ final class AnalyticsRuntime {
     enum ExportLogAction {
         EXPORT_LOG("export_log"),
         EXPORT_LOG_SHARE("export_log_share"),
+        EXPORT_LOG_SAVE("export_log_save"),
         EXPORT_LOG_COPY("export_log_copy");
 
         final String wireName;

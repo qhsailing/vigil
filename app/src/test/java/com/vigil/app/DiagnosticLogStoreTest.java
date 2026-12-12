@@ -148,4 +148,19 @@ public class DiagnosticLogStoreTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    public void downloadFilenameUsesRequestedZoneAndMatchesPattern() {
+        long t0 = Instant.parse("2026-12-12T14:15:30Z").toEpochMilli();
+        String utcName = DiagnosticLogStore.buildDownloadFilename(t0, ZoneOffset.UTC);
+        assertEquals("vigil-log-20261212-141530.txt", utcName);
+        assertTrue(DiagnosticLogStore.VALID_DOWNLOAD_FILENAME.matcher(utcName).matches());
+
+        String plus8Name = DiagnosticLogStore.buildDownloadFilename(t0, ZoneOffset.ofHours(8));
+        assertEquals("vigil-log-20261212-221530.txt", plus8Name);
+        assertTrue(DiagnosticLogStore.VALID_DOWNLOAD_FILENAME.matcher(plus8Name).matches());
+
+        String defaultZoneName = DiagnosticLogStore.buildDownloadFilename(t0, null);
+        assertTrue(DiagnosticLogStore.VALID_DOWNLOAD_FILENAME.matcher(defaultZoneName).matches());
+    }
 }

@@ -327,7 +327,7 @@
     <string name="about_upstream_summary">基於 ReedGAOOO/FCMGuard-HyperOS 開發</string>
     <string name="about_privacy_title">隱私與執行邊界</string>
     <string name="about_privacy_summary">預設嚴格唯讀、零背景常駐、僅限前景匿名統計</string>
-    <string name="about_privacy_body">Vigil 預設保持嚴格唯讀，無任何背景服務或常駐通知。\n\ndumpsys 原始輸出僅在本機解析。當你主動點選「匯出日誌」時，Vigil 僅在本機解析唯讀診斷快照並自動剔除裝置 ID、電子郵件帳號、通知內文、通知頻道與群組名稱、Wi-Fi 名稱、MAC 與公用 IP，輸出裝置型號、ROM 組建編號、推播/網路/同步/凍結狀態以及已關注應用程式的套件名稱、名稱與匿名頻道狀態。匯出檔案僅暫存於應用程式快取目錄（1 小時後或下次啟動自動清理，最多保留 3 份），由你自行複製或分享，絕不自動上傳。僅當你在 HyperOS 裝置的「設定」中主動點選「透過 Shizuku 加入防凍結名單」並確認時，Vigil 才會透過已授權的 Shizuku 執行一次寫入，將 com.google.android.gms 附加至 MILLET_NO_RESTRICT_APP，完成後臨時輔助程序立即結束。僅在首次進入前景、回到前景補做掛起檢測、前景網路切換，或你主動點選「重新整理」「嘗試重新連線」時，應用程式才會檢測 Google 推播伺服器（mtalk.google.com）連線狀態；僅在前景開啟應用程式自動檢查更新、或你主動點選「檢查更新」「下載並安裝」時，才會請求 GitHub Releases。\n\n官方簽章發佈版內建嚴格僅限前景的匿名使用統計（經 HTTPS 傳送至 PostHog 或發佈版設定的轉發端點），用於改進 HyperOS 與熱門應用程式相容性。一般事件僅關聯沙盒隨機 UUID，並附帶裝置型號、完整 ROM 組建編號、ROM 地區代號及去識別化後的診斷與互動狀態，不含硬體識別碼、應用程式套件名稱、搜尋原始輸入、剪貼簿內容或 dumpsys 原始文字（回報內容中 $ip 覆寫為 0.0.0.0）；關注應用程式的套件名稱與推播相容狀態不附帶安裝 UUID、裝置型號、完整 ROM 組建編號與地區代號，採用一次性隨機 ID 與 UTC 日級時間戳錯峰單筆傳送，避免在分析平台中直接按使用者關聯。Debug 及未設定金鑰的原始碼自建版本不會傳送任何統計請求。</string>
+    <string name="about_privacy_body">Vigil 預設保持嚴格唯讀，無任何背景服務或常駐通知。\n\ndumpsys 原始輸出僅在本機解析。當你主動點選「匯出日誌」時，Vigil 僅在本機解析唯讀診斷快照並自動剔除裝置 ID、電子郵件帳號、通知內文、通知頻道與群組名稱、Wi-Fi 名稱、MAC 與公用 IP，輸出裝置型號、ROM 組建編號、推播/網路/同步/凍結狀態以及已關注應用程式的套件名稱、名稱與匿名頻道狀態。匯出檔案先暫存於應用程式快取目錄（1 小時後或下次啟動自動清理，最多保留 3 份），由你自行分享、儲存至下載資料夾或複製，絕不自動上傳；儲存至下載資料夾的副本會長期保留，Vigil 不會自動刪除，可隨時在檔案管理員中自行刪除。僅當你在 HyperOS 裝置的「設定」中主動點選「透過 Shizuku 加入防凍結名單」並確認時，Vigil 才會透過已授權的 Shizuku 執行一次寫入，將 com.google.android.gms 附加至 MILLET_NO_RESTRICT_APP，完成後臨時輔助程序立即結束。僅在首次進入前景、回到前景補做掛起檢測、前景網路切換，或你主動點選「重新整理」「嘗試重新連線」時，應用程式才會檢測 Google 推播伺服器（mtalk.google.com）連線狀態；僅在前景開啟應用程式自動檢查更新、或你主動點選「檢查更新」「下載並安裝」時，才會請求 GitHub Releases。\n\n官方簽章發佈版內建嚴格僅限前景的匿名使用統計（經 HTTPS 傳送至 PostHog 或發佈版設定的轉發端點），用於改進 HyperOS 與熱門應用程式相容性。一般事件僅關聯沙盒隨機 UUID，並附帶裝置型號、完整 ROM 組建編號、ROM 地區代號及去識別化後的診斷與互動狀態，不含硬體識別碼、應用程式套件名稱、搜尋原始輸入、剪貼簿內容或 dumpsys 原始文字（回報內容中 $ip 覆寫為 0.0.0.0）；關注應用程式的套件名稱與推播相容狀態不附帶安裝 UUID、裝置型號、完整 ROM 組建編號與地區代號，採用一次性隨機 ID 與 UTC 日級時間戳錯峰單筆傳送，避免在分析平台中直接按使用者關聯。Debug 及未設定金鑰的原始碼自建版本不會傳送任何統計請求。</string>
     <string name="about_close_action">關閉</string>
     <string name="gms_guard_title">Play 服務防凍結（省電無限制名單）</string>
     <string name="gms_guard_gms_unavailable">未偵測到已啟用的 Google Play 服務。</string>
@@ -357,7 +357,7 @@
     <string name="export_log_title">匯出日誌</string>
     <string name="settings_troubleshooting_title">問題排查</string>
     <string name="export_log_settings_hint">匯出去識別化排查日誌，方便定位推播異常。</string>
-    <string name="about_export_log_summary">產生去識別化排查日誌，支援分享或複製</string>
+    <string name="about_export_log_summary">產生去識別化排查日誌，支援分享、儲存或複製</string>
     <string name="export_log_generating">正在收集診斷日誌…</string>
     <string name="export_log_ready_title">診斷日誌已產生</string>
     <string name="export_log_redaction_notice">敏感資訊已自動去識別化，僅含排查所需狀態，可直接分享。</string>
@@ -365,9 +365,13 @@
     <string name="export_log_ungranted_tip">未授予診斷權限，僅含基礎項目；授權後可匯出完整詳情。</string>
     <string name="export_log_ungranted_empty_tip">建議先完成診斷授權並關注異常應用程式後重新匯出。</string>
     <string name="export_log_share_file">分享檔案</string>
+    <string name="export_log_save_local">儲存至下載</string>
     <string name="export_log_copy">複製日誌</string>
+    <string name="export_log_saved">已儲存至下載資料夾：%1$s</string>
+    <string name="export_log_saved_generic">已儲存至下載資料夾</string>
+    <string name="export_log_save_failed">儲存至下載資料夾失敗，可點選「分享檔案」或「複製日誌」。</string>
     <string name="export_log_copied">已複製全部診斷日誌</string>
-    <string name="export_log_copy_failed">無法複製到剪貼簿，可點選「分享檔案」或長按日誌手動複製。</string>
-    <string name="export_log_share_unavailable">找不到可用的分享應用程式，請點選「複製日誌」手動貼上。</string>
+    <string name="export_log_copy_failed">無法複製到剪貼簿，可點選「分享檔案」「儲存至下載」或長按日誌手動複製。</string>
+    <string name="export_log_share_unavailable">找不到可用的分享應用程式，可點選「儲存至下載」或「複製日誌」。</string>
     <string name="export_log_failed">產生診斷日誌失敗，請重試。</string>
 </resources>
