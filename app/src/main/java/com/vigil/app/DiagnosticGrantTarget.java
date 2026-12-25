@@ -51,6 +51,27 @@ final class DiagnosticGrantTarget {
         return commands.toString();
     }
 
+    /**
+     * Builds a cross-platform single-line ADB command (no host-shell variable or quote expansions)
+     * that invokes {@link GmsGuardAdbHelper} via {@code app_process} for a best-effort append of
+     * only {@code com.google.android.gms} to HyperOS's {@code MILLET_NO_RESTRICT_APP} for
+     * {@code userId}. Reports a clear error if Vigil is not installed for that user, preserves
+     * existing entries verbatim, no-ops when already listed, and shrinks (though cannot eliminate,
+     * as Android {@code Settings.System} has no atomic CAS API) concurrent-write races via a
+     * pre-write re-read.
+     */
+    static String adbGmsGuardCommand(int userId) {
+        GmsGuardAdbHelper.validateUserId(userId);
+        String user = Integer.toString(userId);
+        return "adb shell \"(pm path --user " + user + " " + BuildConfig.APPLICATION_ID
+                + " | grep -Fq package:/ || (echo VIGIL_GMS_GUARD_ERROR: " + BuildConfig.APPLICATION_ID
+                + " not found for user " + user + " && false))"
+                + " && (pm path --user " + user + " " + BuildConfig.APPLICATION_ID
+                + " | grep -F package:/ | head -n 1 | sed s/package:/CLASSPATH=/ | grep -F CLASSPATH=/"
+                + " && echo app_process /system/bin " + GmsGuardAdbHelper.HELPER_CLASS + " " + user
+                + " || echo false) | xargs env\"";
+    }
+
     private static StringBuilder appendDeviceCommand(StringBuilder out, String[] command) {
         for (int i = 0; i < command.length; i++) {
             String part = command[i];

@@ -40,6 +40,7 @@ public final class GuardTileService extends TileService {
         }
         android.util.Log.i("FCMGuardTile", "Visible; diagnostics-only; no authorization required; pid=" + android.os.Process.myPid());
         PushRuntime.add(listener);
+        GmsFreezeGuard.addListener(listener);
         // Publish the click PendingIntent before starting any diagnostic work.
         render();
         startDiagnostics(this, connectionSurface);
@@ -52,17 +53,19 @@ public final class GuardTileService extends TileService {
         // Do not leave a cached lit verdict in SystemUI while this service cannot observe changes.
         if (getQsTile() != null) {
             applyState(this, getQsTile(), new EnhancedStatus.Snapshot(EnhancedStatus.Access.READY,
-                    EnhancedStatus.Result.STALE, 0), SystemClock.elapsedRealtime());
+                    EnhancedStatus.Result.STALE, 0), SystemClock.elapsedRealtime(), false);
             getQsTile().updateTile();
         }
         listening = false;
         EnhancedRuntime.stopRefreshing(connectionSurface);
+        GmsFreezeGuard.removeListener(listener);
         PushRuntime.remove(listener);
         super.onStopListening();
     }
     @Override public void onDestroy() {
         listening = false;
         EnhancedRuntime.stopRefreshing(connectionSurface);
+        GmsFreezeGuard.removeListener(listener);
         PushRuntime.remove(listener);
         super.onDestroy();
     }
@@ -105,22 +108,48 @@ public final class GuardTileService extends TileService {
         }
         tile.updateTile();
     }
+    static boolean shouldShowGmsUnrestrictedAlert(Context c) {
+        return c != null
+                && GmsFreezeGuard.isHyperOsDevice()
+                && GmsFreezeGuard.isGmsAvailable(c)
+                && Boolean.FALSE.equals(GmsFreezeGuard.readGmsListed(c));
+    }
+
+    static boolean shouldSurfaceUnrestrictedAlertOnTile(
+            EnhancedStatus.Snapshot status, long now, boolean gmsUnrestrictedAlert) {
+        if (!gmsUnrestrictedAlert || status == null) return false;
+        EnhancedStatus.Result result = status.currentResult(now);
+        return result == EnhancedStatus.Result.CONNECTED
+                || result == EnhancedStatus.Result.DISCONNECTED;
+    }
+
     static void applyState(Context c, Tile tile, EnhancedStatus.Snapshot status, long now) {
+        applyState(c, tile, status, now, shouldShowGmsUnrestrictedAlert(c));
+    }
+
+    static void applyState(
+            Context c, Tile tile, EnhancedStatus.Snapshot status, long now, boolean gmsUnrestrictedAlert) {
         EnhancedStatus.Result result = status.currentResult(now);
         boolean connected = result == EnhancedStatus.Result.CONNECTED;
         boolean disconnected = result == EnhancedStatus.Result.DISCONNECTED;
+        boolean showGmsUnlisted = shouldSurfaceUnrestrictedAlertOnTile(status, now, gmsUnrestrictedAlert);
         tile.setState(connected ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         int label = connected ? R.string.tile_connected : disconnected ? R.string.tile_disconnected : R.string.tile_unknown;
         int description = connected ? R.string.gms_connected : disconnected ? R.string.gms_disconnected : R.string.tile_unknown_note;
+        String baseDescription = c.getString(description);
+        String effectiveDescription = showGmsUnlisted
+                ? c.getString(R.string.watched_summary_join, baseDescription, c.getString(R.string.tile_gms_unlisted))
+                : baseDescription;
         tile.setLabel(c.getString(label));
         tile.setIcon(Icon.createWithResource(c, connected ? R.drawable.ic_guard_tile :
                 disconnected ? R.drawable.ic_connection_off : R.drawable.ic_connection_unknown));
-        tile.setContentDescription(c.getString(description));
-        int subtitle = connected || disconnected ? R.string.tile_recent_check :
+        tile.setContentDescription(effectiveDescription);
+        int subtitle = showGmsUnlisted ? R.string.tile_gms_unlisted :
+                connected || disconnected ? R.string.tile_recent_check :
                 result == EnhancedStatus.Result.CHECKING ? R.string.checking :
                 status.access != EnhancedStatus.Access.READY ? R.string.tile_requires_access :
                 result == EnhancedStatus.Result.STALE ? R.string.tile_stale : R.string.tile_unknown_note;
         tile.setSubtitle(c.getString(subtitle));
-        tile.setStateDescription(c.getString(description));
+        tile.setStateDescription(effectiveDescription);
     }
 }

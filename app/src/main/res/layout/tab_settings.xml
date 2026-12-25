@@ -118,6 +118,15 @@
                     android:text="@string/gms_guard_add_action"
                     android:visibility="gone" />
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/gmsGuardAdbBtn"
+                    style="@style/VigilSecondaryButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/gms_guard_adb_title"
+                    android:visibility="gone" />
+
                 <com.google.android.material.divider.MaterialDivider
                     android:id="@+id/gmsGuardDivider"
                     style="@style/VigilDivider"
