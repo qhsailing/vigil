@@ -1064,8 +1064,261 @@ public class GmsFreezeGuardTest {
         }
     }
 
+    @Test public void environmentQuickAddConfirmsInPlaceWhenShizukuRunningAndHandlesBusyAndRaceStates()
+            throws Exception {
+        requireEmulator();
+        int user = Process.myUid() / 100000;
+        String original = readSystemWhitelistRaw(user);
+        GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
+        GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+        ShizukuBridge.installedOverrideForTest = Boolean.TRUE;
+        ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+        ShizukuBridge.authorizedOverrideForTest = Boolean.TRUE;
+        AtomicInteger rpcCalls = new AtomicInteger();
+        GmsFreezeGuard.rpcRunnerForTest = timeoutMs -> {
+            rpcCalls.incrementAndGet();
+            try {
+                String current = readSystemWhitelistRaw(user);
+                PackageList.AppendResult appended = PackageList.appendIfAbsent(
+                        "null".equals(current) ? "" : current,
+                        SystemPushPolicy.GMS_PACKAGE);
+                if (!appended.changed()) {
+                    return new ShizukuBridge.GuardRpcResult(ShizukuBridge.GuardRpcStatus.ALREADY_PRESENT, false);
+                }
+                putSystemWhitelist(user, appended.value());
+                return new ShizukuBridge.GuardRpcResult(ShizukuBridge.GuardRpcStatus.APPLIED, false);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        };
+        PushRuntime.PolicySnapshot previousSnapshot = PushRuntime.policySnapshot;
+        EnhancedRuntime.periodicRefreshPausedForTest = true;
+        PushRuntime.setMonitoringEnabledForTest(context, false);
+        MainActivity activity = null;
+        try {
+            putSystemWhitelist(user, "com.example.a");
+            activity = launchMain();
+            awaitRuntimeIdle();
+            final MainActivity act = activity;
+            GreezerParser.Report zeroFreeze = new GreezerParser.Report(0, null, false);
+            DeviceIdleParser.DeepDozeInfo normalDoze = new DeviceIdleParser.DeepDozeInfo(
+                    1_800_000L, 240_000L, 30_000L, 1_800_000L);
+            SystemPushPolicy healthyPolicy = SystemPushPolicy.evaluate(
+                    Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreeze, normalDoze);
+            SystemPushPolicy dozeRestrictedPolicy = SystemPushPolicy.evaluate(
+                    Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, zeroFreeze, normalDoze);
+
+            // 1. Shizuku running + unlisted: Home Environment exposes in-place quick add on button and row,
+            //    keeping user on Connection tab; cancel performs zero writes.
+            in.runOnMainSync(() -> {
+                act.envAccessChecker = () -> true;
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(false);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                TextView statusKeepAlive = act.ui(R.id.envGmsKeepAliveStatus);
+                Button actionBtn = act.ui(R.id.envKeepAliveActionBtn);
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_unlisted_shizuku_ready),
+                        statusKeepAlive.getText().toString());
+                assertEquals(View.VISIBLE, actionBtn.getVisibility());
+                assertTrue(actionBtn.isEnabled());
+                assertEquals(context.getString(R.string.env_action_add_gms_guard), actionBtn.getText().toString());
+                assertEquals(context.getString(R.string.env_action_add_gms_guard),
+                        readClickA11yLabel(act.ui(R.id.envRowGmsKeepAlive)));
+
+                actionBtn.performClick();
+                assertEquals("Quick add must keep user on Connection tab", R.id.nav_connection, act.currentTab());
+                assertNotNull("Expected in-place consent dialog", act.activeGmsGuardConsentDialog);
+                assertTrue(act.activeGmsGuardConsentDialog.isShowing());
+                act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+            });
+            in.waitForIdleSync();
+            GmsFreezeGuard.awaitWorkerIdleForTest();
+            assertEquals(0, rpcCalls.get());
+            assertEquals("com.example.a", readSystemWhitelistRaw(user));
+
+            // 2. Tapping the unified row directly also opens the in-place consent dialog on Connection tab.
+            in.runOnMainSync(() -> {
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                act.ui(R.id.envRowGmsKeepAlive).performClick();
+                assertEquals(R.id.nav_connection, act.currentTab());
+                assertNotNull(act.activeGmsGuardConsentDialog);
+                assertTrue(act.activeGmsGuardConsentDialog.isShowing());
+                act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+            });
+            in.waitForIdleSync();
+
+            // 3. Dual Doze + unlisted anomaly exposes in-place quick add on secondary guard button.
+            in.runOnMainSync(() -> {
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, dozeRestrictedPolicy, true, false, false);
+                Button primaryBtn = act.ui(R.id.envKeepAliveActionBtn);
+                Button secondaryBtn = act.ui(R.id.envGmsGuardActionBtn);
+                assertEquals(View.VISIBLE, primaryBtn.getVisibility());
+                assertTrue(primaryBtn.isEnabled());
+                assertEquals(context.getString(R.string.env_action_gms_doze_settings), primaryBtn.getText().toString());
+                assertEquals(View.VISIBLE, secondaryBtn.getVisibility());
+                assertTrue(secondaryBtn.isEnabled());
+                assertEquals(context.getString(R.string.env_action_add_gms_guard), secondaryBtn.getText().toString());
+                secondaryBtn.performClick();
+                assertEquals(R.id.nav_connection, act.currentTab());
+                assertNotNull(act.activeGmsGuardConsentDialog);
+                assertTrue(act.activeGmsGuardConsentDialog.isShowing());
+                act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+            });
+            in.waitForIdleSync();
+
+            // 4. Pending guard permission request disables home quick-add button, shows Connecting...,
+            //    removes TalkBack ACTION_CLICK in favor of state description, updates status text,
+            //    and re-enables properly when switching to Doze settings or clearing request.
+            in.runOnMainSync(() -> {
+                long reqId = ShizukuBridge.startPendingGuardPermissionForTest(result -> { });
+                assertTrue(ShizukuBridge.isRequestingGuardPermission(reqId));
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                Button actionBtn = act.ui(R.id.envKeepAliveActionBtn);
+                TextView statusKeepAlive = act.ui(R.id.envGmsKeepAliveStatus);
+                assertFalse("Home quick-add button must disable while connecting Shizuku", actionBtn.isEnabled());
+                assertEquals(context.getString(R.string.shizuku_connecting), actionBtn.getText().toString());
+                assertEquals(context.getString(R.string.shizuku_grant_connect_first),
+                        statusKeepAlive.getText().toString());
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat connectingInfo =
+                        readA11yNodeInfo(act.ui(R.id.envRowGmsKeepAlive));
+                assertFalse("Blocked keep-alive row must not advertise clickable to TalkBack",
+                        connectingInfo.isClickable());
+                assertNull("Blocked keep-alive row must not advertise ACTION_CLICK",
+                        readClickA11yLabel(act.ui(R.id.envRowGmsKeepAlive)));
+                assertEquals(context.getString(R.string.shizuku_grant_connect_first),
+                        String.valueOf(connectingInfo.getStateDescription()));
+                act.ui(R.id.envRowGmsKeepAlive).performClick();
+                assertNull("Row tap while connecting must not open consent dialog", act.activeGmsGuardConsentDialog);
+                assertEquals(R.id.nav_connection, act.currentTab());
+
+                // Switching to Doze settings must re-enable primary button & row Doze action while keeping
+                // secondary guard button disabled.
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, dozeRestrictedPolicy, true, false, false);
+                assertTrue("Primary Doze button must remain enabled", actionBtn.isEnabled());
+                assertEquals(context.getString(R.string.env_action_gms_doze_settings), actionBtn.getText().toString());
+                assertNotNull("Dual-anomaly row must keep Doze ACTION_CLICK enabled",
+                        readClickA11yLabel(act.ui(R.id.envRowGmsKeepAlive)));
+                Button secondaryBtn = act.ui(R.id.envGmsGuardActionBtn);
+                assertFalse("Secondary guard button must stay disabled while connecting", secondaryBtn.isEnabled());
+                assertEquals(context.getString(R.string.shizuku_connecting), secondaryBtn.getText().toString());
+
+                ShizukuBridge.cancelGuardPermissionRequestForTest();
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                assertTrue(actionBtn.isEnabled());
+                assertEquals(context.getString(R.string.env_action_add_gms_guard), actionBtn.getText().toString());
+                assertEquals(context.getString(R.string.env_action_add_gms_guard),
+                        readClickA11yLabel(act.ui(R.id.envRowGmsKeepAlive)));
+            });
+
+            // 5. Race: Shizuku stops right before user taps quick-add button -> opens Shizuku-stopped guidance dialog.
+            in.runOnMainSync(() -> {
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+                act.ui(R.id.envKeepAliveActionBtn).performClick();
+                assertNull("Must not open consent dialog when Shizuku stopped", act.activeGmsGuardConsentDialog);
+                assertNotNull("Expected Shizuku stopped guidance dialog on race", act.activeGmsGuardShizukuDialog);
+                assertTrue(act.activeGmsGuardShizukuDialog.isShowing());
+                act.activeGmsGuardShizukuDialog.dismiss();
+                ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+            });
+            in.waitForIdleSync();
+
+            // 5b. Race: GMS is added externally right before user taps quick-add -> stays on Connection tab without consent dialog.
+            in.runOnMainSync(() -> {
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+            });
+            putSystemWhitelist(user, "com.example.a," + SystemPushPolicy.GMS_PACKAGE);
+            in.runOnMainSync(() -> {
+                act.ui(R.id.envKeepAliveActionBtn).performClick();
+                assertEquals("Already-listed race must stay on Connection tab", R.id.nav_connection, act.currentTab());
+                assertNull("Already-listed race must not open consent dialog", act.activeGmsGuardConsentDialog);
+            });
+            putSystemWhitelist(user, "com.example.a");
+            in.waitForIdleSync();
+
+            // 6. Confirming in-place quick add appends GMS once, stays on Connection tab, and clears red dot & list anomaly
+            //    deterministically regardless of whether the emulator image's live GMS Doze state is true, false, or null.
+            boolean liveDozeRestricted = Boolean.FALSE.equals(PushRuntime.readGmsDoze(context));
+            in.runOnMainSync(() -> {
+                PushRuntime.setProbeStateForTest(NetworkProbe.State.REACHABLE);
+                PushRuntime.PolicySnapshot listedWatchSnapshot = new PushRuntime.PolicySnapshot(
+                        new PushRuntime.AppPolicy("com.example.a", null),
+                        liveDozeRestricted ? dozeRestrictedPolicy : healthyPolicy,
+                        301);
+                PushRuntime.policySnapshot = listedWatchSnapshot;
+                act.renderConnection(listedWatchSnapshot);
+                View quickAddBtn = act.ui(liveDozeRestricted
+                        ? R.id.envGmsGuardActionBtn
+                        : R.id.envKeepAliveActionBtn);
+                assertEquals(View.VISIBLE, quickAddBtn.getVisibility());
+                assertEquals(context.getString(R.string.env_action_add_gms_guard),
+                        ((Button) quickAddBtn).getText().toString());
+                quickAddBtn.performClick();
+                assertNotNull(act.activeGmsGuardConsentDialog);
+                assertTrue(act.activeGmsGuardConsentDialog.isShowing());
+                act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+            in.waitForIdleSync();
+            GmsFreezeGuard.awaitWorkerIdleForTest();
+            assertEquals(1, rpcCalls.get());
+            assertEquals("com.example.a," + SystemPushPolicy.GMS_PACKAGE, readSystemWhitelistRaw(user));
+            awaitCondition(5_000L, "Expected Connection tab to clear unlisted anomaly in place after quick add", () ->
+                    act.currentTab() == R.id.nav_connection
+                            && act.ui(R.id.envGmsGuardActionBtn).getVisibility() == View.GONE
+                            && (liveDozeRestricted
+                                    ? context.getString(R.string.env_action_gms_doze_settings)
+                                            .equals(((Button) act.ui(R.id.envKeepAliveActionBtn)).getText().toString())
+                                    : act.ui(R.id.envKeepAliveActionBtn).getVisibility() == View.GONE)
+                            && context.getString(R.string.gms_guard_status_protected)
+                                    .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString())
+                            && ((BottomNavigationView) act.ui(R.id.bottomNav)).getBadge(R.id.nav_settings) == null);
+            in.runOnMainSync(() -> {
+                act.setEnvironmentExpanded(true);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                assertEquals(context.getString(R.string.env_badge_normal),
+                        ((TextView) act.ui(R.id.envStatusBadge)).getText().toString());
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_ok_full),
+                        ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString());
+            });
+        } finally {
+            PushRuntime.policySnapshot = previousSnapshot;
+            EnhancedRuntime.periodicRefreshPausedForTest = false;
+            PushRuntime.setMonitoringEnabledForTest(context, true);
+            if (activity != null) {
+                activity.finish();
+                in.waitForIdleSync();
+            }
+            restoreSystemWhitelist(user, original);
+        }
+    }
+
+    private static androidx.core.view.accessibility.AccessibilityNodeInfoCompat readA11yNodeInfo(View view) {
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat info =
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
+        androidx.core.view.ViewCompat.onInitializeAccessibilityNodeInfo(view, info);
+        return info;
+    }
+
+    private static CharSequence readClickA11yLabel(View view) {
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat info = readA11yNodeInfo(view);
+        for (androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat a
+                : info.getActionList()) {
+            if (a.getId() == androidx.core.view.accessibility.AccessibilityNodeInfoCompat.ACTION_CLICK) {
+                return a.getLabel();
+            }
+        }
+        return null;
+    }
+
     @Test public void gmsGuardCardDoesNotClipOrEllipsizeOnCompactLargeFontScreen() {
+        for (Locale locale : new Locale[] { Locale.US, Locale.SIMPLIFIED_CHINESE, Locale.TAIWAN }) {
+            assertGmsGuardCompactLayoutForLocale(locale);
+        }
+    }
+
+    private void assertGmsGuardCompactLayoutForLocale(Locale locale) {
         Configuration compactConfig = new Configuration(context.getResources().getConfiguration());
+        compactConfig.setLocale(locale);
         compactConfig.screenWidthDp = 320;
         compactConfig.smallestScreenWidthDp = 320;
         compactConfig.fontScale = 1.3f;
@@ -1110,6 +1363,7 @@ public class GmsFreezeGuardTest {
         TextView keepAliveStatus = connRoot.findViewById(R.id.envGmsKeepAliveStatus);
         View actionsRow = connRoot.findViewById(R.id.envActionsRow);
         Button keepAliveBtn = connRoot.findViewById(R.id.envKeepAliveActionBtn);
+        Button secondaryGuardBtn = connRoot.findViewById(R.id.envGmsGuardActionBtn);
         envItems.setVisibility(View.VISIBLE);
         rowKeepAlive.setVisibility(View.VISIBLE);
         keepAliveStatus.setText(compactContext.getString(R.string.env_gms_keepalive_hyperos_unlisted) + "\n"
@@ -1119,6 +1373,18 @@ public class GmsFreezeGuardTest {
         keepAliveBtn.setVisibility(View.VISIBLE);
         keepAliveBtn.setText(R.string.env_action_open_gms_guard);
         measureAndAssertNoEllipsis(connRoot, envCard, widthPx, keepAliveStatus, keepAliveBtn);
+
+        // State 5: Connection tab quick-add state (Shizuku running) + dual-anomaly secondary button.
+        keepAliveStatus.setText(compactContext.getString(R.string.env_gms_keepalive_hyperos_unlisted_shizuku_ready)
+                + "\n" + compactContext.getString(R.string.gms_freezer_anomaly_max_net, 12,
+                        compactContext.getString(R.string.duration_minutes_seconds, 18, 13)));
+        keepAliveBtn.setText(R.string.env_action_add_gms_guard);
+        measureAndAssertNoEllipsis(connRoot, envCard, widthPx, keepAliveStatus, keepAliveBtn);
+
+        keepAliveBtn.setText(R.string.env_action_gms_doze_settings);
+        secondaryGuardBtn.setVisibility(View.VISIBLE);
+        secondaryGuardBtn.setText(R.string.env_action_add_gms_guard);
+        measureAndAssertNoEllipsis(connRoot, envCard, widthPx, keepAliveBtn, secondaryGuardBtn);
     }
 
     private static void assertErrorPrefixSpanCount(TextView tv, int expectedCount, int expectedColor) {

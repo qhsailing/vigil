@@ -42,8 +42,9 @@
     <string name="env_gms_freezer_dialog_title">Play 服务后台冻结说明</string>
     <string name="env_gms_freezer_dialog_body">Google Play 服务已豁免 Android 电池优化。息屏待机期间的后台冻结由系统底层调度触发（标注「冻结时暂停网络」代表冻结期间网络连接也被暂停）。\n\n建议结合连接页顶部的「近 24 小时统计」对照判断：若断连少、最长延迟短，短暂冻结通常不影响收信；若存在频繁断连，可点下方确认 Play 服务电池设为「无限制」，并检查代理分流与排查指南。</string>
     <string name="env_gms_freezer_dialog_body_hyperos">部分 HyperOS 版本不显示 Play 服务的「无限制」开关，在电量详情页看不到该项属正常系统表现；如果你的系统提供此选项，可点下方确认设为「无限制」。\n\n息屏待机或夜间睡眠模式（息屏静止约 30 分钟后触发，视机型而定，退出睡眠后自动恢复）期间的后台冻结由 HyperOS 系统底层调度触发（标注「冻结时暂停网络」代表冻结期间网络连接也被暂停）。建议结合连接页顶部的「近 24 小时统计」对照判断：若断连少、最长延迟短，短暂冻结通常不影响收信；若存在频繁断连，请重点检查代理分流与排查指南。</string>
-    <string name="env_gms_freezer_dialog_body_listed">Google Play 服务当前已在 HyperOS 防冻结名单中。即使已在名单内，HyperOS 夜间「睡眠模式」在息屏静止约 30 分钟后（视机型而定）仍会临时冻结包括 Play 服务在内的后台进程（标注「冻结时暂停网络」代表冻结期间网络连接也被暂停），退出睡眠后自动恢复。\n\n近 24 小时内的历史冻结记录会随时间自然消退；结合顶部「近 24 小时统计」，若断连少、延迟短通常不影响收信。注意：修改任意应用的省电策略或卸载名单内应用可能重置名单，若日常息屏冻结重新增加，可前往「设置」复查补回。</string>
+    <string name="env_gms_freezer_dialog_body_listed">Google Play 服务当前已在 HyperOS 防冻结名单中。即使已在名单内，HyperOS 夜间「睡眠模式」在息屏静止约 30 分钟后（视机型而定）仍会临时冻结包括 Play 服务在内的后台进程（标注「冻结时暂停网络」代表冻结期间网络连接也被暂停），退出睡眠后自动恢复。\n\n近 24 小时内的历史冻结记录会随时间自然消退；结合顶部「近 24 小时统计」，若断连少、延迟短通常不影响收信。注意：安装或卸载任意应用、修改任意应用省电策略，以及部分重启或系统更新都可能重置名单；若日常息屏冻结重新增加，可在运行环境或「设置」中复查补回。</string>
     <string name="env_action_open_gms_guard">前往防冻结名单</string>
+    <string name="env_action_add_gms_guard">加入防冻结名单</string>
     <string name="env_deep_doze_dialog_title">系统深度休眠说明</string>
     <string name="env_deep_doze_dialog_body">Android 与 HyperOS 未提供深度休眠阈值的系统设置开关。在 Android Doze 层面，高优先级 FCM 仍可穿透休眠，普通优先级 FCM（如部分邮件）会被延后合并到维护窗口（单应用电池豁免不会改变 FCM 优先级）；若在 HyperOS 上连高优先级 FCM 也被后台冻结拦截，可按需为受影响的纯 FCM 应用开启「省电无限制」并在修改后打开一次应用。\n\n排查建议：请确认未开启省电模式或夜间睡眠模式（息屏静止约 30 分钟后睡眠模式也会强制冻结后台应用，视机型而定）；若曾通过脚本写入自定义休眠参数（device_idle_constants），可前往「设置 → 关于 → 使用文档与指南」查看可回滚的 ADB 自查方法。</string>
     <string name="env_deep_doze_info_dialog_body">系统深度休眠（Deep Doze）是 Android 息屏待机后的省电机制。在 Android Doze 层面，高优先级 FCM 可唤醒设备，普通优先级 FCM（如部分邮件）可能延后合并投递（开启电池豁免不会改变 FCM 优先级）。\n\n但在 HyperOS 上，后台冻结（greezer）独立于 Doze：纯依赖 FCM 且需即时收信的应用若未设为「省电无限制」，后台进程冻结期间 FCM 广播可能被系统直接拦截，代理 / VPN 也可能因冻结断连；走小米推送或系统同步（如 Gmail）的应用通常无需开启。此外，夜间「睡眠模式」在息屏静止约 30 分钟后（视机型而定）仍会临时冻结包括无限制应用在内的进程，退出睡眠后自动恢复。</string>
@@ -59,6 +60,7 @@
     <string name="env_gms_keepalive_ungranted">电池优化已豁免 · 需诊断权限才可查冻结记录</string>
     <string name="env_gms_keepalive_doze_unknown">电池优化豁免状态未知</string>
     <string name="env_gms_keepalive_hyperos_unlisted">未加入防冻结名单 · 可在设置中通过 Shizuku 一键加入</string>
+    <string name="env_gms_keepalive_hyperos_unlisted_shizuku_ready">未加入防冻结名单 · 可通过 Shizuku 直接补回</string>
     <string name="env_gms_keepalive_hyperos_doze_listed">未豁免系统电池优化 · 已在防冻结名单</string>
     <string name="env_gms_keepalive_hyperos_doze_and_unlisted">未豁免系统电池优化，且未加入防冻结名单；息屏后推送可能受限或被冻结。</string>
     <string name="env_gms_keepalive_hyperos_ok_full">电池优化已豁免 · 已在防冻结名单 · 24 小时无冻结</string>
@@ -330,7 +332,7 @@
     <string name="about_upstream_summary">基于 ReedGAOOO/FCMGuard-HyperOS 开发</string>
     <string name="about_privacy_title">隐私与运行边界</string>
     <string name="about_privacy_summary">默认严格只读、零后台常驻、仅限前台匿名统计</string>
-    <string name="about_privacy_body">Vigil 默认保持严格只读，无任何后台服务或常驻通知。\n\ndumpsys 原始输出仅在本机解析。当你主动点击「导出日志」时，Vigil 仅在本机解析只读诊断快照并自动剔除设备 ID、邮箱账号、通知正文、通知渠道与分组名称、Wi-Fi 名称、MAC 与公网 IP，输出设备型号、ROM 编译号、推送/网络/同步/冻结状态以及已关注应用的包名、应用名称与匿名渠道状态。导出文件先暂存于应用缓存目录（1 小时后或下次启动自动清理，最多保留 3 份），由你自行分享、保存到下载目录或复制，绝不自动上传；保存到下载目录的副本会长期保留，Vigil 不会自动删除，可随时在文件管理器中自行删除。仅当你在 HyperOS 设备的「设置」中主动点击「通过 Shizuku 加入防冻结名单」并确认时，Vigil 才会通过已授权的 Shizuku 执行一次写入，将 com.google.android.gms 追加至 MILLET_NO_RESTRICT_APP，完成后临时辅助进程立即退出。仅在首次进入前台、回到前台补做挂起检测、前台网络切换，或你主动点击「刷新」「尝试重连」时，应用才会检测 Google 推送服务器（mtalk.google.com）连通性；仅在前台打开应用自动检查更新、或你主动点击「检查更新」「下载并安装」时，才会请求 GitHub Releases。\n\n官方签名发布版内置严格仅限前台的匿名使用统计（经 HTTPS 发送至 PostHog 或发布版配置的转发端点），用于改进 HyperOS 与热门应用兼容性。常规事件仅关联沙盒随机 UUID，并附带设备型号、完整 ROM 编译号、ROM 地区代号及脱敏后的诊断与交互状态，不含硬件标识、应用包名、搜索原始输入、剪贴板内容或 dumpsys 原始文本（上报内容中 $ip 覆写为 0.0.0.0）；关注应用的包名与推送兼容态不附带安装 UUID、设备型号、完整 ROM 编译号与地区代号，采用一次性随机 ID 与 UTC 日级时间戳错峰单条发送，避免在分析平台中直接按用户关联。Debug 及未配置密钥的源码自编译版本不会发送任何统计请求。</string>
+    <string name="about_privacy_body">Vigil 默认保持严格只读，无任何后台服务或常驻通知。\n\ndumpsys 原始输出仅在本机解析。当你主动点击「导出日志」时，Vigil 仅在本机解析只读诊断快照并自动剔除设备 ID、邮箱账号、通知正文、通知渠道与分组名称、Wi-Fi 名称、MAC 与公网 IP，输出设备型号、ROM 编译号、推送/网络/同步/冻结状态以及已关注应用的包名、应用名称与匿名渠道状态。导出文件先暂存于应用缓存目录（1 小时后或下次启动自动清理，最多保留 3 份），由你自行分享、保存到下载目录或复制，绝不自动上传；保存到下载目录的副本会长期保留，Vigil 不会自动删除，可随时在文件管理器中自行删除。仅当你在 HyperOS 设备上主动点击并确认将 Play 服务加入防冻结名单（可从「设置」、首页「运行环境」或电池设置返回提醒发起）时，Vigil 才会通过已授权的 Shizuku 执行一次写入，将 com.google.android.gms 追加至 MILLET_NO_RESTRICT_APP，完成后临时辅助进程立即退出。仅在首次进入前台、回到前台补做挂起检测、前台网络切换，或你主动点击「刷新」「尝试重连」时，应用才会检测 Google 推送服务器（mtalk.google.com）连通性；仅在前台打开应用自动检查更新、或你主动点击「检查更新」「下载并安装」时，才会请求 GitHub Releases。\n\n官方签名发布版内置严格仅限前台的匿名使用统计（经 HTTPS 发送至 PostHog 或发布版配置的转发端点），用于改进 HyperOS 与热门应用兼容性。常规事件仅关联沙盒随机 UUID，并附带设备型号、完整 ROM 编译号、ROM 地区代号及脱敏后的诊断与交互状态，不含硬件标识、应用包名、搜索原始输入、剪贴板内容或 dumpsys 原始文本（上报内容中 $ip 覆写为 0.0.0.0）；关注应用的包名与推送兼容态不附带安装 UUID、设备型号、完整 ROM 编译号与地区代号，采用一次性随机 ID 与 UTC 日级时间戳错峰单条发送，避免在分析平台中直接按用户关联。Debug 及未配置密钥的源码自编译版本不会发送任何统计请求。</string>
     <string name="about_close_action">关闭</string>
     <string name="gms_guard_title">Play 服务防冻结（省电无限制名单）</string>
     <string name="gms_guard_gms_unavailable">未检测到已启用的 Google Play 服务。</string>
@@ -340,11 +342,11 @@
     <string name="gms_guard_status_unlisted_shizuku_stopped">未在名单中 · 息屏时可能被后台冻结。部分 HyperOS 版本不显示 Play 服务的「无限制」开关，临时启动一次 Shizuku 即可加入防冻结名单，完成后可立即关闭。</string>
     <string name="gms_guard_status_unlisted_no_shizuku">未在名单中 · 息屏时可能被后台冻结。部分 HyperOS 版本不显示 Play 服务的「无限制」开关；未检测到 Shizuku，安装并临时运行一次即可加入防冻结名单。</string>
     <string name="gms_guard_repairing">正在通过 Shizuku 加入防冻结名单…</string>
-    <string name="gms_guard_pitfall_note">提示：修改任意应用的省电策略或卸载名单内应用后，HyperOS 可能重置名单，届时回此处一键补回即可。</string>
+    <string name="gms_guard_pitfall_note">提示：安装或卸载任意应用、修改任意应用省电策略，以及部分重启或系统更新，都可能触发 HyperOS 重置名单（常规更新已装应用通常不受影响）；掉出后可在此处或首页运行环境一键补回。</string>
     <string name="gms_guard_add_action">通过 Shizuku 加入防冻结名单</string>
     <string name="gms_guard_adding_button">正在加入…</string>
     <string name="gms_guard_consent_title">加入防冻结名单？</string>
-    <string name="gms_guard_consent_body">部分 HyperOS 版本不显示 Play 服务的「无限制」开关。确认后将通过 Shizuku 仅把 Google Play 服务加入系统防冻结名单（MILLET_NO_RESTRICT_APP）；写入瞬间请勿同时修改其他应用的省电策略。\n\n完成后即可停止 Shizuku 并关闭开发者选项。</string>
+    <string name="gms_guard_consent_body">部分 HyperOS 版本不显示 Play 服务的「无限制」开关。确认后将通过 Shizuku 仅把 Google Play 服务加入系统防冻结名单（MILLET_NO_RESTRICT_APP）；写入瞬间请勿同时安装／卸载应用或修改其他应用省电策略。\n\n完成后即可停止 Shizuku 并关闭开发者选项。</string>
     <string name="gms_guard_consent_confirm">确认加入</string>
     <string name="gms_guard_shizuku_missing_message">当前用户下未检测到 Shizuku。免 Root 写入 HyperOS 防冻结名单需临时运行一次 Shizuku（完成后即可停止或卸载）。请先安装并启动 Shizuku 后重试。</string>
     <string name="gms_guard_shizuku_stopped_title">Shizuku 服务未运行</string>
@@ -359,6 +361,7 @@
     <string name="gms_guard_repair_failed_cleanup_warning">未能写入防冻结名单，且辅助进程退出超时；请先停止并重启 Shizuku 后重试</string>
     <string name="gms_guard_reset_alert_message">修改电池设置后，Play 服务已被移出防冻结名单。</string>
     <string name="gms_guard_reset_alert_action">前往补回</string>
+    <string name="gms_guard_reset_alert_quick_action">立即补回</string>
     <string name="toast_tone_warning">警告</string>
     <string name="toast_tone_error">错误</string>
     <string name="export_log_title">导出日志</string>

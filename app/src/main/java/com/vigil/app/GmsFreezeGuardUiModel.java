@@ -29,6 +29,19 @@ final class GmsFreezeGuardUiModel {
         ADDING
     }
 
+    enum QuickActionMode {
+        OPEN_SETTINGS,
+        ADD_IN_PLACE,
+        CONNECTING,
+        ADDING
+    }
+
+    record QuickActionEvaluation(QuickActionMode mode, boolean enabled) {
+        boolean usesInPlaceFlow() {
+            return mode != QuickActionMode.OPEN_SETTINGS;
+        }
+    }
+
     record Input(
             boolean romSupported,
             boolean gmsAvailable,
@@ -118,5 +131,26 @@ final class GmsFreezeGuardUiModel {
                 StatusKind.UNLISTED_SHIZUKU_MISSING,
                 ButtonState.ADD_IDLE,
                 true);
+    }
+
+    static QuickActionEvaluation evaluateQuickAction(
+            boolean needsAttention,
+            boolean shizukuRunning,
+            boolean addingInFlight,
+            boolean requestingPermission,
+            boolean diagnosticGrantBusy) {
+        if (!needsAttention) {
+            return new QuickActionEvaluation(QuickActionMode.OPEN_SETTINGS, true);
+        }
+        if (addingInFlight) {
+            return new QuickActionEvaluation(QuickActionMode.ADDING, false);
+        }
+        if (requestingPermission) {
+            return new QuickActionEvaluation(QuickActionMode.CONNECTING, false);
+        }
+        if (shizukuRunning) {
+            return new QuickActionEvaluation(QuickActionMode.ADD_IN_PLACE, !diagnosticGrantBusy);
+        }
+        return new QuickActionEvaluation(QuickActionMode.OPEN_SETTINGS, true);
     }
 }
