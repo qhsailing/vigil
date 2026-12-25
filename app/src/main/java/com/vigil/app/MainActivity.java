@@ -132,6 +132,7 @@ public class MainActivity extends AppCompatActivity {
     private long postBatteryRetryUntilElapsed;
     private long postBatteryToastRemainingMs;
     private boolean postBatteryToastNoAutoTimeout;
+    private long postBatteryToastGeneration;
     private BottomSheetDialog postBatteryToastSheet;
     private boolean postBatteryToastActionConsumed;
     VigilToast activePostBatteryGmsToast;
@@ -156,6 +157,9 @@ public class MainActivity extends AppCompatActivity {
     DiagnosticLogExportController logExport;
     private boolean envExpanded;
     private EnvironmentUiModel.Evaluation lastEnvEval;
+    private GmsFreezeGuardUiModel.QuickActionEvaluation lastEnvGuardQuickAction =
+            new GmsFreezeGuardUiModel.QuickActionEvaluation(
+                    GmsFreezeGuardUiModel.QuickActionMode.OPEN_SETTINGS, true);
     private NetworkProbe.State lastEnvProbeState = NetworkProbe.State.NOT_CHECKED;
     private SystemPushPolicy lastEnvPolicy;
     private boolean lastEnvNetworkBusy;
@@ -504,7 +508,33 @@ public class MainActivity extends AppCompatActivity {
                 () -> lastEnvEval != null
                         ? lastEnvEval.keepAliveAction()
                         : defaultKeepAliveFallbackAction(),
-                this::handleKeepAliveEnvironmentClick);
+                this::handleKeepAliveEnvironmentClick,
+                () -> {
+                    EnvironmentUiModel.ActionKind action = lastEnvEval != null
+                            ? lastEnvEval.keepAliveAction()
+                            : defaultKeepAliveFallbackAction();
+                    if (action == EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS
+                            && lastEnvEval != null
+                            && lastEnvEval.needsGmsGuardAttention()) {
+                        if (!lastEnvGuardQuickAction.enabled()) {
+                            return 0;
+                        }
+                        return gmsGuardQuickActionLabelRes(lastEnvGuardQuickAction.mode());
+                    }
+                    return envActionLabelRes(action, lastGmsPackageInstalled);
+                },
+                () -> {
+                    EnvironmentUiModel.ActionKind action = lastEnvEval != null
+                            ? lastEnvEval.keepAliveAction()
+                            : defaultKeepAliveFallbackAction();
+                    if (action == EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS
+                            && lastEnvEval != null
+                            && lastEnvEval.needsGmsGuardAttention()
+                            && !lastEnvGuardQuickAction.enabled()) {
+                        return gmsGuardQuickActionBlockedStateRes(lastEnvGuardQuickAction.mode());
+                    }
+                    return 0;
+                });
         bindEnvRowInteraction(ui(R.id.envRowDeepDoze),
                 () -> lastEnvEval != null ? lastEnvEval.deepDozeAction() : EnvironmentUiModel.ActionKind.OPEN_SETTINGS_TAB);
 
@@ -1319,26 +1349,71 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void bindEnvRowInteraction(View row, Supplier<EnvironmentUiModel.ActionKind> actionSupplier) {
-        bindEnvRowInteraction(row, actionSupplier, () -> handleEnvironmentAction(actionSupplier.get()));
+        bindEnvRowInteraction(row, actionSupplier, () -> handleEnvironmentAction(actionSupplier.get()),
+                () -> envActionLabelRes(actionSupplier.get(), lastGmsPackageInstalled),
+                () -> 0);
     }
 
     private void bindEnvRowInteraction(
             View row,
             Supplier<EnvironmentUiModel.ActionKind> actionSupplier,
-            Runnable onClick) {
+            Runnable onClick,
+            java.util.function.IntSupplier labelResSupplier,
+            java.util.function.IntSupplier blockedStateResSupplier) {
         row.setOnClickListener(v -> onClick.run());
         ViewCompat.setAccessibilityDelegate(row, new AccessibilityDelegateCompat() {
             @Override
             public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfoCompat info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
+                int blockedStateRes = blockedStateResSupplier.getAsInt();
+                if (blockedStateRes != 0) {
+                    info.setClickable(false);
+                    info.removeAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK);
+                    info.setStateDescription(getString(blockedStateRes));
+                    return;
+                }
                 info.setClassName(Button.class.getName());
-                int labelRes = envActionLabelRes(actionSupplier.get(), lastGmsPackageInstalled);
+                int labelRes = labelResSupplier.getAsInt();
                 if (labelRes != 0) {
                     info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                             AccessibilityNodeInfoCompat.ACTION_CLICK, getString(labelRes)));
                 }
             }
         });
+    }
+
+    private int gmsGuardQuickActionBlockedStateRes(GmsFreezeGuardUiModel.QuickActionMode mode) {
+        if (mode == GmsFreezeGuardUiModel.QuickActionMode.ADDING) {
+            return R.string.gms_guard_repairing;
+        }
+        if (mode == GmsFreezeGuardUiModel.QuickActionMode.CONNECTING) {
+            return R.string.shizuku_grant_connect_first;
+        }
+        return (grantingDiagnosticAccess || ShizukuBridge.isGrantInFlight())
+                ? R.string.shizuku_grant_working
+                : R.string.shizuku_connecting;
+    }
+
+    private static int gmsGuardQuickActionLabelRes(GmsFreezeGuardUiModel.QuickActionMode mode) {
+        if (mode == GmsFreezeGuardUiModel.QuickActionMode.ADDING) {
+            return R.string.gms_guard_adding_button;
+        }
+        if (mode == GmsFreezeGuardUiModel.QuickActionMode.CONNECTING) {
+            return R.string.shizuku_connecting;
+        }
+        if (mode == GmsFreezeGuardUiModel.QuickActionMode.ADD_IN_PLACE) {
+            return R.string.env_action_add_gms_guard;
+        }
+        return R.string.env_action_open_gms_guard;
+    }
+
+    private GmsFreezeGuardUiModel.QuickActionEvaluation evaluateCurrentGmsGuardQuickAction(boolean needsAttention) {
+        return GmsFreezeGuardUiModel.evaluateQuickAction(
+                needsAttention,
+                ShizukuBridge.isRunning(),
+                GmsFreezeGuard.isAddingInFlight(),
+                ShizukuBridge.isRequestingGuardPermission(),
+                isDiagnosticGrantBusy());
     }
 
     private static int envActionLabelRes(EnvironmentUiModel.ActionKind action, boolean gmsPackageInstalled) {
@@ -1502,6 +1577,7 @@ public class MainActivity extends AppCompatActivity {
             renderGmsGuardSettings(live.romSupported(), gmsReady, live.gmsListed());
         } else {
             lastEnvEval = live.eval();
+            lastEnvGuardQuickAction = evaluateCurrentGmsGuardQuickAction(live.eval().needsGmsGuardAttention());
         }
     }
 
@@ -1510,10 +1586,30 @@ public class MainActivity extends AppCompatActivity {
             handleEnvironmentAction(defaultKeepAliveFallbackAction(), null);
             return;
         }
+        boolean clickedGuardQuickAdd = lastEnvEval.keepAliveAction() == EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS
+                && lastEnvEval.needsGmsGuardAttention()
+                && lastEnvGuardQuickAction.usesInPlaceFlow();
         LiveEnvironmentCheck live = evaluateLiveEnvironmentSnapshot();
         if (live.eval().keepAliveAction() != lastEnvEval.keepAliveAction()
-                || live.eval().keepAliveDetail() != lastEnvEval.keepAliveDetail()) {
+                || live.eval().keepAliveDetail() != lastEnvEval.keepAliveDetail()
+                || live.eval().needsGmsGuardAttention() != lastEnvEval.needsGmsGuardAttention()) {
             applyLiveEnvironmentToUi(live);
+        }
+        if (clickedGuardQuickAdd) {
+            if (live.eval().needsGmsGuardAttention()) {
+                handleEnvironmentGmsGuardAction(true, live);
+                return;
+            }
+            if (Boolean.TRUE.equals(live.gmsListed())) {
+                AnalyticsRuntime.recordGmsUnrestrictedAction(this, "precheck", "already_listed");
+                message(getString(R.string.gms_guard_repair_already_listed), VigilToast.Tone.INFO);
+            }
+            return;
+        }
+        if (live.eval().keepAliveAction() == EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS
+                && live.eval().needsGmsGuardAttention()) {
+            handleEnvironmentGmsGuardAction(false, live);
+            return;
         }
         handleEnvironmentAction(live.eval().keepAliveAction(), live.eval().keepAliveDetail());
     }
@@ -1524,10 +1620,48 @@ public class MainActivity extends AppCompatActivity {
             openGmsGuardSettingsCard();
             return;
         }
+        boolean wasInPlaceQuickAdd = lastEnvEval.needsGmsGuardAttention()
+                && lastEnvGuardQuickAction.usesInPlaceFlow();
         LiveEnvironmentCheck live = evaluateLiveEnvironmentSnapshot();
-        if (!live.eval().needsGmsGuardAttention()
-                && live.eval().keepAliveAction() != EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS) {
+        if (live.eval().needsGmsGuardAttention()) {
+            handleEnvironmentGmsGuardAction(wasInPlaceQuickAdd, live);
+            return;
+        }
+        applyLiveEnvironmentToUi(live);
+        if (wasInPlaceQuickAdd) {
+            if (Boolean.TRUE.equals(live.gmsListed())) {
+                AnalyticsRuntime.recordGmsUnrestrictedAction(this, "precheck", "already_listed");
+                message(getString(R.string.gms_guard_repair_already_listed), VigilToast.Tone.INFO);
+            }
+            return;
+        }
+        if (live.eval().keepAliveAction() == EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS) {
+            AnalyticsRuntime.recordSettingsShortcutClick(this, "gms_unrestricted_card", "environment", null, null);
+            openGmsGuardSettingsCard();
+        }
+    }
+
+    private void handleEnvironmentGmsGuardAction(boolean wasInPlaceQuickAdd, LiveEnvironmentCheck live) {
+        if (GmsFreezeGuard.isAddingInFlight() || ShizukuBridge.isRequestingGuardPermission()) {
+            return;
+        }
+        if (ShizukuBridge.isRunning()) {
+            if (isDiagnosticGrantBusy()) {
+                return;
+            }
+            AnalyticsRuntime.recordSettingsShortcutClick(
+                    this, "gms_unrestricted_quick_add", "environment", null, null);
+            onGmsGuardAddClicked();
+            return;
+        }
+        if (wasInPlaceQuickAdd) {
             applyLiveEnvironmentToUi(live);
+            if (isDiagnosticGrantBusy()) {
+                return;
+            }
+            AnalyticsRuntime.recordSettingsShortcutClick(
+                    this, "gms_unrestricted_quick_add", "environment", null, null);
+            onGmsGuardAddClicked();
             return;
         }
         AnalyticsRuntime.recordSettingsShortcutClick(this, "gms_unrestricted_card", "environment", null, null);
@@ -1729,7 +1863,10 @@ public class MainActivity extends AppCompatActivity {
                 : (rawPolicy == null ? new SystemPushPolicy(null, null, null) : rawPolicy.withoutDiagnosticDumpSignals());
         EnvironmentUiModel.Evaluation eval = EnvironmentUiModel.evaluate(
                 probeState, policy, ownAccess, networkBusy, diagnosticsBusy, romSupported, gmsListed);
+        GmsFreezeGuardUiModel.QuickActionEvaluation guardQuickAction =
+                evaluateCurrentGmsGuardQuickAction(eval.needsGmsGuardAttention());
         lastEnvEval = eval;
+        lastEnvGuardQuickAction = guardQuickAction;
         lastEnvProbeState = probeState;
         lastEnvPolicy = policy;
         lastEnvNetworkBusy = networkBusy;
@@ -1811,8 +1948,16 @@ public class MainActivity extends AppCompatActivity {
                 formatGmsDetail(eval.gmsDetail()), errorColor, bodyColor);
         bindEnvRow(ui(R.id.envAutoSyncDot), ui(R.id.envAutoSyncStatus), eval.autoSyncTone(),
                 formatAutoSyncDetail(eval.autoSyncDetail()), errorColor, bodyColor);
-        bindEnvRow(ui(R.id.envGmsKeepAliveDot), ui(R.id.envGmsKeepAliveStatus), eval.keepAliveTone(),
-                formatKeepAliveDetail(eval.keepAliveDetail(), policy), errorColor, bodyColor);
+        boolean keepAliveGuardInProgress = eval.keepAliveAction() == EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS
+                && eval.needsGmsGuardAttention()
+                && (guardQuickAction.mode() == GmsFreezeGuardUiModel.QuickActionMode.ADDING
+                        || guardQuickAction.mode() == GmsFreezeGuardUiModel.QuickActionMode.CONNECTING);
+        EnvironmentUiModel.Tone keepAliveVisualTone = keepAliveGuardInProgress
+                ? EnvironmentUiModel.Tone.ADVISORY
+                : eval.keepAliveTone();
+        bindEnvRow(ui(R.id.envGmsKeepAliveDot), ui(R.id.envGmsKeepAliveStatus), keepAliveVisualTone,
+                formatKeepAliveDetail(eval.keepAliveDetail(), policy, guardQuickAction),
+                errorColor, bodyColor);
         bindEnvRow(ui(R.id.envDeepDozeDot), ui(R.id.envDeepDozeStatus), eval.deepDozeTone(),
                 formatDeepDozeDetail(eval.deepDozeDetail(), policy), errorColor, bodyColor);
 
@@ -1830,19 +1975,28 @@ public class MainActivity extends AppCompatActivity {
         syncActionBtn.setVisibility(eval.autoSyncTone() == EnvironmentUiModel.Tone.ANOMALY ? View.VISIBLE : View.GONE);
         boolean keepAliveApplicable = eval.keepAliveDetail() != EnvironmentUiModel.KeepAliveDetail.HIDDEN;
         int keepAliveBtnRes;
+        boolean keepAliveBtnEnabled = true;
         if (eval.keepAliveAction() == EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS) {
-            keepAliveBtnRes = R.string.env_action_open_gms_guard;
+            keepAliveBtnRes = eval.needsGmsGuardAttention()
+                    ? gmsGuardQuickActionLabelRes(guardQuickAction.mode())
+                    : R.string.env_action_open_gms_guard;
+            keepAliveBtnEnabled = !eval.needsGmsGuardAttention() || guardQuickAction.enabled();
         } else if (eval.keepAliveAction() == EnvironmentUiModel.ActionKind.OPEN_GMS_DOZE_SETTINGS) {
             keepAliveBtnRes = R.string.env_action_gms_doze_settings;
         } else {
             keepAliveBtnRes = R.string.env_action_gms_battery;
         }
         keepAliveActionBtn.setText(keepAliveBtnRes);
+        keepAliveActionBtn.setEnabled(keepAliveBtnEnabled);
         keepAliveActionBtn.setVisibility(
                 keepAliveApplicable && eval.keepAliveTone() == EnvironmentUiModel.Tone.ANOMALY ? View.VISIBLE : View.GONE);
         boolean showSecondaryGuardBtn = keepAliveApplicable
                 && eval.needsGmsGuardAttention()
                 && eval.keepAliveAction() != EnvironmentUiModel.ActionKind.OPEN_GMS_GUARD_SETTINGS;
+        gmsGuardActionBtn.setText(showSecondaryGuardBtn
+                ? gmsGuardQuickActionLabelRes(guardQuickAction.mode())
+                : R.string.env_action_open_gms_guard);
+        gmsGuardActionBtn.setEnabled(!showSecondaryGuardBtn || guardQuickAction.enabled());
         gmsGuardActionBtn.setVisibility(showSecondaryGuardBtn ? View.VISIBLE : View.GONE);
         actionsRow.setVisibility(eval.hasActionableAnomalies() ? View.VISIBLE : View.GONE);
 
@@ -2016,7 +2170,8 @@ public class MainActivity extends AppCompatActivity {
 
     private String formatKeepAliveDetail(
             EnvironmentUiModel.KeepAliveDetail detail,
-            SystemPushPolicy policy) {
+            SystemPushPolicy policy,
+            GmsFreezeGuardUiModel.QuickActionEvaluation guardQuickAction) {
         switch (detail) {
             case OK_FULL: return getString(R.string.env_gms_keepalive_ok_full);
             case OK_DOZE: return getString(R.string.env_gms_keepalive_ok_doze);
@@ -2028,9 +2183,10 @@ public class MainActivity extends AppCompatActivity {
             case HYPEROS_UNGRANTED_LISTED: return getString(R.string.env_gms_keepalive_hyperos_ungranted_listed);
             case HYPEROS_UNGRANTED_UNAVAILABLE:
                 return getString(R.string.env_gms_keepalive_hyperos_ungranted_unavailable);
-            case HYPEROS_UNLISTED: return getString(R.string.env_gms_keepalive_hyperos_unlisted);
+            case HYPEROS_UNLISTED:
+                return formatHyperOsUnlistedPrimaryLine(guardQuickAction);
             case HYPEROS_UNLISTED_AND_FREEZER:
-                return getString(R.string.env_gms_keepalive_hyperos_unlisted) + "\n"
+                return formatHyperOsUnlistedPrimaryLine(guardQuickAction) + "\n"
                         + formatFreezerAnomaly(policy.gmsFreezer());
             case DOZE_ONLY: return getString(R.string.gms_doze_restricted_anomaly);
             case DOZE_AND_FREEZER:
@@ -2070,6 +2226,22 @@ public class MainActivity extends AppCompatActivity {
             default:
                 return getString(R.string.unknown_state);
         }
+    }
+
+    private String formatHyperOsUnlistedPrimaryLine(GmsFreezeGuardUiModel.QuickActionEvaluation guardQuickAction) {
+        if (guardQuickAction != null) {
+            if (guardQuickAction.mode() == GmsFreezeGuardUiModel.QuickActionMode.ADDING) {
+                return getString(R.string.gms_guard_repairing);
+            }
+            if (guardQuickAction.mode() == GmsFreezeGuardUiModel.QuickActionMode.CONNECTING) {
+                return getString(R.string.shizuku_grant_connect_first);
+            }
+            if (guardQuickAction.mode() == GmsFreezeGuardUiModel.QuickActionMode.ADD_IN_PLACE
+                    && guardQuickAction.enabled()) {
+                return getString(R.string.env_gms_keepalive_hyperos_unlisted_shizuku_ready);
+            }
+        }
+        return getString(R.string.env_gms_keepalive_hyperos_unlisted);
     }
 
     private String formatDeepDozeDetail(EnvironmentUiModel.DeepDozeDetail detail, SystemPushPolicy policy) {
@@ -3325,9 +3497,14 @@ public class MainActivity extends AppCompatActivity {
                 if (isActiveSheet && !postBatteryToastActionConsumed
                         && resumed && !isFinishing() && !isDestroyed()
                         && (noAutoTimeout || remainingMs >= POST_BATTERY_MIGRATE_MIN_REMAINING_MS)) {
+                    final long migrationGeneration = postBatteryToastGeneration;
                     connectionHandler.post(() -> {
                         if (resumed && !isFinishing() && !isDestroyed()
-                                && !postBatteryToastActionConsumed && activeAppSheet == null) {
+                                && !postBatteryToastActionConsumed && activeAppSheet == null
+                                && migrationGeneration == postBatteryToastGeneration
+                                && GmsFreezeGuard.isHyperOsDevice()
+                                && Boolean.TRUE.equals(gmsAvailableReader.get())
+                                && Boolean.FALSE.equals(gmsListedReader.get())) {
                             showPostBatteryGmsResetToast(remainingMs, noAutoTimeout, true, true, false);
                         }
                     });
@@ -3609,6 +3786,44 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void dismissPostBatteryGmsResetToast() {
+        postBatteryToastGeneration++;
+        postBatteryToastSheet = null;
+        postBatteryToastRemainingMs = 0L;
+        postBatteryToastNoAutoTimeout = false;
+        if (activePostBatteryGmsToast != null) {
+            VigilToast toast = activePostBatteryGmsToast;
+            activePostBatteryGmsToast = null;
+            toast.dismissImmediate();
+        }
+    }
+
+    private static int postBatteryToastActionLabelRes(GmsFreezeGuardUiModel.QuickActionMode mode) {
+        if (mode == GmsFreezeGuardUiModel.QuickActionMode.ADDING) {
+            return R.string.gms_guard_adding_button;
+        }
+        if (mode == GmsFreezeGuardUiModel.QuickActionMode.CONNECTING) {
+            return R.string.shizuku_connecting;
+        }
+        if (mode == GmsFreezeGuardUiModel.QuickActionMode.ADD_IN_PLACE) {
+            return R.string.gms_guard_reset_alert_quick_action;
+        }
+        return R.string.gms_guard_reset_alert_action;
+    }
+
+    private void syncPostBatteryGmsResetToastAction() {
+        VigilToast toast = activePostBatteryGmsToast;
+        if (toast == null || !toast.isShowing()) return;
+        View root = toast.getView();
+        if (root == null) return;
+        View actionView = root.findViewById(R.id.vigilToastAction);
+        if (!(actionView instanceof TextView actionBtn)) return;
+        GmsFreezeGuardUiModel.QuickActionEvaluation quickAction = evaluateCurrentGmsGuardQuickAction(true);
+        actionBtn.setText(postBatteryToastActionLabelRes(quickAction.mode()));
+        actionBtn.setEnabled(quickAction.enabled());
+        actionBtn.setAlpha(quickAction.enabled() ? 1f : 0.48f);
+    }
+
     private void showPostBatteryGmsResetToast(
             long durationMs,
             boolean noAutoTimeout,
@@ -3616,18 +3831,18 @@ public class MainActivity extends AppCompatActivity {
             boolean forceRoot,
             boolean animateEnter) {
         if (isFinishing() || isDestroyed()) return;
-        if (activePostBatteryGmsToast != null) {
-            activePostBatteryGmsToast.dismissImmediate();
-            activePostBatteryGmsToast = null;
-        }
+        dismissPostBatteryGmsResetToast();
         final BottomSheetDialog targetSheet = forceRoot ? null : activeAppSheet;
+        final GmsFreezeGuardUiModel.QuickActionEvaluation initialQuickAction =
+                evaluateCurrentGmsGuardQuickAction(true);
         final VigilToast[] holder = {null};
         VigilToast.Builder builder = VigilToast.builder(targetSheet, this)
                 .setMessage(R.string.gms_guard_reset_alert_message)
                 .setTone(VigilToast.Tone.WARNING)
                 .setBottomAnchor(ui(R.id.bottomNav))
                 .setAnimateEnter(animateEnter)
-                .setAction(R.string.gms_guard_reset_alert_action, v -> {
+                .setAction(postBatteryToastActionLabelRes(initialQuickAction.mode()), v -> {
+                    postBatteryToastGeneration++;
                     postBatteryToastActionConsumed = true;
                     postBatteryToastSheet = null;
                     postBatteryToastRemainingMs = 0L;
@@ -3636,11 +3851,38 @@ public class MainActivity extends AppCompatActivity {
                         activePostBatteryGmsToast = null;
                     }
                     if (isFinishing() || isDestroyed()) return;
-                    AnalyticsRuntime.recordSettingsShortcutClick(
-                            this, "gms_unrestricted_card", "post_battery_snackbar", null, null);
+                    if (!GmsFreezeGuard.isHyperOsDevice() || !Boolean.TRUE.equals(gmsAvailableReader.get())) {
+                        renderConnection();
+                        return;
+                    }
+                    Boolean listedNow = gmsListedReader.get();
+                    if (Boolean.TRUE.equals(listedNow)) {
+                        AnalyticsRuntime.recordGmsUnrestrictedAction(this, "precheck", "already_listed");
+                        renderConnection();
+                        showSheetMessage(getString(R.string.gms_guard_repair_already_listed), VigilToast.Tone.INFO);
+                        return;
+                    }
+                    if (listedNow == null) {
+                        renderConnection();
+                        return;
+                    }
+                    GmsFreezeGuardUiModel.QuickActionEvaluation liveQuick =
+                            evaluateCurrentGmsGuardQuickAction(true);
+                    if (!liveQuick.enabled()) {
+                        renderConnection();
+                        return;
+                    }
                     if (activeAppSheet != null && activeAppSheet.isShowing()) {
                         activeAppSheet.dismiss();
                     }
+                    if (liveQuick.mode() == GmsFreezeGuardUiModel.QuickActionMode.ADD_IN_PLACE) {
+                        AnalyticsRuntime.recordSettingsShortcutClick(
+                                this, "gms_unrestricted_quick_add", "post_battery_snackbar", null, null);
+                        onGmsGuardAddClicked();
+                        return;
+                    }
+                    AnalyticsRuntime.recordSettingsShortcutClick(
+                            this, "gms_unrestricted_card", "post_battery_snackbar", null, null);
                     openGmsGuardSettingsCard("post_battery_gms_alert");
                 })
                 .setCallback(new VigilToast.Callback() {
@@ -3672,6 +3914,7 @@ public class MainActivity extends AppCompatActivity {
         postBatteryToastActionConsumed = false;
         postBatteryToastRemainingMs = toast.getRemainingDurationMs();
         postBatteryToastNoAutoTimeout = toast.isNoAutoTimeout();
+        syncPostBatteryGmsResetToastAction();
     }
 
     private void openGmsGuardSettingsCard() {
@@ -4075,10 +4318,16 @@ public class MainActivity extends AppCompatActivity {
             if (activeGmsGuardShizukuDialog != null && activeGmsGuardShizukuDialog.isShowing()) {
                 activeGmsGuardShizukuDialog.dismiss();
             }
-        } else if (activeGmsGuardShizukuDialog != null && activeGmsGuardShizukuDialog.isShowing()) {
-            if ((activeGmsGuardShizukuDialogKind == 1 && hasShizuku)
-                    || (activeGmsGuardShizukuDialogKind == 2 && shizukuRunning)) {
-                activeGmsGuardShizukuDialog.dismiss();
+            if (Boolean.TRUE.equals(gmsListed)) {
+                dismissPostBatteryGmsResetToast();
+            }
+        } else {
+            syncPostBatteryGmsResetToastAction();
+            if (activeGmsGuardShizukuDialog != null && activeGmsGuardShizukuDialog.isShowing()) {
+                if ((activeGmsGuardShizukuDialogKind == 1 && hasShizuku)
+                        || (activeGmsGuardShizukuDialogKind == 2 && shizukuRunning)) {
+                    activeGmsGuardShizukuDialog.dismiss();
+                }
             }
         }
 

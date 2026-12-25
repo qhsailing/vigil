@@ -5153,6 +5153,160 @@ public class PushDashboardTest {
   }
  }
 
+ @Test public void postBatteryGmsResetToastOffersInPlaceQuickAddWhenShizukuRunningAndDismissesWhenListed() {
+  Boolean originalHyperOs = GmsFreezeGuard.hyperOsOverrideForTest;
+  Boolean originalGmsAvail = GmsFreezeGuard.gmsAvailableOverrideForTest;
+  Boolean originalGmsListed = GmsFreezeGuard.gmsListedOverrideForTest;
+  GmsFreezeGuard.RpcRunner originalRpcRunner = GmsFreezeGuard.rpcRunnerForTest;
+  Boolean originalInstalled = ShizukuBridge.installedOverrideForTest;
+  Boolean originalRunning = ShizukuBridge.runningOverrideForTest;
+  Boolean originalAuthorized = ShizukuBridge.authorizedOverrideForTest;
+  MainActivity.BatterySettingsLauncher originalBatteryLauncher = activity.batterySettingsLauncher;
+  java.util.function.Supplier<Boolean> originalListedReader = activity.gmsListedReader;
+  java.util.function.Supplier<Boolean> originalAvailableReader = activity.gmsAvailableReader;
+  FcmAppScanner.AppEntry entry = new FcmAppScanner.AppEntry("com.example.battery.quick", "Quick Battery App", true);
+  AppDiagnostics sampleRow = new AppDiagnostics(
+          entry, 10503, AutostartStatusReader.Status.ENABLED, Boolean.FALSE,
+          Boolean.TRUE, Boolean.FALSE, Boolean.FALSE, Boolean.FALSE, false);
+  java.util.concurrent.atomic.AtomicInteger rpcCalls = new java.util.concurrent.atomic.AtomicInteger();
+  java.util.concurrent.atomic.AtomicReference<Boolean> listedState =
+          new java.util.concurrent.atomic.AtomicReference<>(Boolean.TRUE);
+  try {
+   GmsFreezeGuard.rpcRunnerForTest = timeoutMs -> {
+    rpcCalls.incrementAndGet();
+    listedState.set(Boolean.TRUE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.TRUE;
+    return new ShizukuBridge.GuardRpcResult(ShizukuBridge.GuardRpcStatus.APPLIED, false);
+   };
+   in.runOnMainSync(() -> {
+    GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
+    GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+    ShizukuBridge.installedOverrideForTest = Boolean.TRUE;
+    ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+    ShizukuBridge.authorizedOverrideForTest = Boolean.TRUE;
+    activity.gmsAvailableReader = () -> Boolean.TRUE;
+    activity.gmsListedReader = listedState::get;
+    activity.batterySettingsLauncher = (ctx, pkg) -> true;
+    activity.selectTab(R.id.nav_apps);
+
+    // 1) Shizuku running: post-battery reset toast exposes quick action and confirms in place on Apps tab.
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.TRUE;
+    activity.showApp(sampleRow);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    listedState.set(Boolean.FALSE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.FALSE;
+    in.callActivityOnResume(activity);
+
+    assertNotNull("Expected post-battery GMS reset toast", activity.activePostBatteryGmsToast);
+    assertTrue(activity.activePostBatteryGmsToast.isShowing());
+    TextView toastAction = activity.activePostBatteryGmsToast.getView().findViewById(R.id.vigilToastAction);
+    assertEquals(c.getString(R.string.gms_guard_reset_alert_quick_action), toastAction.getText().toString());
+    toastAction.performClick();
+
+    assertFalse("Sheet must dismiss before showing quick-add consent dialog",
+            activity.activeAppSheet != null && activity.activeAppSheet.isShowing());
+    assertEquals("Quick add from post-battery toast must stay on Apps tab", R.id.nav_apps, activity.currentTab());
+    assertNotNull("Expected in-place consent dialog", activity.activeGmsGuardConsentDialog);
+    assertTrue(activity.activeGmsGuardConsentDialog.isShowing());
+    activity.activeGmsGuardConsentDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+   });
+   in.waitForIdleSync();
+   GmsFreezeGuard.awaitWorkerIdleForTest();
+   assertEquals(1, rpcCalls.get());
+   in.runOnMainSync(() -> {
+    assertEquals(R.id.nav_apps, activity.currentTab());
+
+    // 2) Live Shizuku status change updates toast button label & action dynamically (split-screen start/stop).
+    ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+    listedState.set(Boolean.TRUE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.TRUE;
+    activity.showApp(sampleRow);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    listedState.set(Boolean.FALSE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.FALSE;
+    in.callActivityOnResume(activity);
+    assertNotNull(activity.activePostBatteryGmsToast);
+    TextView dynamicAction = activity.activePostBatteryGmsToast.getView().findViewById(R.id.vigilToastAction);
+    assertEquals(c.getString(R.string.gms_guard_reset_alert_action), dynamicAction.getText().toString());
+    assertTrue(dynamicAction.isEnabled());
+
+    // Shizuku starts while toast is visible -> button upgrades to Add now and opens in-place consent.
+    ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+    activity.renderConnection();
+    assertEquals(c.getString(R.string.gms_guard_reset_alert_quick_action), dynamicAction.getText().toString());
+    assertTrue(dynamicAction.isEnabled());
+    dynamicAction.performClick();
+    assertEquals(R.id.nav_apps, activity.currentTab());
+    assertNotNull(activity.activeGmsGuardConsentDialog);
+    activity.activeGmsGuardConsentDialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick();
+
+    // 3) Stale post-battery toast dismisses automatically once Play services becomes listed again,
+    //    and a queued sheet-dismiss migration never resurrects it after GMS recovers.
+    listedState.set(Boolean.TRUE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.TRUE;
+    activity.showApp(sampleRow);
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    listedState.set(Boolean.FALSE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.FALSE;
+    in.callActivityOnResume(activity);
+    assertNotNull(activity.activePostBatteryGmsToast);
+    assertTrue(activity.activePostBatteryGmsToast.isShowing());
+
+    listedState.set(Boolean.TRUE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.TRUE;
+    activity.renderConnection();
+    assertNull("Post-battery reset toast must dismiss once GMS is listed again",
+            activity.activePostBatteryGmsToast);
+
+    // Trigger again, dismiss sheet to enqueue migration, then recover GMS before posted runnable runs.
+    listedState.set(Boolean.TRUE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.TRUE;
+    activity.activeAppSheet.findViewById(R.id.detailOpenBatteryBtn).performClick();
+    in.callActivityOnPause(activity);
+    listedState.set(Boolean.FALSE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.FALSE;
+    in.callActivityOnResume(activity);
+    assertNotNull(activity.activePostBatteryGmsToast);
+    activity.activeAppSheet.dismiss();
+    listedState.set(Boolean.TRUE);
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.TRUE;
+    activity.renderConnection();
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertNull("Queued sheet-dismiss migration must not resurrect toast after GMS recovers",
+            activity.activePostBatteryGmsToast);
+   });
+  } finally {
+   GmsFreezeGuard.awaitWorkerIdleForTest();
+   GmsFreezeGuard.hyperOsOverrideForTest = originalHyperOs;
+   GmsFreezeGuard.gmsAvailableOverrideForTest = originalGmsAvail;
+   GmsFreezeGuard.gmsListedOverrideForTest = originalGmsListed;
+   GmsFreezeGuard.rpcRunnerForTest = originalRpcRunner;
+   ShizukuBridge.installedOverrideForTest = originalInstalled;
+   ShizukuBridge.runningOverrideForTest = originalRunning;
+   ShizukuBridge.authorizedOverrideForTest = originalAuthorized;
+   in.runOnMainSync(() -> {
+    activity.batterySettingsLauncher = originalBatteryLauncher;
+    activity.gmsListedReader = originalListedReader;
+    activity.gmsAvailableReader = originalAvailableReader;
+    if (activity.activeGmsGuardConsentDialog != null && activity.activeGmsGuardConsentDialog.isShowing()) {
+     activity.activeGmsGuardConsentDialog.dismiss();
+    }
+    if (activity.activeAppSheet != null && activity.activeAppSheet.isShowing()) {
+     activity.activeAppSheet.dismiss();
+    }
+    if (activity.activePostBatteryGmsToast != null) {
+     activity.activePostBatteryGmsToast.dismissImmediate();
+     activity.activePostBatteryGmsToast = null;
+    }
+   });
+  }
+ }
+
  @Test public void lazyAppRefreshScansOnlyWatchedScopeByDefaultAndUpgradesCleanlyToShowAll() throws Exception {
   // Verify exact full-catalog count preservation deterministically (independent of stripped ATD preinstalls).
   FcmAppScanner.AppEntry syntheticWatched = new FcmAppScanner.AppEntry("com.example.lazy.one", "Lazy One", true);

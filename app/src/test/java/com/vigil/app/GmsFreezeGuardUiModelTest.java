@@ -86,4 +86,42 @@ public class GmsFreezeGuardUiModelTest {
         assertEquals(GmsFreezeGuardUiModel.ButtonState.ADD_IDLE, missing.buttonState());
         assertTrue(missing.showPitfallNote());
     }
+
+    @Test public void quickActionRoutesToInPlaceOnlyWhenUnlistedAndShizukuRunningOrInFlight() {
+        GmsFreezeGuardUiModel.QuickActionEvaluation noAttention = GmsFreezeGuardUiModel.evaluateQuickAction(
+                false, true, true, true, true);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.OPEN_SETTINGS, noAttention.mode());
+        assertTrue(noAttention.enabled());
+        assertFalse(noAttention.usesInPlaceFlow());
+
+        GmsFreezeGuardUiModel.QuickActionEvaluation adding = GmsFreezeGuardUiModel.evaluateQuickAction(
+                true, false, true, true, false);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.ADDING, adding.mode());
+        assertFalse(adding.enabled());
+        assertTrue(adding.usesInPlaceFlow());
+
+        GmsFreezeGuardUiModel.QuickActionEvaluation connecting = GmsFreezeGuardUiModel.evaluateQuickAction(
+                true, false, false, true, false);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.CONNECTING, connecting.mode());
+        assertFalse(connecting.enabled());
+        assertTrue(connecting.usesInPlaceFlow());
+
+        GmsFreezeGuardUiModel.QuickActionEvaluation inPlaceReady = GmsFreezeGuardUiModel.evaluateQuickAction(
+                true, true, false, false, false);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.ADD_IN_PLACE, inPlaceReady.mode());
+        assertTrue(inPlaceReady.enabled());
+        assertTrue(inPlaceReady.usesInPlaceFlow());
+
+        GmsFreezeGuardUiModel.QuickActionEvaluation inPlaceGrantBusy = GmsFreezeGuardUiModel.evaluateQuickAction(
+                true, true, false, false, true);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.ADD_IN_PLACE, inPlaceGrantBusy.mode());
+        assertFalse(inPlaceGrantBusy.enabled());
+        assertTrue(inPlaceGrantBusy.usesInPlaceFlow());
+
+        GmsFreezeGuardUiModel.QuickActionEvaluation stopped = GmsFreezeGuardUiModel.evaluateQuickAction(
+                true, false, false, false, true);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.OPEN_SETTINGS, stopped.mode());
+        assertTrue(stopped.enabled());
+        assertFalse(stopped.usesInPlaceFlow());
+    }
 }
