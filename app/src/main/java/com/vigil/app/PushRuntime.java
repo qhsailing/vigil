@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /** Event-driven read-only snapshots. No foreground service, alarms or whitelist writes. */
@@ -24,6 +25,11 @@ final class PushRuntime {
     private static final ExecutorService NETWORK_WORKER = Executors.newSingleThreadExecutor();
     private static final CopyOnWriteArraySet<Runnable> LISTENERS = new CopyOnWriteArraySet<>();
     private static final CopyOnWriteArraySet<Runnable> FOREGROUND_LISTENERS = new CopyOnWriteArraySet<>();
+    private static final AtomicBoolean NOTIFICATION_PENDING = new AtomicBoolean();
+    private static final Runnable NOTIFY_LISTENERS = () -> {
+        NOTIFICATION_PENDING.set(false);
+        for (Runnable listener : LISTENERS) listener.run();
+    };
     private static boolean initialized, busy, pendingCheck, pendingRecovery, refreshing;
     private static boolean monitoringEnabled = true;
     private static boolean pendingNetworkProbe;
@@ -118,7 +124,10 @@ final class PushRuntime {
     static boolean hasForegroundListener() {
         return !FOREGROUND_LISTENERS.isEmpty();
     }
-    private static void changed() { MAIN.post(() -> { for (Runnable listener : LISTENERS) listener.run(); }); }
+    private static void changed() {
+        // Listeners read current snapshots, so changes queued together need only one dispatch.
+        if (NOTIFICATION_PENDING.compareAndSet(false, true)) MAIN.post(NOTIFY_LISTENERS);
+    }
     static void signal() { changed(); }
 
     static void clearPrivilegedPolicySignals() {

@@ -85,9 +85,17 @@
 
         <include layout="@layout/tab_connection" />
 
-        <include layout="@layout/tab_apps" />
+        <ViewStub
+            android:id="@+id/appsTabStub"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout="@layout/tab_apps" />
 
-        <include layout="@layout/tab_settings" />
+        <ViewStub
+            android:id="@+id/settingsTabStub"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout="@layout/tab_settings" />
     </FrameLayout>
 
     <com.google.android.material.bottomnavigation.BottomNavigationView

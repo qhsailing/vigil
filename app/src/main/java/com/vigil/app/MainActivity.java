@@ -48,6 +48,8 @@ import java.util.function.Supplier;
 /** Permission-free checks first; optional app-owned diagnostic reads are explicitly attributed. */
 public class MainActivity extends AppCompatActivity {
     private static final String STATE_SELECTED_TAB = "selected_tab";
+    private static final String STATE_APPS_TAB_INFLATED = "apps_tab_inflated";
+    private static final String STATE_SETTINGS_TAB_INFLATED = "settings_tab_inflated";
     private static final String STATE_RECONNECT_ROW_VISIBLE = "reconnect_row_visible";
     private static final String STATE_ENV_EXPANDED = "env_expanded";
     private static final String STATE_GUARD_PERM_REQUEST_ID = "guard_perm_request_id";
@@ -89,6 +91,8 @@ public class MainActivity extends AppCompatActivity {
     private int selectedTabId = R.id.nav_connection;
     private boolean syncingBottomNav;
     private Parcelable restoredListState;
+    private View appsTab;
+    private View settingsTab;
     private RecyclerView list;
     AppListAdapter appAdapter;
     AlertDialog shizukuConsentDialog;
@@ -325,9 +329,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void applyTabVisibility(int tabId) {
         boolean onConnection = tabId == R.id.nav_connection;
+        boolean onApps = tabId == R.id.nav_apps;
+        boolean onSettings = tabId == R.id.nav_settings;
+        boolean firstAppsVisit = onApps && appsTab == null;
+        if (firstAppsVisit) inflateAppsTab();
+        if (onSettings && settingsTab == null) inflateSettingsTab();
         ui(R.id.connectionScroll).setVisibility(onConnection ? View.VISIBLE : View.GONE);
-        ui(R.id.pageApps).setVisibility(tabId == R.id.nav_apps ? View.VISIBLE : View.GONE);
-        ui(R.id.settingsScroll).setVisibility(tabId == R.id.nav_settings ? View.VISIBLE : View.GONE);
+        if (appsTab != null) appsTab.setVisibility(onApps ? View.VISIBLE : View.GONE);
+        if (settingsTab != null) settingsTab.setVisibility(onSettings ? View.VISIBLE : View.GONE);
         View refreshBtn = ui(R.id.toolbarRefreshBtn);
         if (refreshBtn != null) {
             refreshBtn.setVisibility(onConnection ? View.VISIBLE : View.GONE);
@@ -336,12 +345,16 @@ public class MainActivity extends AppCompatActivity {
             clearToolbarRefreshUiState();
         }
         updateConnectionRefresh();
-        if (tabId == R.id.nav_apps) {
-            maybeRestoreListState();
-            syncVisibleAppsEvidence(PushRuntime.policySnapshot);
+        if (onApps) {
+            if (firstAppsVisit) {
+                renderApps();
+            } else {
+                maybeRestoreListState();
+                syncVisibleAppsEvidence(PushRuntime.policySnapshot);
+            }
         } else {
             cancelListEvidenceExpiry();
-            if (tabId == R.id.nav_settings && resumed) refreshDiagnosticGrantState();
+            if (onSettings && resumed) refreshDiagnosticGrantState();
             else if (onConnection && resumed) {
                 scheduleDisconnectGuidanceVisibilityCheck();
             }
@@ -370,13 +383,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void maybeRestoreListState() {
-        if (restoredListState == null) return;
+        if (restoredListState == null || selectedTabId != R.id.nav_apps) return;
         if (!appsLoaded && rows.isEmpty()) return;
         if (appAdapter.getItemCount() == 0) {
             restoredListState = null;
             return;
         }
-        if (selectedTabId != R.id.nav_apps) return;
         list.getLayoutManager().onRestoreInstanceState(restoredListState);
         restoredListState = null;
     }
@@ -434,13 +446,6 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         updateFlow.onCreate(state);
-        list = ui(R.id.scroll);
-        list.setLayoutManager(new LinearLayoutManager(this));
-        list.setSaveEnabled(false); // Restore after asynchronous app discovery, not against an empty adapter.
-        list.setItemAnimator(null);
-        list.addItemDecoration(edgeSpacingDecoration(0, dp(10)));
-        appAdapter = new AppListAdapter(this);
-        list.setAdapter(appAdapter);
         if (state != null) {
             if (state.containsKey(STATE_SELECTED_TAB)) {
                 selectedTabId = tabIdFromKey(state.getString(STATE_SELECTED_TAB));
@@ -468,7 +473,6 @@ public class MainActivity extends AppCompatActivity {
             return true;
         });
         bottomNav.setOnItemReselectedListener(item -> scrollTabToTop(item.getItemId()));
-        selectTab(selectedTabId);
         View toolbarContainer = ui(R.id.toolbarContainer);
         View pageContainer = ui(R.id.pageContainer);
         ViewCompat.setOnApplyWindowInsetsListener(toolbarContainer, (v, insets) -> {
@@ -569,6 +573,45 @@ public class MainActivity extends AppCompatActivity {
                 info.setClassName(Button.class.getName());
             }
         });
+        logExport = new DiagnosticLogExportController(this, new DiagnosticLogExportController.Host() {
+            @Override
+            public AnalyticsRuntime.ExportLogSurface analyticsSurface() {
+                return AnalyticsRuntime.ExportLogSurface.SETTINGS;
+            }
+
+            @Override
+            public void showMessage(String msg, VigilToast.Tone tone) {
+                message(msg, tone);
+            }
+
+            @Override
+            public void setExportBusy(boolean busy) {
+                MaterialButton btn = ui(R.id.settingsExportLogBtn);
+                if (btn != null) {
+                    btn.setEnabled(!busy);
+                }
+            }
+        });
+        // Restore the hierarchy of visited tabs before Android restores their view state.
+        if (state != null) {
+            if (state.getBoolean(STATE_APPS_TAB_INFLATED)) inflateAppsTab();
+            if (state.getBoolean(STATE_SETTINGS_TAB_INFLATED)) inflateSettingsTab();
+        }
+        PushRuntime.start(this);
+        selectTab(selectedTabId);
+        renderWatchedSummary();
+        handleLaunchActions();
+    }
+
+    private void inflateAppsTab() {
+        appsTab = this.<ViewStub>ui(R.id.appsTabStub).inflate();
+        list = ui(R.id.scroll);
+        list.setLayoutManager(new LinearLayoutManager(this));
+        list.setSaveEnabled(false); // Restore after asynchronous app discovery, not against an empty adapter.
+        list.setItemAnimator(null);
+        list.addItemDecoration(edgeSpacingDecoration(0, dp(10)));
+        appAdapter = new AppListAdapter(this);
+        list.setAdapter(appAdapter);
         ui(R.id.chooseAppsBtn).setOnClickListener(v -> chooseApps());
         ui(R.id.scanFcmAppsBtn).setOnClickListener(v -> {
             FcmAppScanner.invalidate();
@@ -611,6 +654,12 @@ public class MainActivity extends AppCompatActivity {
                     null,
                     lastRenderAppsEffectiveLoaded ? AnalyticsConfig.bucketSearchResultCount(appAdapter.getItemCount()) : null);
         });
+        syncAppsControlButtons();
+    }
+
+    private void inflateSettingsTab() {
+        settingsTab = this.<ViewStub>ui(R.id.settingsTabStub).inflate();
+        String mode = ThemeHelper.getMode(this);
         ui(R.id.addTileBtn).setOnClickListener(v -> addTile());
         ui(R.id.shizukuGrantBtn).setOnClickListener(v -> showShizukuGrant());
         ui(R.id.adbGrantBtn).setOnClickListener(v -> showAdbGrantDialog());
@@ -627,35 +676,11 @@ public class MainActivity extends AppCompatActivity {
         });
         ((TextView) ui(R.id.aboutVersionSummary)).setText(
                 getString(R.string.about_entry_summary, getString(R.string.app_name), BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE));
-        logExport = new DiagnosticLogExportController(this, new DiagnosticLogExportController.Host() {
-            @Override
-            public AnalyticsRuntime.ExportLogSurface analyticsSurface() {
-                return AnalyticsRuntime.ExportLogSurface.SETTINGS;
-            }
-
-            @Override
-            public void showMessage(String msg, VigilToast.Tone tone) {
-                message(msg, tone);
-            }
-
-            @Override
-            public void setExportBusy(boolean busy) {
-                MaterialButton btn = ui(R.id.settingsExportLogBtn);
-                if (btn != null) {
-                    btn.setEnabled(!busy);
-                }
-            }
-        });
         ui(R.id.settingsExportLogBtn).setOnClickListener(v -> logExport.startExport());
         ui(R.id.aboutCard).setOnClickListener(v -> startActivity(new Intent(this, AboutActivity.class)));
-        PushRuntime.start(this);
-        shizukuInstalled = ShizukuBridge.isInstalled(this);
-        renderConnection();
-        renderWatchedSummary();
-        syncAppsControlButtons();
-        handleLaunchActions();
-        renderUpdateIndicators();
+        renderTileSettings();
     }
+
     private void handleLaunchActions() {
         Intent launchIntent = getIntent();
         if (launchIntent == null) return;
@@ -895,6 +920,8 @@ public class MainActivity extends AppCompatActivity {
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString(STATE_SELECTED_TAB, tabKey(selectedTabId));
+        state.putBoolean(STATE_APPS_TAB_INFLATED, appsTab != null);
+        state.putBoolean(STATE_SETTINGS_TAB_INFLATED, settingsTab != null);
         state.putBoolean("show_all", showAll);
         state.putBoolean(STATE_ATTENTION_ONLY, attentionOnly);
         state.putBoolean(STATE_RECONNECT_ROW_VISIBLE, reconnectRowVisible);
@@ -904,8 +931,10 @@ public class MainActivity extends AppCompatActivity {
         state.putBoolean(STATE_PAUSED_AFTER_BATTERY_GMS_WATCH, pausedAfterBatteryGmsWatch);
         if (pendingScrollToTop) {
             state.remove("list_state");
-        } else {
-            state.putParcelable("list_state", restoredListState != null ? restoredListState : list.getLayoutManager().onSaveInstanceState());
+        } else if (restoredListState != null) {
+            state.putParcelable("list_state", restoredListState);
+        } else if (list != null) {
+            state.putParcelable("list_state", list.getLayoutManager().onSaveInstanceState());
         }
         updateFlow.onSaveInstanceState(state);
         super.onSaveInstanceState(state);
@@ -2504,13 +2533,14 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         boolean ownAccess = DirectGmsAccess.isReady(this);
-        boolean restrictedDenied = ownAccess && DirectGmsAccess.isRestrictedSettingsDenied(this);
         AnalyticsRuntime.observeAndRecordGrantState(this);
         boolean shizukuAvailable = !ownAccess && (shizukuInstalled || ShizukuBridge.isBinderAlive());
         if ((ownAccess || shizukuAvailable) &&
                 activeShizukuMissingDialog != null && activeShizukuMissingDialog.isShowing()) {
             activeShizukuMissingDialog.dismiss();
         }
+        if (settingsTab == null) return;
+        boolean restrictedDenied = ownAccess && DirectGmsAccess.isRestrictedSettingsDenied(this);
         set(R.id.directGrantText, getString(ownAccess
                 ? (restrictedDenied ? R.string.direct_grant_ready_restricted_warning : R.string.direct_grant_ready)
                 : (shizukuAvailable ? R.string.direct_grant_missing : R.string.direct_grant_missing_no_shizuku)));
@@ -3088,7 +3118,7 @@ public class MainActivity extends AppCompatActivity {
         pendingScrollToTop = true;
         AppBarLayout controlsBar = ui(R.id.appsControlsBar);
         if (controlsBar != null) controlsBar.setExpanded(true, false);
-        list.scrollToPosition(0);
+        if (list != null) list.scrollToPosition(0);
         connectionHandler.post(() -> {
             if (scrollToTopToken == token) {
                 pendingScrollToTop = false;
@@ -3124,6 +3154,25 @@ public class MainActivity extends AppCompatActivity {
         }
         boolean effectiveAppsLoaded = appsLoaded && !scopeUpgradeNeeded;
         lastRenderAppsEffectiveLoaded = effectiveAppsLoaded;
+        if (appsTab != null) {
+            renderAppsTab(chosen, effectiveAppsLoaded, externalRowsInjected);
+        }
+        renderWatchedSummary(chosen);
+        refreshActiveAppSheetFromRows(chosen);
+        if (effectiveAppsLoaded) {
+            maybeRecordDiagnosticSnapshot(false);
+            AnalyticsRuntime.maybeSampleWatchedApps(
+                    this,
+                    rows,
+                    chosen,
+                    PushRuntime.policySnapshot,
+                    EnhancedRuntime.snapshot(this),
+                    envAccessChecker.getAsBoolean(),
+                    GmsFreezeGuard.isHyperOsDevice());
+        }
+    }
+
+    private void renderAppsTab(Set<String> chosen, boolean effectiveAppsLoaded, boolean externalRowsInjected) {
         AppsTabPolicy.Evaluation eval = externalRowsInjected
                 ? AppsTabPolicy.evaluate(rows, chosen, showAll, attentionOnly, appsLoaded)
                 : AppsTabPolicy.evaluate(apps, rows, chosen, showAll, attentionOnly, effectiveAppsLoaded);
@@ -3198,19 +3247,6 @@ public class MainActivity extends AppCompatActivity {
         appAdapter.submit(eval.visibleRows(), chosen, listEvidence.byPackage());
         scheduleListEvidenceExpiry(listEvidence.earliestExpiryElapsed(), listEvidence.nowElapsed());
         maybeRestoreListState();
-        renderWatchedSummary(chosen);
-        refreshActiveAppSheetFromRows(chosen);
-        if (effectiveAppsLoaded) {
-            maybeRecordDiagnosticSnapshot(false);
-            AnalyticsRuntime.maybeSampleWatchedApps(
-                    this,
-                    rows,
-                    chosen,
-                    PushRuntime.policySnapshot,
-                    EnhancedRuntime.snapshot(this),
-                    envAccessChecker.getAsBoolean(),
-                    GmsFreezeGuard.isHyperOsDevice());
-        }
     }
 
     private void cancelListEvidenceExpiry() {
@@ -4454,18 +4490,6 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void renderGmsGuardSettings(boolean romSupported, boolean gmsAvailable, Boolean gmsListed) {
-        View card = ui(R.id.gmsGuardCard);
-        View statusDot = ui(R.id.gmsGuardStatusDot);
-        TextView statusView = ui(R.id.gmsGuardStatusText);
-        MaterialButton addBtn = ui(R.id.gmsGuardAddBtn);
-        MaterialButton adbBtn = ui(R.id.gmsGuardAdbBtn);
-        View divider = ui(R.id.gmsGuardDivider);
-        View noteView = ui(R.id.gmsGuardNoteText);
-        if (card == null || statusDot == null || statusView == null || addBtn == null || adbBtn == null
-                || divider == null || noteView == null) {
-            return;
-        }
-
         renderUpdateIndicators();
 
         boolean addingInFlight = GmsFreezeGuard.isAddingInFlight();
@@ -4501,6 +4525,14 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        if (settingsTab == null) return;
+        View card = ui(R.id.gmsGuardCard);
+        View statusDot = ui(R.id.gmsGuardStatusDot);
+        TextView statusView = ui(R.id.gmsGuardStatusText);
+        MaterialButton addBtn = ui(R.id.gmsGuardAddBtn);
+        MaterialButton adbBtn = ui(R.id.gmsGuardAdbBtn);
+        View divider = ui(R.id.gmsGuardDivider);
+        View noteView = ui(R.id.gmsGuardNoteText);
         GmsFreezeGuardUiModel.Evaluation eval = GmsFreezeGuardUiModel.evaluate(new GmsFreezeGuardUiModel.Input(
                 romSupported,
                 gmsAvailable,
@@ -4561,6 +4593,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void renderTileSettings() {
+        if (settingsTab == null) return;
         boolean added = DiagnosticPreferences.isQuickSettingsTileAdded(this);
         ui(R.id.addTileBtn).setVisibility(added ? View.GONE : View.VISIBLE);
         ui(R.id.tileAddedStatus).setVisibility(added ? View.VISIBLE : View.GONE);

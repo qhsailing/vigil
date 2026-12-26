@@ -7,10 +7,10 @@ import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ImageView;
 import android.widget.TextView;
-import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.SortedList;
+import androidx.recyclerview.widget.SortedListAdapterCallback;
 import com.google.android.material.checkbox.MaterialCheckBox;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -22,9 +22,23 @@ final class AppPickerAdapter extends RecyclerView.Adapter<AppPickerAdapter.Holde
         void onToggle(String packageName, boolean checked);
     }
 
+    private record Item(FcmAppScanner.AppEntry app, boolean pinned, boolean checked) {}
+
     private final Context context;
     private final Listener listener;
-    private List<FcmAppScanner.AppEntry> items = Collections.emptyList();
+    private final SortedList<Item> items = new SortedList<>(Item.class, new SortedListAdapterCallback<Item>(this) {
+        @Override public int compare(Item a, Item b) {
+            return AppPickerFilter.compare(a.app(), a.pinned(), b.app(), b.pinned());
+        }
+        @Override public boolean areItemsTheSame(Item a, Item b) {
+            return a.app().packageName.equals(b.app().packageName);
+        }
+        @Override public boolean areContentsTheSame(Item a, Item b) {
+            return a.checked() == b.checked()
+                    && a.app().declaresFcm == b.app().declaresFcm
+                    && a.app().label.equals(b.app().label);
+        }
+    });
     private Set<String> selected = Collections.emptySet();
 
     AppPickerAdapter(Context context, Listener listener) {
@@ -32,28 +46,15 @@ final class AppPickerAdapter extends RecyclerView.Adapter<AppPickerAdapter.Holde
         this.listener = listener;
     }
 
-    void submit(List<FcmAppScanner.AppEntry> nextItems, Set<String> nextSelected) {
-        List<FcmAppScanner.AppEntry> before = items;
-        Set<String> oldSelected = selected;
-        List<FcmAppScanner.AppEntry> copy = new ArrayList<>(nextItems);
-        Set<String> selectedCopy = new HashSet<>(nextSelected);
-        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
-            @Override public int getOldListSize() { return before.size(); }
-            @Override public int getNewListSize() { return copy.size(); }
-            @Override public boolean areItemsTheSame(int oldPos, int newPos) {
-                return before.get(oldPos).packageName.equals(copy.get(newPos).packageName);
-            }
-            @Override public boolean areContentsTheSame(int oldPos, int newPos) {
-                FcmAppScanner.AppEntry a = before.get(oldPos);
-                FcmAppScanner.AppEntry b = copy.get(newPos);
-                return a.label.equals(b.label)
-                        && a.declaresFcm == b.declaresFcm
-                        && oldSelected.contains(a.packageName) == selectedCopy.contains(b.packageName);
-            }
-        });
-        items = copy;
-        selected = selectedCopy;
-        diff.dispatchUpdatesTo(this);
+    void submit(List<FcmAppScanner.AppEntry> nextItems, Set<String> nextSelected, Set<String> pinned) {
+        selected = new HashSet<>(nextSelected);
+        Item[] updated = new Item[nextItems.size()];
+        for (int i = 0; i < updated.length; i++) {
+            FcmAppScanner.AppEntry app = nextItems.get(i);
+            updated[i] = new Item(app, pinned.contains(app.packageName), selected.contains(app.packageName));
+        }
+        // Search results share a sort order. Merge adjacent insertions and removals by position.
+        items.replaceAll(updated, true);
     }
 
     @Override public int getItemCount() { return items.size(); }
@@ -66,8 +67,8 @@ final class AppPickerAdapter extends RecyclerView.Adapter<AppPickerAdapter.Holde
 
     @Override
     public void onBindViewHolder(Holder holder, int position) {
-        FcmAppScanner.AppEntry app = items.get(position);
-        boolean isChecked = selected.contains(app.packageName);
+        Item item = items.get(position);
+        FcmAppScanner.AppEntry app = item.app();
         holder.bound = app;
         holder.itemView.setTag("picker:" + app.packageName);
         holder.icon.setImageDrawable(AppIconCache.load(context, app.packageName));
@@ -75,7 +76,7 @@ final class AppPickerAdapter extends RecyclerView.Adapter<AppPickerAdapter.Holde
         holder.subtitle.setText(app.declaresFcm
                 ? context.getString(R.string.picker_fcm_subtitle, app.packageName)
                 : app.packageName);
-        holder.checkBox.setChecked(isChecked);
+        holder.checkBox.setChecked(item.checked());
     }
 
     final class Holder extends RecyclerView.ViewHolder {

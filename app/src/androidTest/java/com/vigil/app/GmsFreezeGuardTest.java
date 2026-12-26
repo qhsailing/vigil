@@ -1275,8 +1275,6 @@ public class GmsFreezeGuardTest {
                                     ? context.getString(R.string.env_action_gms_doze_settings)
                                             .equals(((Button) act.ui(R.id.envKeepAliveActionBtn)).getText().toString())
                                     : act.ui(R.id.envKeepAliveActionBtn).getVisibility() == View.GONE)
-                            && context.getString(R.string.gms_guard_status_protected)
-                                    .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString())
                             && ((BottomNavigationView) act.ui(R.id.bottomNav)).getBadge(R.id.nav_settings) == null);
             in.runOnMainSync(() -> {
                 act.setEnvironmentExpanded(true);
@@ -1285,6 +1283,10 @@ public class GmsFreezeGuardTest {
                         ((TextView) act.ui(R.id.envStatusBadge)).getText().toString());
                 assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_ok_full),
                         ((TextView) act.ui(R.id.envGmsKeepAliveStatus)).getText().toString());
+                assertNull(act.ui(R.id.settingsScroll));
+                act.selectTab(R.id.nav_settings);
+                assertEquals(context.getString(R.string.gms_guard_status_protected),
+                        ((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString());
             });
         } finally {
             PushRuntime.policySnapshot = previousSnapshot;
