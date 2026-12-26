@@ -76,8 +76,8 @@ android {
         applicationId "com.vigil.app"
         minSdk 33
         targetSdk 37
-        versionCode 20
-        versionName "1.4.4"
+        versionCode 21
+        versionName "1.4.5"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField "String", "ANALYTICS_ENDPOINT", '""'
         buildConfigField "String", "ANALYTICS_API_KEY", '""'
