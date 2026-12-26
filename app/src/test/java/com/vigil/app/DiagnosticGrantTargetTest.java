@@ -76,6 +76,35 @@ public class DiagnosticGrantTargetTest {
             fail("Accepted negative user ID");
         } catch (IllegalArgumentException expected) { }
     }
+    @Test public void adbGmsGuardCommandTargetsCallerProfileAndAvoidsHostShellExpansion() {
+        String cmd0 = DiagnosticGrantTarget.adbGmsGuardCommand(0);
+        assertEquals(
+                "adb shell \"(pm path --user 0 " + BuildConfig.APPLICATION_ID
+                        + " | grep -Fq package:/ || (echo VIGIL_GMS_GUARD_ERROR: " + BuildConfig.APPLICATION_ID
+                        + " not found for user 0 && false))"
+                        + " && (pm path --user 0 " + BuildConfig.APPLICATION_ID
+                        + " | grep -F package:/ | head -n 1 | sed s/package:/CLASSPATH=/ | grep -F CLASSPATH=/"
+                        + " && echo app_process /system/bin " + GmsGuardAdbHelper.HELPER_CLASS + " 0"
+                        + " || echo false) | xargs env\"",
+                cmd0);
+        String cmd999 = DiagnosticGrantTarget.adbGmsGuardCommand(999);
+        assertTrue(cmd999.contains("pm path --user 999 " + BuildConfig.APPLICATION_ID));
+        assertTrue(cmd999.contains("not found for user 999"));
+        assertTrue(cmd999.contains("app_process /system/bin " + GmsGuardAdbHelper.HELPER_CLASS + " 999"));
+        for (String cmd : new String[]{cmd0, cmd999}) {
+            assertFalse("ADB command must be a single line", cmd.contains("\n") || cmd.contains("\r"));
+            for (String forbidden : new String[]{
+                    "$", "`", "'", "\\", "%", "!", "^", ";", ">", "<", "*", "?", "{", "}"}) {
+                assertFalse("Must not contain host-shell special char: " + forbidden, cmd.contains(forbidden));
+            }
+        }
+        for (int badUser : new int[]{-1, GmsGuardAdbHelper.MAX_USER_ID + 1}) {
+            try {
+                DiagnosticGrantTarget.adbGmsGuardCommand(badUser);
+                fail("Accepted invalid user ID: " + badUser);
+            } catch (IllegalArgumentException expected) { }
+        }
+    }
     @Test public void shizukuDownloadUrlFollowsLocaleScriptAndRegion() {
         String expectedEn = "https://shizuku.rikka.app/download/";
         String expectedZhHans = "https://shizuku.rikka.app/zh-hans/download/";

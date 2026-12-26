@@ -4,3 +4,7 @@
     public <init>();
     public <init>(android.content.Context);
 }
+# Explicit one-time ADB helper invoked via app_process from Settings -> Add via ADB.
+-keep class com.vigil.app.GmsGuardAdbHelper {
+    public static void main(java.lang.String[]);
+}

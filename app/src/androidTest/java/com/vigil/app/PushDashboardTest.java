@@ -2114,6 +2114,72 @@ public class PushDashboardTest {
    assertEquals(c.getString(R.string.tile_stale), tile.getSubtitle().toString());
   });
  }
+
+ @Test public void tileSurfacesHyperOsUnlistedAlertOnlyOnLiveVerdictsWithoutBreakingCoreLabels() {
+  Boolean originalHyperOs = GmsFreezeGuard.hyperOsOverrideForTest;
+  Boolean originalGmsAvail = GmsFreezeGuard.gmsAvailableOverrideForTest;
+  Boolean originalGmsListed = GmsFreezeGuard.gmsListedOverrideForTest;
+  try {
+   in.runOnMainSync(() -> {
+    long now = android.os.SystemClock.elapsedRealtime();
+    android.service.quicksettings.Tile tile = emptyPlatformTile();
+    GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
+    GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.FALSE;
+
+    // 1. Live CONNECTED verdict on unlisted HyperOS keeps active state + FCM · Connected label,
+    //    and surfaces tile_gms_unlisted in subtitle and accessibility descriptions.
+    EnhancedStatus.Snapshot connected = new EnhancedStatus.Snapshot(
+            EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, 42, now);
+    GuardTileService.applyState(c, tile, connected, now);
+    assertEquals(android.service.quicksettings.Tile.STATE_ACTIVE, tile.getState());
+    assertEquals(c.getString(R.string.tile_connected), tile.getLabel().toString());
+    assertEquals(c.getString(R.string.tile_gms_unlisted), tile.getSubtitle().toString());
+    String expectedConnectedDesc = c.getString(R.string.watched_summary_join,
+            c.getString(R.string.gms_connected), c.getString(R.string.tile_gms_unlisted));
+    assertEquals(expectedConnectedDesc, tile.getContentDescription().toString());
+    assertEquals(expectedConnectedDesc, tile.getStateDescription().toString());
+
+    // 2. Live DISCONNECTED verdict also surfaces tile_gms_unlisted without changing label/state.
+    EnhancedStatus.Snapshot disconnected = new EnhancedStatus.Snapshot(
+            EnhancedStatus.Access.READY, EnhancedStatus.Result.DISCONNECTED, 42, now);
+    GuardTileService.applyState(c, tile, disconnected, now);
+    assertEquals(android.service.quicksettings.Tile.STATE_INACTIVE, tile.getState());
+    assertEquals(c.getString(R.string.tile_disconnected), tile.getLabel().toString());
+    assertEquals(c.getString(R.string.tile_gms_unlisted), tile.getSubtitle().toString());
+
+    // 3. Non-verdict states never mask grant/checking/stale/unknown guidance.
+    GuardTileService.applyState(c, tile, new EnhancedStatus.Snapshot(
+            EnhancedStatus.Access.NOT_GRANTED, EnhancedStatus.Result.NOT_CHECKED, 0), now);
+    assertEquals(c.getString(R.string.tile_requires_access), tile.getSubtitle().toString());
+    GuardTileService.applyState(c, tile, new EnhancedStatus.Snapshot(
+            EnhancedStatus.Access.READY, EnhancedStatus.Result.CHECKING, 0, now), now);
+    assertEquals(c.getString(R.string.checking), tile.getSubtitle().toString());
+    GuardTileService.applyState(c, tile, new EnhancedStatus.Snapshot(
+            EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, 42, now - 15_000), now);
+    assertEquals(c.getString(R.string.tile_stale), tile.getSubtitle().toString());
+    GuardTileService.applyState(c, tile, new EnhancedStatus.Snapshot(
+            EnhancedStatus.Access.READY, EnhancedStatus.Result.NO_DATA, 42, now), now);
+    assertEquals(c.getString(R.string.tile_unknown_note), tile.getSubtitle().toString());
+
+    // 4. Restoring Play services to the list (or running on non-HyperOS) restores default subtitle & description.
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.TRUE;
+    GuardTileService.applyState(c, tile, connected, now);
+    assertEquals(c.getString(R.string.tile_recent_check), tile.getSubtitle().toString());
+    assertEquals(c.getString(R.string.gms_connected), tile.getContentDescription().toString());
+
+    GmsFreezeGuard.hyperOsOverrideForTest = Boolean.FALSE;
+    GmsFreezeGuard.gmsListedOverrideForTest = Boolean.FALSE;
+    GuardTileService.applyState(c, tile, connected, now);
+    assertEquals(c.getString(R.string.tile_recent_check), tile.getSubtitle().toString());
+    assertEquals(c.getString(R.string.gms_connected), tile.getContentDescription().toString());
+   });
+  } finally {
+   GmsFreezeGuard.hyperOsOverrideForTest = originalHyperOs;
+   GmsFreezeGuard.gmsAvailableOverrideForTest = originalGmsAvail;
+   GmsFreezeGuard.gmsListedOverrideForTest = originalGmsListed;
+  }
+ }
  @Test public void unrestrictedBatteryListExclusionStaysNeutralAcrossListSummaryBadgeAndSorting() {
   in.runOnMainSync(() -> {
    try {
@@ -5240,7 +5306,24 @@ public class PushDashboardTest {
     dynamicAction.performClick();
     assertEquals(R.id.nav_apps, activity.currentTab());
     assertNotNull(activity.activeGmsGuardConsentDialog);
-    activity.activeGmsGuardConsentDialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick();
+    // If Shizuku stops before consent confirmation, fallback keeps Open Settings and navigates to Settings card.
+    ShizukuBridge.installedOverrideForTest = Boolean.TRUE;
+    ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+    activity.activeGmsGuardConsentDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertNotNull("Expected Shizuku stopped fallback dialog", activity.activeGmsGuardShizukuDialog);
+    Button postBatteryFallbackBtn = activity.activeGmsGuardShizukuDialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL);
+    assertEquals(View.VISIBLE, postBatteryFallbackBtn.getVisibility());
+    assertEquals(c.getString(R.string.gms_guard_action_open_settings), postBatteryFallbackBtn.getText().toString());
+    postBatteryFallbackBtn.performClick();
+   });
+   in.waitForIdleSync();
+   in.runOnMainSync(() -> {
+    assertEquals(R.id.nav_settings, activity.currentTab());
+    activity.selectTab(R.id.nav_apps);
+    ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
 
     // 3) Stale post-battery toast dismisses automatically once Play services becomes listed again,
     //    and a queued sheet-dismiss migration never resurrects it after GMS recovers.
@@ -5295,6 +5378,9 @@ public class PushDashboardTest {
     activity.gmsAvailableReader = originalAvailableReader;
     if (activity.activeGmsGuardConsentDialog != null && activity.activeGmsGuardConsentDialog.isShowing()) {
      activity.activeGmsGuardConsentDialog.dismiss();
+    }
+    if (activity.activeGmsGuardShizukuDialog != null && activity.activeGmsGuardShizukuDialog.isShowing()) {
+     activity.activeGmsGuardShizukuDialog.dismiss();
     }
     if (activity.activeAppSheet != null && activity.activeAppSheet.isShowing()) {
      activity.activeAppSheet.dismiss();

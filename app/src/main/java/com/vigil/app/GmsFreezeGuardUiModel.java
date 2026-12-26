@@ -31,6 +31,7 @@ final class GmsFreezeGuardUiModel {
 
     enum QuickActionMode {
         OPEN_SETTINGS,
+        START_SHIZUKU,
         ADD_IN_PLACE,
         CONNECTING,
         ADDING
@@ -139,6 +140,22 @@ final class GmsFreezeGuardUiModel {
             boolean addingInFlight,
             boolean requestingPermission,
             boolean diagnosticGrantBusy) {
+        return evaluateQuickAction(
+                needsAttention,
+                false,
+                shizukuRunning,
+                addingInFlight,
+                requestingPermission,
+                diagnosticGrantBusy);
+    }
+
+    static QuickActionEvaluation evaluateQuickAction(
+            boolean needsAttention,
+            boolean shizukuInstalled,
+            boolean shizukuRunning,
+            boolean addingInFlight,
+            boolean requestingPermission,
+            boolean diagnosticGrantBusy) {
         if (!needsAttention) {
             return new QuickActionEvaluation(QuickActionMode.OPEN_SETTINGS, true);
         }
@@ -150,6 +167,9 @@ final class GmsFreezeGuardUiModel {
         }
         if (shizukuRunning) {
             return new QuickActionEvaluation(QuickActionMode.ADD_IN_PLACE, !diagnosticGrantBusy);
+        }
+        if (shizukuInstalled) {
+            return new QuickActionEvaluation(QuickActionMode.START_SHIZUKU, !diagnosticGrantBusy);
         }
         return new QuickActionEvaluation(QuickActionMode.OPEN_SETTINGS, true);
     }

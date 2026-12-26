@@ -379,6 +379,7 @@ public class GmsFreezeGuardTest {
                         statusView.getText().toString());
                 assertErrorPrefixSpanCount(statusView, 0, 0);
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardAdbBtn).getVisibility());
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardDivider).getVisibility());
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardNoteText).getVisibility());
             });
@@ -399,6 +400,7 @@ public class GmsFreezeGuardTest {
                         statusView.getText().toString());
                 assertErrorPrefixSpanCount(statusView, 0, 0);
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardAddBtn).getVisibility());
+                assertEquals(View.GONE, act.ui(R.id.gmsGuardAdbBtn).getVisibility());
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardDivider).getVisibility());
                 assertEquals(View.GONE, act.ui(R.id.gmsGuardNoteText).getVisibility());
             });
@@ -408,6 +410,7 @@ public class GmsFreezeGuardTest {
             putSystemWhitelist(user, "com.example.only");
             awaitCondition(5_000L, "Expected Settings card to show unlisted state once key is readable", () ->
                     act.ui(R.id.gmsGuardAddBtn).getVisibility() == View.VISIBLE
+                            && act.ui(R.id.gmsGuardAdbBtn).getVisibility() == View.VISIBLE
                             && context.getString(R.string.gms_guard_status_unlisted_no_shizuku)
                                     .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString())
                             && act.ui(R.id.gmsGuardNoteText).getVisibility() == View.VISIBLE);
@@ -431,6 +434,7 @@ public class GmsFreezeGuardTest {
             putSystemWhitelist(user, "com.example.only," + SystemPushPolicy.GMS_PACKAGE);
             awaitCondition(5_000L, "Expected Settings card to update live when GMS is added to MILLET list", () ->
                     act.ui(R.id.gmsGuardAddBtn).getVisibility() == View.GONE
+                            && act.ui(R.id.gmsGuardAdbBtn).getVisibility() == View.GONE
                             && context.getString(R.string.gms_guard_status_protected)
                                     .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString())
                             && act.ui(R.id.gmsGuardNoteText).getVisibility() == View.VISIBLE);
@@ -731,6 +735,8 @@ public class GmsFreezeGuardTest {
         String original = readSystemWhitelistRaw(user);
         GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
         GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+        ShizukuBridge.installedOverrideForTest = Boolean.FALSE;
+        ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
         MainActivity activity = null;
         PushRuntime.PolicySnapshot previousSnapshot = PushRuntime.policySnapshot;
         List<Intent> openedSettings = new ArrayList<>();
@@ -1292,6 +1298,286 @@ public class GmsFreezeGuardTest {
         }
     }
 
+    @Test public void environmentStartShizukuShortcutAndSettingsAdbDialogWorkEndToEnd() throws Exception {
+        requireEmulator();
+        int user = Process.myUid() / 100000;
+        String original = readSystemWhitelistRaw(user);
+        GmsFreezeGuard.hyperOsOverrideForTest = Boolean.TRUE;
+        GmsFreezeGuard.gmsAvailableOverrideForTest = Boolean.TRUE;
+        ShizukuBridge.installedOverrideForTest = Boolean.TRUE;
+        ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+        PushRuntime.PolicySnapshot previousSnapshot = PushRuntime.policySnapshot;
+        EnhancedRuntime.periodicRefreshPausedForTest = true;
+        PushRuntime.setMonitoringEnabledForTest(context, false);
+        MainActivity activity = null;
+        try {
+            putSystemWhitelist(user, "android,com.acme.one:0,@keep,com.acme.two");
+            activity = launchMain();
+            awaitRuntimeIdle();
+            final MainActivity act = activity;
+            GreezerParser.Report zeroFreeze = new GreezerParser.Report(0, null, false);
+            DeviceIdleParser.DeepDozeInfo normalDoze = new DeviceIdleParser.DeepDozeInfo(
+                    1_800_000L, 240_000L, 30_000L, 1_800_000L);
+            SystemPushPolicy healthyPolicy = SystemPushPolicy.evaluate(
+                    Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, zeroFreeze, normalDoze);
+            SystemPushPolicy dozeRestrictedPolicy = SystemPushPolicy.evaluate(
+                    Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, zeroFreeze, normalDoze);
+
+            // 1. Shizuku installed but stopped: Home Environment surfaces Start Shizuku shortcut + neutral Open Settings.
+            in.runOnMainSync(() -> {
+                act.envAccessChecker = () -> true;
+                act.selectTab(R.id.nav_connection);
+                act.setEnvironmentExpanded(false);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                TextView statusKeepAlive = act.ui(R.id.envGmsKeepAliveStatus);
+                Button actionBtn = act.ui(R.id.envKeepAliveActionBtn);
+                assertEquals(context.getString(R.string.env_gms_keepalive_hyperos_unlisted_shizuku_stopped),
+                        statusKeepAlive.getText().toString());
+                assertEquals(View.VISIBLE, actionBtn.getVisibility());
+                assertTrue(actionBtn.isEnabled());
+                assertEquals(context.getString(R.string.env_action_start_shizuku_gms_guard),
+                        actionBtn.getText().toString());
+                assertEquals(context.getString(R.string.env_action_start_shizuku_gms_guard),
+                        readClickA11yLabel(act.ui(R.id.envRowGmsKeepAlive)));
+
+                // Dual anomaly exposes Start Shizuku on the secondary button.
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, dozeRestrictedPolicy, true, false, false);
+                assertEquals(context.getString(R.string.env_action_start_shizuku_gms_guard),
+                        ((Button) act.ui(R.id.envGmsGuardActionBtn)).getText().toString());
+
+                // Tapping Start Shizuku on Connection opens guidance dialog in place with Open Settings neutral button.
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                actionBtn.performClick();
+                assertEquals(R.id.nav_connection, act.currentTab());
+                assertNull("Must not ask for consent before Shizuku runs", act.activeGmsGuardConsentDialog);
+                assertNotNull("Expected Shizuku stopped dialog from Connection", act.activeGmsGuardShizukuDialog);
+                assertTrue(act.activeGmsGuardShizukuDialog.isShowing());
+                Button positive = act.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_POSITIVE);
+                Button neutral = act.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                assertEquals(context.getString(R.string.gms_guard_action_open_shizuku), positive.getText().toString());
+                assertEquals(View.VISIBLE, neutral.getVisibility());
+                assertEquals(context.getString(R.string.gms_guard_action_open_settings), neutral.getText().toString());
+                neutral.performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertEquals(R.id.nav_settings, act.currentTab());
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardCard).getVisibility());
+                assertEquals(View.VISIBLE, act.ui(R.id.gmsGuardAdbBtn).getVisibility());
+                assertTrue(act.ui(R.id.gmsGuardAdbBtn).isEnabled());
+
+                // Returning to Connection: uninstalling Shizuku while stopped dialog is open auto-dismisses it.
+                act.selectTab(R.id.nav_connection);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                act.ui(R.id.envKeepAliveActionBtn).performClick();
+                assertNotNull(act.activeGmsGuardShizukuDialog);
+                ShizukuBridge.installedOverrideForTest = Boolean.FALSE;
+                ShizukuBridge.notifyChangedForTest();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertNull("Stopped dialog must auto-dismiss if Shizuku is uninstalled", act.activeGmsGuardShizukuDialog);
+
+                // Race: tapping Open Shizuku right after uninstall preserves the Open Settings fallback.
+                ShizukuBridge.installedOverrideForTest = Boolean.TRUE;
+                ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                act.ui(R.id.envKeepAliveActionBtn).performClick();
+                assertNotNull(act.activeGmsGuardShizukuDialog);
+                ShizukuBridge.installedOverrideForTest = Boolean.FALSE;
+                act.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertNotNull("Expected Shizuku missing fallback dialog", act.activeGmsGuardShizukuDialog);
+                assertTrue(act.activeGmsGuardShizukuDialog.isShowing());
+                assertEquals(context.getString(R.string.shizuku_get_action),
+                        act.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_POSITIVE).getText().toString());
+                Button fallbackNeutral = act.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                assertEquals(View.VISIBLE, fallbackNeutral.getVisibility());
+                assertEquals(context.getString(R.string.gms_guard_action_open_settings),
+                        fallbackNeutral.getText().toString());
+                act.activeGmsGuardShizukuDialog.dismiss();
+
+                // Race: stopping Shizuku after opening Consent from Connection preserves Open Settings fallback.
+                ShizukuBridge.installedOverrideForTest = Boolean.TRUE;
+                ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                act.ui(R.id.envKeepAliveActionBtn).performClick();
+                assertNotNull("Expected consent dialog when Shizuku is running", act.activeGmsGuardConsentDialog);
+                ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+                act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertNotNull("Expected Shizuku stopped dialog after mid-consent stop", act.activeGmsGuardShizukuDialog);
+                assertTrue(act.activeGmsGuardShizukuDialog.isShowing());
+                Button midConsentNeutral = act.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                assertEquals(View.VISIBLE, midConsentNeutral.getVisibility());
+                assertEquals(context.getString(R.string.gms_guard_action_open_settings),
+                        midConsentNeutral.getText().toString());
+
+                // Starting Shizuku auto-dismisses the stopped dialog & upgrades button.
+                ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+                ShizukuBridge.notifyChangedForTest();
+            });
+            in.waitForIdleSync();
+            in.runOnMainSync(() -> {
+                assertNull("Stopped dialog must auto-dismiss once Shizuku starts", act.activeGmsGuardShizukuDialog);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                assertEquals(context.getString(R.string.env_action_add_gms_guard),
+                        ((Button) act.ui(R.id.envKeepAliveActionBtn)).getText().toString());
+            });
+
+            // 2. Settings Add via ADB dialog displays safe single-line command, copies to clipboard, and
+            //    executing its inner shell command appends GMS while preserving non-standard entries verbatim.
+            PushRuntime.setMonitoringEnabledForTest(context, true);
+            ShizukuBridge.installedOverrideForTest = Boolean.FALSE;
+            ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+            String expectedCommand = DiagnosticGrantTarget.adbGmsGuardCommand(user);
+            String sentinel = "vigil-gms-adb-sentinel-" + SystemClock.elapsedRealtime();
+            String[] displayedCommand = new String[1];
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_settings);
+                act.renderConnection();
+                android.content.ClipboardManager cm = act.getSystemService(android.content.ClipboardManager.class);
+                assertNotNull(cm);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("sentinel", sentinel));
+                act.ui(R.id.gmsGuardAdbBtn).performClick();
+                assertNotNull("Expected ADB dialog for GMS guard", act.activeGmsGuardAdbDialog);
+                assertTrue(act.activeGmsGuardAdbDialog.isShowing());
+                TextView guide = act.activeGmsGuardAdbDialog.findViewById(R.id.adbGrantGuideText);
+                TextView cmdView = act.activeGmsGuardAdbDialog.findViewById(R.id.adbGrantCommands);
+                assertEquals(context.getString(R.string.gms_guard_adb_guide), guide.getText().toString());
+                displayedCommand[0] = cmdView.getText().toString();
+                assertEquals(expectedCommand, displayedCommand[0]);
+                // Test Copy button updates clipboard & dismisses dialog cleanly.
+                act.activeGmsGuardAdbDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+            java.util.concurrent.atomic.AtomicReference<String> copied = new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.atomic.AtomicReference<Boolean> dialogCleared =
+                    new java.util.concurrent.atomic.AtomicReference<>(false);
+            long clipDeadline = SystemClock.elapsedRealtime() + 5_000L;
+            do {
+                in.waitForIdleSync();
+                in.runOnMainSync(() -> {
+                    dialogCleared.set(act.activeGmsGuardAdbDialog == null);
+                    if (act.hasWindowFocus()) {
+                        android.content.ClipboardManager cm =
+                                act.getSystemService(android.content.ClipboardManager.class);
+                        android.content.ClipData clip = cm == null ? null : cm.getPrimaryClip();
+                        if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0).getText() != null) {
+                            copied.set(clip.getItemAt(0).getText().toString());
+                        }
+                    }
+                });
+                if (Boolean.TRUE.equals(dialogCleared.get()) && expectedCommand.equals(copied.get())) break;
+                SystemClock.sleep(50L);
+            } while (SystemClock.elapsedRealtime() < clipDeadline);
+            assertTrue("Copying ADB command should dismiss dialog", Boolean.TRUE.equals(dialogCleared.get()));
+            assertEquals(expectedCommand, copied.get());
+            in.runOnMainSync(() -> {
+                VigilToast toast = VigilToast.activeFor(act);
+                assertNotNull("Expected success toast after copying ADB command", toast);
+                assertEquals(VigilToast.Tone.SUCCESS, toast.getTone());
+                assertEquals(context.getString(R.string.gms_guard_adb_copied),
+                        ((TextView) toast.getView().findViewById(R.id.vigilToastMessage)).getText().toString());
+
+                // Reopen ADB dialog to verify external execution auto-dismisses it and flips card to Protected.
+                act.ui(R.id.gmsGuardAdbBtn).performClick();
+                assertNotNull(act.activeGmsGuardAdbDialog);
+                assertTrue(act.activeGmsGuardAdbDialog.isShowing());
+            });
+            assertTrue(displayedCommand[0].startsWith("adb shell \"") && displayedCommand[0].endsWith("\""));
+            String innerShellCmd = displayedCommand[0].substring("adb shell \"".length(), displayedCommand[0].length() - 1);
+            String appendOut = shellScript(innerShellCmd + "\necho EXIT=$?\n");
+            assertTrue("Expected exit 0 from ADB helper, got: " + appendOut, appendOut.contains("EXIT=0"));
+            assertTrue("Expected OK marker from ADB helper, got: " + appendOut,
+                    appendOut.contains(GmsGuardAdbHelper.SUCCESS_PREFIX));
+            assertEquals("android,com.acme.one:0,@keep,com.acme.two," + SystemPushPolicy.GMS_PACKAGE,
+                    readSystemWhitelistRaw(user));
+            awaitCondition(5_000L, "Expected ADB execution to auto-dismiss dialog and converge Settings card to Protected", () ->
+                    act.activeGmsGuardAdbDialog == null
+                            && act.ui(R.id.gmsGuardAddBtn).getVisibility() == View.GONE
+                            && act.ui(R.id.gmsGuardAdbBtn).getVisibility() == View.GONE
+                            && context.getString(R.string.gms_guard_status_protected)
+                                    .equals(((TextView) act.ui(R.id.gmsGuardStatusText)).getText().toString()));
+
+            // 3. Running ADB helper when GMS is already present is a no-op that preserves order verbatim.
+            String alreadyListed = "android," + SystemPushPolicy.GMS_PACKAGE + ",com.acme.one:0,@keep";
+            putSystemWhitelist(user, alreadyListed);
+            String noopOut = shellScript(innerShellCmd + "\necho EXIT=$?\n");
+            assertTrue("Expected exit 0 when already listed, got: " + noopOut, noopOut.contains("EXIT=0"));
+            assertTrue("Expected OK marker when already listed, got: " + noopOut,
+                    noopOut.contains(GmsGuardAdbHelper.SUCCESS_PREFIX));
+            assertEquals(alreadyListed, readSystemWhitelistRaw(user));
+
+            // 4. Running ADB helper when MILLET_NO_RESTRICT_APP is absent (null) reports error and exits non-zero.
+            deleteSystemWhitelist(user);
+            String absentOut = shellScript("(" + innerShellCmd + ") 2>&1\necho EXIT=$?\n");
+            assertFalse("Expected non-zero exit when key absent, got: " + absentOut, absentOut.contains("EXIT=0"));
+            assertTrue("Expected helper error message when key absent, got: " + absentOut,
+                    absentOut.contains("VIGIL_GMS_GUARD_ERROR: Whitelist key is absent on this ROM"));
+            assertEquals("null", readSystemWhitelistRaw(user));
+
+            // 5. Missing target package reports an explicit error and exits 1 without invoking helper.
+            String missingPkgCmd = innerShellCmd.replace(BuildConfig.APPLICATION_ID, "com.vigil.nonexistent");
+            String missingOut = shellScript("(" + missingPkgCmd + ") 2>&1\necho EXIT=$?\n");
+            assertTrue("Expected exit 1 when package missing, got: " + missingOut, missingOut.contains("EXIT=1"));
+            assertTrue("Expected explicit not-found error, got: " + missingOut,
+                    missingOut.contains("VIGIL_GMS_GUARD_ERROR: com.vigil.nonexistent not found for user " + user));
+
+            // 6. Async SHIZUKU_UNAVAILABLE outcome preserves fallback origin across Activity recreation.
+            putSystemWhitelist(user, "com.example.a");
+            ShizukuBridge.installedOverrideForTest = Boolean.TRUE;
+            ShizukuBridge.runningOverrideForTest = Boolean.TRUE;
+            ShizukuBridge.authorizedOverrideForTest = Boolean.TRUE;
+            CountDownLatch workerEntered = new CountDownLatch(1);
+            CountDownLatch releaseWorker = new CountDownLatch(1);
+            GmsFreezeGuard.rpcRunnerForTest = timeoutMs -> {
+                workerEntered.countDown();
+                try {
+                    releaseWorker.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                return new ShizukuBridge.GuardRpcResult(ShizukuBridge.GuardRpcStatus.SHIZUKU_UNAVAILABLE, false);
+            };
+            in.runOnMainSync(() -> {
+                act.selectTab(R.id.nav_connection);
+                act.renderEnvironment(NetworkProbe.State.REACHABLE, healthyPolicy, true, false, false);
+                act.ui(R.id.envKeepAliveActionBtn).performClick();
+                assertNotNull(act.activeGmsGuardConsentDialog);
+                act.activeGmsGuardConsentDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+            in.waitForIdleSync();
+            assertTrue("Expected helper worker to start", workerEntered.await(5, TimeUnit.SECONDS));
+            activity.finish();
+            in.waitForIdleSync();
+            activity = null;
+            ShizukuBridge.runningOverrideForTest = Boolean.FALSE;
+            releaseWorker.countDown();
+            GmsFreezeGuard.awaitWorkerIdleForTest();
+            MainActivity recreated = launchMain();
+            activity = recreated;
+            awaitCondition(5_000L, "Expected recreated activity to show Shizuku stopped dialog with Open Settings", () ->
+                    recreated.activeGmsGuardShizukuDialog != null
+                            && recreated.activeGmsGuardShizukuDialog.isShowing()
+                            && recreated.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_NEUTRAL).getVisibility() == View.VISIBLE
+                            && context.getString(R.string.gms_guard_action_open_settings)
+                                    .equals(recreated.activeGmsGuardShizukuDialog.getButton(DialogInterface.BUTTON_NEUTRAL).getText().toString()));
+            in.runOnMainSync(() -> recreated.activeGmsGuardShizukuDialog.dismiss());
+        } finally {
+            PushRuntime.policySnapshot = previousSnapshot;
+            EnhancedRuntime.periodicRefreshPausedForTest = false;
+            PushRuntime.setMonitoringEnabledForTest(context, true);
+            if (activity != null) {
+                activity.finish();
+                in.waitForIdleSync();
+            }
+            restoreSystemWhitelist(user, original);
+        }
+    }
     private static androidx.core.view.accessibility.AccessibilityNodeInfoCompat readA11yNodeInfo(View view) {
         androidx.core.view.accessibility.AccessibilityNodeInfoCompat info =
                 androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain();
@@ -1330,23 +1616,27 @@ public class GmsFreezeGuardTest {
         TextView title = root.findViewById(R.id.gmsGuardTitle);
         TextView status = root.findViewById(R.id.gmsGuardStatusText);
         Button addBtn = root.findViewById(R.id.gmsGuardAddBtn);
+        Button adbBtn = root.findViewById(R.id.gmsGuardAdbBtn);
         View divider = root.findViewById(R.id.gmsGuardDivider);
         TextView note = root.findViewById(R.id.gmsGuardNoteText);
 
         int widthPx = Math.round(320 * compactContext.getResources().getDisplayMetrics().density);
 
-        // State 1: Unlisted (button + pitfall note visible)
+        // State 1: Unlisted (both Shizuku & ADB buttons + pitfall note visible)
         card.setVisibility(View.VISIBLE);
         status.setText(R.string.gms_guard_status_unlisted_no_shizuku);
         addBtn.setVisibility(View.VISIBLE);
         addBtn.setText(R.string.gms_guard_add_action);
+        adbBtn.setVisibility(View.VISIBLE);
+        adbBtn.setText(R.string.gms_guard_adb_title);
         divider.setVisibility(View.VISIBLE);
         note.setVisibility(View.VISIBLE);
-        measureAndAssertNoEllipsis(root, card, widthPx, title, status, addBtn, note);
+        measureAndAssertNoEllipsis(root, card, widthPx, title, status, addBtn, adbBtn, note);
 
-        // State 2: Protected (button hidden, pitfall note visible)
+        // State 2: Protected (buttons hidden, pitfall note visible)
         status.setText(R.string.gms_guard_status_protected);
         addBtn.setVisibility(View.GONE);
+        adbBtn.setVisibility(View.GONE);
         measureAndAssertNoEllipsis(root, card, widthPx, title, status, note);
 
         // State 3: List unavailable (button and note hidden)
@@ -1384,6 +1674,19 @@ public class GmsFreezeGuardTest {
         keepAliveBtn.setText(R.string.env_action_gms_doze_settings);
         secondaryGuardBtn.setVisibility(View.VISIBLE);
         secondaryGuardBtn.setText(R.string.env_action_add_gms_guard);
+        measureAndAssertNoEllipsis(connRoot, envCard, widthPx, keepAliveBtn, secondaryGuardBtn);
+
+        // State 6: Connection tab Start Shizuku shortcut (installed but stopped) + dual-anomaly secondary button.
+        keepAliveStatus.setText(compactContext.getString(R.string.env_gms_keepalive_hyperos_unlisted_shizuku_stopped)
+                + "\n" + compactContext.getString(R.string.gms_freezer_anomaly_max_net, 12,
+                        compactContext.getString(R.string.duration_minutes_seconds, 18, 13)));
+        keepAliveBtn.setText(R.string.env_action_start_shizuku_gms_guard);
+        secondaryGuardBtn.setVisibility(View.GONE);
+        measureAndAssertNoEllipsis(connRoot, envCard, widthPx, keepAliveStatus, keepAliveBtn);
+
+        keepAliveBtn.setText(R.string.env_action_gms_doze_settings);
+        secondaryGuardBtn.setVisibility(View.VISIBLE);
+        secondaryGuardBtn.setText(R.string.env_action_start_shizuku_gms_guard);
         measureAndAssertNoEllipsis(connRoot, envCard, widthPx, keepAliveBtn, secondaryGuardBtn);
     }
 

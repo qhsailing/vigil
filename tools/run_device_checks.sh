@@ -46,6 +46,10 @@ adb push "$release_apk" /data/local/tmp/fcmguard-app.apk
 adb shell chmod 444 /data/local/tmp/fcmguard-app.apk
 adb shell "CLASSPATH=/data/local/tmp/fcmguard-app.apk:/data/local/tmp/fcmguard-test.apk app_process /system/bin com.vigil.app.ShellSettingsProbe ${shell_bitness_argument}" | tee artifacts/release-helper.log
 grep -Fq 'SHELL_SETTINGS_OK uid=2000' artifacts/release-helper.log
+# Verify the minified release APK retains GmsGuardAdbHelper.main without touching settings.
+adb shell "CLASSPATH=/data/local/tmp/fcmguard-app.apk app_process /system/bin com.vigil.app.GmsGuardAdbHelper invalid 2>&1; echo EXIT=\$?" | tee artifacts/release-adb-helper.log
+grep -Fq 'VIGIL_GMS_GUARD_ERROR: Expected a single non-negative user ID' artifacts/release-adb-helper.log
+grep -Fq 'EXIT=1' artifacts/release-adb-helper.log
 if [[ "${FCMGUARD_TEST_QUICK_SETTINGS:-false}" == "true" ]]; then
   python3 tools/check_gms_connection.py
 fi
@@ -66,7 +70,7 @@ for report in reports:
     tests += int(root.get('tests', '0'))
     for attribute in ('failures', 'errors', 'skipped'):
         assert int(root.get(attribute, '0')) == 0, f'{report}: {attribute}={root.get(attribute)}'
-assert tests >= 130, f'Expected the full device suite; only {tests} tests ran'
+assert tests >= 132, f'Expected the full device suite; only {tests} tests ran'
 print(f'Verified {tests} device tests passed')
 PY
 adb pull /sdcard/Download/Vigil/. artifacts/screenshots/

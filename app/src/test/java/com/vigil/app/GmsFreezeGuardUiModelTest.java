@@ -123,5 +123,55 @@ public class GmsFreezeGuardUiModelTest {
         assertEquals(GmsFreezeGuardUiModel.QuickActionMode.OPEN_SETTINGS, stopped.mode());
         assertTrue(stopped.enabled());
         assertFalse(stopped.usesInPlaceFlow());
+
+        GmsFreezeGuardUiModel.QuickActionEvaluation startShizukuReady = GmsFreezeGuardUiModel.evaluateQuickAction(
+                true, true, false, false, false, false);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.START_SHIZUKU, startShizukuReady.mode());
+        assertTrue(startShizukuReady.enabled());
+        assertTrue(startShizukuReady.usesInPlaceFlow());
+
+        GmsFreezeGuardUiModel.QuickActionEvaluation startShizukuBusy = GmsFreezeGuardUiModel.evaluateQuickAction(
+                true, true, false, false, false, true);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.START_SHIZUKU, startShizukuBusy.mode());
+        assertFalse(startShizukuBusy.enabled());
+        assertTrue(startShizukuBusy.usesInPlaceFlow());
+
+        GmsFreezeGuardUiModel.QuickActionEvaluation noAttentionIgnoresInstalled = GmsFreezeGuardUiModel.evaluateQuickAction(
+                false, true, false, false, false, false);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.OPEN_SETTINGS, noAttentionIgnoresInstalled.mode());
+        assertTrue(noAttentionIgnoresInstalled.enabled());
+        assertFalse(noAttentionIgnoresInstalled.usesInPlaceFlow());
+
+        GmsFreezeGuardUiModel.QuickActionEvaluation runningBeatsInstalled = GmsFreezeGuardUiModel.evaluateQuickAction(
+                true, true, true, false, false, false);
+        assertEquals(GmsFreezeGuardUiModel.QuickActionMode.ADD_IN_PLACE, runningBeatsInstalled.mode());
+        assertTrue(runningBeatsInstalled.enabled());
+        assertTrue(runningBeatsInstalled.usesInPlaceFlow());
+    }
+
+    @Test public void tileUnrestrictedAlertOnlySurfacesOnFreshConnectedOrDisconnectedVerdicts() {
+        long now = 50_000L;
+        EnhancedStatus.Snapshot connected = new EnhancedStatus.Snapshot(
+                EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, 1_000L, now);
+        EnhancedStatus.Snapshot disconnected = new EnhancedStatus.Snapshot(
+                EnhancedStatus.Access.READY, EnhancedStatus.Result.DISCONNECTED, 1_000L, now);
+        EnhancedStatus.Snapshot stale = new EnhancedStatus.Snapshot(
+                EnhancedStatus.Access.READY, EnhancedStatus.Result.CONNECTED, 1_000L, now - 15_000L);
+        EnhancedStatus.Snapshot checking = new EnhancedStatus.Snapshot(
+                EnhancedStatus.Access.READY, EnhancedStatus.Result.CHECKING, 0L, now);
+        EnhancedStatus.Snapshot notGranted = new EnhancedStatus.Snapshot(
+                EnhancedStatus.Access.NOT_GRANTED, EnhancedStatus.Result.NOT_CHECKED, 0L, now);
+        EnhancedStatus.Snapshot noData = new EnhancedStatus.Snapshot(
+                EnhancedStatus.Access.READY, EnhancedStatus.Result.NO_DATA, 1_000L, now);
+
+        assertTrue(GuardTileService.shouldSurfaceUnrestrictedAlertOnTile(connected, now, true));
+        assertTrue(GuardTileService.shouldSurfaceUnrestrictedAlertOnTile(disconnected, now, true));
+        assertFalse(GuardTileService.shouldSurfaceUnrestrictedAlertOnTile(connected, now, false));
+        assertFalse(GuardTileService.shouldSurfaceUnrestrictedAlertOnTile(disconnected, now, false));
+        assertFalse(GuardTileService.shouldSurfaceUnrestrictedAlertOnTile(stale, now, true));
+        assertFalse(GuardTileService.shouldSurfaceUnrestrictedAlertOnTile(checking, now, true));
+        assertFalse(GuardTileService.shouldSurfaceUnrestrictedAlertOnTile(notGranted, now, true));
+        assertFalse(GuardTileService.shouldSurfaceUnrestrictedAlertOnTile(noData, now, true));
+        assertFalse(GuardTileService.shouldSurfaceUnrestrictedAlertOnTile(null, now, true));
     }
 }
