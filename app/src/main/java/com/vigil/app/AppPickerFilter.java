@@ -38,14 +38,14 @@ final class AppPickerFilter {
             matched.add(app);
         }
 
-        Collections.sort(matched, (a, b) -> {
-            boolean aPinned = pinned.contains(a.packageName);
-            boolean bPinned = pinned.contains(b.packageName);
-            if (aPinned != bPinned) return aPinned ? -1 : 1;
-            int byLabel = a.label.compareToIgnoreCase(b.label);
-            return byLabel != 0 ? byLabel : a.packageName.compareTo(b.packageName);
-        });
+        matched.sort((a, b) -> compare(a, pinned.contains(a.packageName), b, pinned.contains(b.packageName)));
         return matched;
+    }
+
+    static int compare(FcmAppScanner.AppEntry a, boolean aPinned, FcmAppScanner.AppEntry b, boolean bPinned) {
+        if (aPinned != bPinned) return aPinned ? -1 : 1;
+        int byLabel = a.label.compareToIgnoreCase(b.label);
+        return byLabel != 0 ? byLabel : a.packageName.compareTo(b.packageName);
     }
 
     static int countFcm(List<FcmAppScanner.AppEntry> apps) {

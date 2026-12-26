@@ -423,7 +423,7 @@ public class ChooseAppsActivity extends AppCompatActivity {
         loadingText.setVisibility(View.GONE);
         emptyText.setVisibility(filtered.isEmpty() ? View.VISIBLE : View.GONE);
         recycler.setVisibility(filtered.isEmpty() ? View.GONE : View.VISIBLE);
-        adapter.submit(filtered, workingSelected);
+        adapter.submit(filtered, workingSelected, pinnedSelected);
         maybeRestoreListState();
     }
 

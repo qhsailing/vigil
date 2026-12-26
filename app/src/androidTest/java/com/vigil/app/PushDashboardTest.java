@@ -4,6 +4,8 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.PackageInfo;
 import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.*;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -18,6 +20,7 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
@@ -53,18 +56,48 @@ public class PushDashboardTest {
   in.runOnMainSync(() -> {
    assertEquals(R.id.nav_connection, activity.currentTab());
    assertTrue(activity.ui(R.id.connectionScroll).isShown());
-   assertEquals(View.GONE, activity.ui(R.id.pageApps).getVisibility());
-   assertEquals(View.GONE, activity.ui(R.id.settingsScroll).getVisibility());
+   assertNull(activity.ui(R.id.pageApps));
+   assertNull(activity.ui(R.id.settingsScroll));
    activity.selectTab(R.id.nav_settings);
+   assertNull(activity.ui(R.id.pageApps));
    assertEquals(0, c.getResources().getIdentifier("observeSwitch", "id", c.getPackageName()));
    assertTrue(activity.ui(R.id.shizukuGrantBtn).isShown());
    assertTrue(activity.ui(R.id.adbGrantBtn).isShown());
    assertTrue(activity.ui(R.id.addTileBtn).isShown());
    assertTrue(activity.ui(R.id.appearanceGroup).isShown());
    assertTrue(activity.ui(R.id.aboutCard).isShown());
+   View settings = activity.ui(R.id.settingsScroll);
    activity.selectTab(R.id.nav_apps);
    assertTrue(activity.ui(R.id.chooseAppsBtn).isShown());
+   activity.selectTab(R.id.nav_settings);
+   assertSame(settings, activity.ui(R.id.settingsScroll));
   });
+ }
+ @Test public void pushSnapshotChangesShareOneQueuedNotification() throws InterruptedException {
+  Handler main = new Handler(Looper.getMainLooper());
+  AtomicInteger callbacks = new AtomicInteger();
+  AtomicInteger firstBurstCallbacks = new AtomicInteger();
+  CountDownLatch finished = new CountDownLatch(1);
+  Runnable listener = callbacks::incrementAndGet;
+  try {
+   in.runOnMainSync(() -> {
+    PushRuntime.add(listener);
+    for (int i = 0; i < 20; i++) PushRuntime.signal();
+    main.post(() -> {
+     firstBurstCallbacks.set(callbacks.get());
+     PushRuntime.signal();
+     main.post(() -> {
+      PushRuntime.remove(listener);
+      finished.countDown();
+     });
+    });
+   });
+   assertTrue(finished.await(5, TimeUnit.SECONDS));
+   assertEquals(1, firstBurstCallbacks.get());
+   assertEquals(2, callbacks.get());
+  } finally {
+   PushRuntime.remove(listener);
+  }
  }
  @Test public void quickSettingsTileStatusFollowsSystemResultsAndRemoval() {
   in.runOnMainSync(() -> {
@@ -1312,6 +1345,7 @@ public class PushDashboardTest {
     in.callActivityOnResume(activity);
 
     // Regression check for Android 13 CREATOR cache: two consecutive Parcel round-trips via BundleCompat.
+    activity.selectTab(R.id.nav_apps);
     androidx.recyclerview.widget.RecyclerView recycler = activity.ui(R.id.scroll);
     android.os.Parcelable saved = recycler.getLayoutManager().onSaveInstanceState();
     assertNotNull(saved);
@@ -1635,6 +1669,7 @@ public class PushDashboardTest {
   boolean before = binding.getBoolean(null);
   try {
    in.runOnMainSync(() -> {
+    activity.selectTab(R.id.nav_settings);
     ShizukuBridge.beginGrantSession();
     try {
      binding.setBoolean(null, true);
@@ -1987,8 +2022,8 @@ public class PushDashboardTest {
     BottomNavigationView nav = activity.ui(R.id.bottomNav);
     assertEquals(R.id.nav_connection, activity.currentTab());
     assertTrue(activity.ui(R.id.connectionScroll).isShown());
-    assertFalse(activity.ui(R.id.pageApps).isShown());
-    assertFalse(activity.ui(R.id.settingsScroll).isShown());
+    assertNull(activity.ui(R.id.pageApps));
+    assertNull(activity.ui(R.id.settingsScroll));
     assertNull(nav.getBadge(R.id.nav_apps));
     activity.ui(R.id.appsSummaryCard).performClick();
    });
